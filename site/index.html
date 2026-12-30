@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0c0d">
+  <meta name="description" content="Run C# in JavaScript with no .NET installation. Try the live editor, explore the runtime and inspect results from 87 Optix scripts.">
+  <title>C# Interpreter — Run C# in JavaScript</title>
+  <link rel="icon" href="./mark.svg">
+</head>
+<body id="top">
+  <header><div class="wrap bar">
+    <a class="brand" href="#top"><img src="./mark.svg" width="30" height="30" alt="">C# Interpreter</a>
+    <nav><a href="#playground">Playground</a><a href="#coverage">Coverage</a><a href="#runtime">Runtime</a><a href="#embed">Integration</a></nav>
+    <a class="github" href="https://github.com/jfk-solutions/javascript-csharp-interpreter"><i data-icon="github"></i> GitHub <i data-icon="external"></i></a>
+  </div></header>
+  <main>
+    <div class="wrap hero">
+      <div class="intro">
+        <div class="label"><span class="live"></span> JavaScript interpreter</div>
+        <h1>Run C# in<br>your browser<span>.</span></h1>
+        <p>Execute modern C# directly in JavaScript. No .NET installation, build step or server required.</p>
+        <div class="buttons"><a class="primary" href="#playground"><i data-icon="play"></i> Try playground</a><a class="secondary" href="https://github.com/jfk-solutions/javascript-csharp-interpreter#readme"><i data-icon="book"></i> Read docs</a></div>
+      </div>
+      <div class="art"><canvas aria-hidden="true"></canvas><button id="motion" aria-label="Pause animation" title="Pause animation"><i data-icon="pause"></i></button></div>
+    </div>
+    <section class="wrap" id="playground">
+      <div class="section-title"><h2><i data-icon="code"></i> Playground</h2><div class="picker"><span>Example</span><select id="example" aria-label="Example"></select><i data-icon="down"></i></div></div>
+      <div class="workspace">
+        <div class="pane">
+          <div class="tools"><span class="file"><b>C#</b><span id="filename">Telemetry.cs</span></span>
+            <button id="reset" title="Reset example"><i data-icon="reset"></i><span>Reset</span></button>
+            <button id="copy" title="Copy source"><i data-icon="copy"></i><span>Copy</span></button>
+            <button id="run" class="primary" disabled><i data-icon="play"></i> Run <kbd>Ctrl ↵</kbd></button>
+            <button id="stop" disabled><i data-icon="stop"></i> Stop</button>
+          </div>
+          <div id="editor"></div>
+        </div>
+        <div class="pane console">
+          <div class="tools"><span class="file"><i data-icon="terminal"></i> Output</span><span id="status">Loading editor…</span></div>
+          <pre id="output" aria-live="polite"></pre>
+        </div>
+      </div>
+      <div class="under"><span><i data-icon="lock"></i> Runs locally in a Web Worker</span><span>5 s timeout · 100,000 steps</span></div>
+    </section>
+    <section class="wrap block" id="coverage">
+      <div class="label">01 / Coverage</div>
+      <h2>Tested on real scripts<span>.</span></h2>
+      <p>87 NetLogic files from five FactoryTalk Optix demos. The parser now accepts all 87, up from 25 in the initial implementation.</p>
+      <div class="charts">
+        <div class="chart">
+          <h3>Files parsed</h3>
+          <div class="number">87 <small>/ 87</small></div>
+          <div class="measure"><span>Current</span><strong>100%</strong></div><div class="track"><div></div></div>
+          <div class="measure"><span>Initial parser</span><strong>25 / 87</strong></div><div class="track old"><div></div></div>
+        </div>
+        <div class="chart">
+          <h3>Scripts by project</h3>
+          <div id="projects"></div>
+        </div>
+      </div>
+      <p class="note">One class per file also initialized successfully without a host. Running a full project requires Optix objects, timers and device services. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/tree/main/scripts">Inspect the checks ↗</a></p>
+    </section>
+    <section class="wrap block" id="runtime">
+      <div class="label">02 / CLR support</div>
+      <h2>Explore the runtime<span>.</span></h2>
+      <p>The interpreter implements a subset of .NET in JavaScript. Core types ship with the engine. With <code>createAsync()</code>, a <code>using</code> directive can load an optional namespace.</p>
+      <div class="search"><i data-icon="search"></i><input id="filter" type="search" aria-label="Search the runtime" placeholder="Search namespaces, types or members…"><span id="count" aria-live="polite"></span></div>
+      <div id="catalog"></div>
+    </section>
+    <section class="wrap block" id="embed">
+      <div class="label">03 / Integration</div>
+      <h2>Bring your own objects<span>.</span></h2>
+      <p>Expose a meter through <code>globals</code> and register a factory in <code>classes</code>. C# can then read the meter, construct a scale and write the result back to JavaScript.</p>
+      <div class="snippet"><div class="tools"><span class="file"><b>JS</b> host.mjs</span><button id="copy-host"><i data-icon="copy"></i><span>Copy</span></button></div>
+        <pre id="host"></pre>
+        <div class="demo"><label>Meter.Value <input type="number" value="12" min="-10000" max="10000" id="meter"></label><button class="primary" id="execute"><i data-icon="play"></i> Run example</button><output id="result"></output></div>
+      </div>
+      <p class="note">The example imports the local checkout’s ESM entry point. Copy it into <code>host.mjs</code> at the repository root and run <code>node host.mjs</code>. Only expose trusted wrappers. The interpreter is not a security sandbox.</p>
+    </section>
+  </main>
+  <footer class="wrap"><a class="brand" href="#top"><img src="./mark.svg" width="24" height="24" alt="">C# Interpreter</a><a href="https://github.com/jfk-solutions/javascript-csharp-interpreter">Source on GitHub ↗</a></footer>
+  <script type="module" src="./main.js"></script>
+</body></html>

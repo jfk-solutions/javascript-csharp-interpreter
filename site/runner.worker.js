@@ -1,0 +1,59 @@
+import { CSharpInterpreter } from '../src/index.js';
+import { parse } from '../src/parser.js';
+
+const outputLimit = 32 * 1024;
+
+function entryPoint(source) {
+  const { classes } = parse(source);
+  for (const name of ['Main','Run']) {
+    const matches = [];
+    for (const type of classes) {
+      for (const method of type.methods) {
+        if (method.name !== name || !method.body) continue;
+        const params = method.parameters;
+        if (params.length && (params.length !== 1 || !/^(?:string|(?:System\.)?String)\[\]\??$/.test(params[0].type)))
+          continue;
+        const className = [type.namespace,type.declaringType,type.name].filter(Boolean).join('.');
+        matches.push({className,name,args:params.length ? [[]] : []});
+      }
+    }
+    if (matches.length > 1) throw new Error('More than one ' + name + ' entry point. Keep one to run.');
+    if (matches.length) return matches[0];
+  }
+  throw new Error('Add top-level statements or a Main or Run method with no parameters or a string[] argument.');
+}
+
+self.onmessage = async ({data:source}) => {
+  const start = performance.now();
+  let instance, buffer = '', count = 0, timer;
+  function flush() {
+    clearTimeout(timer);
+    timer = undefined;
+    if (buffer) self.postMessage({kind:'output',text:buffer});
+    buffer = '';
+  }
+  function write(text) {
+    buffer += text.slice(0,outputLimit - count);
+    count += text.length;
+    if (count > outputLimit) throw new RangeError('Console output exceeded 32,768 characters.');
+    if (buffer.length >= 1024) flush();
+    else timer ??= setTimeout(flush,30);
+  }
+  try {
+    const {className,name,args} = entryPoint(source);
+    const engine = new CSharpInterpreter({write, globals:{args:[]}});
+    instance = await engine.createAsync(source,className);
+    const result = await instance.invoke(name,...args);
+    if (['string','number','boolean'].includes(typeof result))
+      write((count ? '\n' : '') + 'Returned ' + String(result) + '\n');
+    flush();
+    self.postMessage({kind:'done',ms:Math.max(1,Math.round(performance.now()-start))});
+  } catch (error) {
+    flush();
+    const message = (error instanceof Error ? error.message : 'Execution failed').slice(0,1024);
+    const offset = error instanceof SyntaxError && / at offset (\d+)$/.exec(message);
+    self.postMessage({kind:'error',message,offset:offset ? Number(offset[1]) : null});
+  } finally {
+    instance?.dispose();
+  }
+};

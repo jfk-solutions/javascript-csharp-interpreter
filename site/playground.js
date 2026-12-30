@@ -1,0 +1,276 @@
+const examples = [
+  {
+    title: 'Telemetry · LINQ',
+    file: 'Telemetry.cs',
+    source: `using System;
+using System.Linq;
+
+int[] readings = [64, 72, 81, 76, 93, 88];
+var alerts = readings
+    .Where(temp => temp >= 80)
+    .OrderByDescending(temp => temp);
+
+Console.WriteLine($"Peak: {readings.Max()} °C");
+foreach (var temp in alerts)
+    Console.WriteLine($"Alert at {temp} °C");`
+  },
+  {
+    title: 'Records and with',
+    file: 'Records.cs',
+    source: `using System;
+
+record Motor(string Name, int Rpm);
+
+class Program
+{
+    static void Main()
+    {
+        var idle = new Motor("Mixer", 600);
+        var running = idle with { Rpm = 1450 };
+
+        Console.WriteLine($"{idle.Name} speed");
+        Console.WriteLine($"Idle: {idle.Rpm} rpm");
+        Console.WriteLine($"Run:  {running.Rpm} rpm");
+    }
+}`
+  },
+  {
+    title: 'Pattern matching',
+    file: 'Pressure.cs',
+    source: `using System;
+
+class Pressure
+{
+    static string State(int bar) => bar switch
+    {
+        < 0 => "Sensor fault",
+        >= 8 => "Open relief valve",
+        >= 5 => "Check pressure",
+        _ => "Normal"
+    };
+
+    public void Run()
+    {
+        int[] values = [3, 5, 9, -1];
+        foreach (var bar in values)
+            Console.WriteLine($"{bar} bar: {State(bar)}");
+    }
+}`
+  },
+  {
+    title: 'Async and await',
+    file: 'Startup.cs',
+    source: `using System;
+using System.Threading.Tasks;
+
+class Program
+{
+    static async Task Main(string[] args)
+    {
+        Console.WriteLine("Starting line...");
+        for (int step = 1; step <= 3; step++)
+        {
+            await Task.Delay(350);
+            Console.WriteLine($"Stage {step} ready");
+        }
+        Console.WriteLine("All systems ready.");
+    }
+}`
+  },
+  {
+    title: 'Top-level statements',
+    file: 'Shift.cs',
+    source: `using System;
+
+string[] stations = ["Press", "Weld", "Paint"];
+int[] counts = [32, 29, 27];
+int total = 0;
+
+for (int i = 0; i < stations.Length; i++)
+{
+    total += counts[i];
+    Console.WriteLine($"{stations[i]}: {counts[i]} parts");
+}
+
+Console.WriteLine($"Shift total: {total} parts");`
+  }
+];
+
+async function loadEditor(container) {
+  const [monaco, csharp, {default: EditorWorker}] = await Promise.all([
+    import('monaco-editor/esm/vs/editor/editor.api.js'),
+    import('monaco-editor/esm/vs/basic-languages/csharp/csharp.js'),
+    import('monaco-editor/esm/vs/editor/editor.worker.js?worker')
+  ]);
+  self.MonacoEnvironment = {getWorker:() => new EditorWorker()};
+  monaco.languages.register({id:'csharp',extensions:['.cs']});
+  monaco.languages.setLanguageConfiguration('csharp',csharp.conf);
+  monaco.languages.setMonarchTokensProvider('csharp',csharp.language);
+  monaco.editor.defineTheme('ember',{
+    base:'vs-dark',inherit:true,
+    rules:[
+      {token:'keyword',foreground:'FF925C'},
+      {token:'type',foreground:'FFD38E'},
+      {token:'identifier',foreground:'EDE2D5'},
+      {token:'string',foreground:'D4DA97'},
+      {token:'number',foreground:'FFB686'},
+      {token:'delimiter',foreground:'B9ACA4'},
+      {token:'operator',foreground:'F9A374'},
+      {token:'comment',foreground:'98918B',fontStyle:'italic'}
+    ],
+    colors:{
+      'editor.background':'#151515',
+      'editor.foreground':'#F3EEE8',
+      'editorLineNumber.foreground':'#77716B',
+      'editorLineNumber.activeForeground':'#FF935F',
+      'editorCursor.foreground':'#FF935F',
+      'editor.lineHighlightBackground':'#1C1B1A',
+      'editor.selectionBackground':'#69402E',
+      'editor.inactiveSelectionBackground':'#473329',
+      'editorIndentGuide.background1':'#302E2D',
+      'editorIndentGuide.activeBackground1':'#635D58'
+    }
+  });
+  container.replaceChildren();
+  const editor = monaco.editor.create(container,{
+    value:examples[0].source,language:'csharp',theme:'ember',
+    ariaLabel:'C# code editor',automaticLayout:true,
+    fontFamily:"'JetBrains Mono Variable', 'JetBrains Mono', Consolas, monospace",fontSize:14,lineHeight:23,
+    fontLigatures:false,tabSize:4,insertSpaces:true,
+    minimap:{enabled:false},stickyScroll:{enabled:false},
+    padding:{top:16,bottom:16},lineNumbersMinChars:3,
+    folding:false,glyphMargin:false,scrollBeyondLastLine:false,
+    bracketPairColorization:{enabled:false},renderLineHighlight:'none',
+    scrollbar:{alwaysConsumeMouseWheel:false,verticalScrollbarSize:9,horizontalScrollbarSize:9},
+    wordWrap:'on',wrappingIndent:'indent',quickSuggestions:false
+  });
+  document.fonts?.ready.then(()=>monaco.editor.remeasureFonts());
+  return {monaco,editor};
+}
+
+export async function initPlayground() {
+  const byId = id => document.getElementById(id);
+  const selector = byId('example'), editorHost = byId('editor');
+  const output = byId('output'), status = byId('status'), filename = byId('filename');
+  const runButton = byId('run'), stopButton = byId('stop');
+  const reset = byId('reset'), copy = byId('copy');
+  const drafts = examples.map(sample => sample.source);
+  let current = 0, worker, timeout, feedback;
+
+  function state(kind,label) {
+    status.dataset.state = kind;
+    status.textContent = label;
+    runButton.disabled = kind === 'loading' || kind === 'running';
+    stopButton.disabled = kind !== 'running';
+    for (const control of [selector,reset,copy]) control.disabled = kind === 'loading';
+  }
+
+  state('loading','Loading editor…');
+  selector.replaceChildren(...examples.map(({title},i) => new Option(title,String(i))));
+  if (filename) filename.textContent = examples[current].file;
+  let editor, monaco;
+  try {
+    ({editor,monaco} = await loadEditor(editorHost));
+  } catch (error) {
+    state('error','Editor unavailable');
+    for (const control of [selector,reset,copy,runButton]) control.disabled = true;
+    output.textContent = 'Could not load the code editor. Reload the page to try again.';
+    console.error(error);
+    return;
+  }
+
+  const model = editor.getModel();
+  const clearMarkers = () => monaco.editor.setModelMarkers(model,'runner',[]);
+  function finish(kind,label) {
+    clearTimeout(timeout);
+    worker?.terminate();
+    worker = undefined;
+    state(kind,label);
+  }
+  function report(message,offset) {
+    if (Number.isInteger(offset)) {
+      const {lineNumber,column} = model.getPositionAt(offset);
+      const reason = message.replace(/ at offset \d+$/,'');
+      monaco.editor.setModelMarkers(model,'runner',[{
+        startLineNumber:lineNumber,endLineNumber:lineNumber,
+        startColumn:column,endColumn:column+1,message:reason,severity:monaco.MarkerSeverity.Error
+      }]);
+      message = 'Line ' + lineNumber + ', column ' + column + ': ' + reason;
+    }
+    output.append((output.textContent ? '\n' : '') + message);
+    finish('error','Error');
+  }
+  function run() {
+    if (worker) return;
+    clearMarkers();
+    output.replaceChildren();
+    state('running','Running…');
+    try {
+      const job = new Worker(new URL('./runner.worker.js',import.meta.url),{type:'module'});
+      worker = job;
+      job.onmessage = ({data}) => {
+        if (worker !== job) return;
+        if (data.kind === 'output') {
+          output.append(data.text);
+          output.scrollTop = output.scrollHeight;
+        } else if (data.kind === 'done') {
+          if (!output.textContent) output.textContent = 'No console output.';
+          finish('success','Completed in ' + data.ms + ' ms');
+        } else if (data.kind === 'error') report(data.message,data.offset);
+      };
+      job.onerror = event => {
+        if (worker === job) report(event.message || 'The execution worker failed to load.');
+      };
+      timeout = setTimeout(()=>report('Execution stopped after 5 seconds.'),5000);
+      job.postMessage(editor.getValue());
+    } catch (error) {
+      report(error.message);
+    }
+  }
+
+  function show(index) {
+    finish('ready','Ready');
+    current = index;
+    if (filename) filename.textContent = examples[current].file;
+    editor.setValue(drafts[current]);
+    editor.setPosition({lineNumber:1,column:1});
+    editor.setScrollPosition({scrollTop:0,scrollLeft:0});
+    output.replaceChildren();
+    // Only the built-in samples run without an explicit user action.
+    if (drafts[current] === examples[current].source) run();
+    else state('ready','Ready');
+  }
+
+  editor.onDidChangeModelContent(() => {
+    drafts[current] = editor.getValue();
+    clearMarkers();
+    finish('ready','Ready');
+  });
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter,run);
+  runButton.addEventListener('click',run);
+  stopButton.addEventListener('click',() => {
+    finish('stopped','Stopped');
+    if (!output.textContent) output.textContent = 'Execution stopped.';
+  });
+  selector.addEventListener('change',()=>show(Number(selector.value)));
+  reset.addEventListener('click',() => {
+    drafts[current] = examples[current].source;
+    show(current);
+  });
+
+  const copyLabel = copy.querySelector('span:last-child') ?? copy;
+  const original = copyLabel.textContent;
+  copy.addEventListener('click',async () => {
+    try {
+      await navigator.clipboard.writeText(editor.getValue());
+      copyLabel.textContent = 'Copied';
+    } catch {
+      editor.focus();
+      editor.setSelection(model.getFullModelRange());
+      copyLabel.textContent = 'Press Ctrl+C';
+    }
+    clearTimeout(feedback);
+    feedback = setTimeout(()=>{ copyLabel.textContent = original; },1700);
+  });
+  run();
+}
