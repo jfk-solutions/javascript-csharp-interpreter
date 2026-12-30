@@ -7,10 +7,22 @@ const reserved = new Set(('return if else while for foreach do break continue go
 
 export function parse(source) {
   let remaining = 100000;
+  const qualified = new Set();
   function parser(text, initialDepth = 0) {
     const tokens = tokenize(text);
     remaining -= tokens.length - 1;
     if (remaining < 0) throw new SyntaxError('Token limit exceeded');
+    // Keep dotted names from real tokens, excluding strings and comments.
+    // The language layer has no knowledge of the CLR module list.
+    for (let cursor = 0; cursor < tokens.length; cursor++) {
+      if (tokens[cursor+1]?.text !== '.' || !identifier(tokens[cursor].text)) continue;
+      const parts = [tokens[cursor].text];
+      while (tokens[cursor+1]?.text === '.' && identifier(tokens[cursor+2].text)) {
+        cursor += 2;
+        parts.push(tokens[cursor].text);
+      }
+      qualified.add(parts.join('.'));
+    }
     let i = 0, depth = initialDepth;
     const peek = (n = 0) => tokens[i + n]?.text ?? '';
     const take = t => !!t && peek() === t && !!tokens[i++];
@@ -22,7 +34,7 @@ export function parse(source) {
     function enter() { if (++depth > 128) fail('Nesting limit exceeded'); }
     function leave() { depth--; }
     function identifier(t = peek()) {
-      return /^@?[_\p{L}][\p{L}\p{N}\p{M}_]*$/u.test(t) && !reserved.has(t);
+      return /^@?[_\p{L}\p{Nl}][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]*$/u.test(t) && !reserved.has(t);
     }
     function id() {
       if (!identifier()) fail('Expected identifier');
@@ -107,5 +119,5 @@ export function parse(source) {
     for (const build of [expressions, statements, declarations]) Object.assign(p,build(p));
     return p;
   }
-  return parser(source).unit();
+  return {...parser(source).unit(),qualified};
 }

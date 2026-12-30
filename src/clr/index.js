@@ -14,11 +14,17 @@ const loaders = new Map([
   ['System.Xml.Linq', async () => (await import('./xml.js')).xml],
 ]);
 
-export async function loadNamespaces(unit, source) {
-  const selected = [...loaders].filter(([name]) =>
-    unit.usings.some(u => u.name === name || u.name.startsWith(name + '.')) ||
-    source.includes(name + '.'));
-  return Promise.all(selected.map(async ([name,load]) => [name,await load()]));
+export async function loadNamespaces(unit) {
+  const selected = new Set();
+  for (const path of [...unit.usings.map(u=>u.name),...(unit.qualified ?? [])]) {
+    let best;
+    for (const name of loaders.keys()) {
+      if ((path === name || path.startsWith(name + '.')) && (!best || name.length > best.length))
+        best = name;
+    }
+    if (best) selected.add(best);
+  }
+  return Promise.all([...selected].map(async name => [name,await loaders.get(name)()]));
 }
 
 export function library(context, extra) {

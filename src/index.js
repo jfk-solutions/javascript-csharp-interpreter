@@ -24,6 +24,6 @@ export class CSharpInterpreter {
 
   async createAsync(source, className) {
     const unit = parse(source);
-    return instantiate(unit, className, this, await loadNamespaces(unit, source));
+    return instantiate(unit, className, this, await loadNamespaces(unit));
   }
 }

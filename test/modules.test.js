@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parse } from '../src/parser.js';
+import { loadNamespaces } from '../src/clr/index.js';
+import { CSharpInterpreter } from '../src/index.js';
+
+test('loader selects only the closest namespace, skips literals, comments and inactive code', async ()=>{
+  const unit=parse(`
+    using System.Text.Json;
+    // System.Collections.Generic.List
+    #if NEVER
+    using System.Linq;
+    #endif
+    class Test {
+      string Description => "System.Threading.Tasks.Task";
+      object F() => System . Xml . Linq . XDocument.Parse("<x/>");
+    }`);
+  assert.deepEqual((await loadNamespaces(unit)).map(([key])=>key),['System.Text.Json','System.Xml.Linq']);
+});
+
+test('file-based C# ignores SDK directives and does not resolve packages', ()=>{
+  const script=new CSharpInterpreter().create(`#!/usr/bin/env dotnet
+#:sdk Microsoft.NET.Sdk
+#:package Example@1.2.3
+return 42;`);
+  assert.equal(script.invoke('Main'),42);
+});

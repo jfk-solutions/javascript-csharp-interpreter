@@ -37,6 +37,12 @@ export function tokenize(source) {
   while (index < source.length) {
     const active = branches.at(-1)?.active ?? true;
     if (source[index] === '#') {
+      // File-based apps can carry a shebang and SDK directives. They are
+      // build metadata and never trigger package downloads or tool execution.
+      if ((index === 0 && source[1] === '!') || source[index+1] === ':') {
+        index += match(/#[^\r\n]*/y,source,index).length;
+        continue;
+      }
       directive.lastIndex = index;
       const line = directive.exec(source);
       if (!line) invalid('Invalid directive', index);
