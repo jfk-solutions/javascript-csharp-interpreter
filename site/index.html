@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0c0c0d">
-  <meta name="description" content="Run C# in JavaScript with no .NET installation. Try the live editor, explore the runtime and inspect results from 87 Optix scripts.">
+  <meta name="description" content="Run C# in JavaScript without installing .NET. Try the live editor, explore the runtime and connect your own JavaScript objects.">
   <title>C# Interpreter — Run C# in JavaScript</title>
   <link rel="icon" href="./mark.svg">
 </head>
@@ -45,21 +45,21 @@
     </section>
     <section class="wrap block" id="coverage">
       <div class="label">01 / Coverage</div>
-      <h2>Tested on real scripts<span>.</span></h2>
-      <p>87 NetLogic files from five FactoryTalk Optix demos. The parser now accepts all 87, up from 25 in the initial implementation.</p>
+      <h2>What the tests cover<span>.</span></h2>
+      <p>Each site build runs the interpreter’s test suites. They check how C# is parsed, how scripts execute and how the runtime interacts with JavaScript.</p>
       <div class="charts">
         <div class="chart">
-          <h3>Files parsed</h3>
-          <div class="number">87 <small>/ 87</small></div>
-          <div class="measure"><span>Current</span><strong>100%</strong></div><div class="track"><div></div></div>
-          <div class="measure"><span>Initial parser</span><strong>25 / 87</strong></div><div class="track old"><div></div></div>
+          <h3>Tests passed</h3>
+          <div class="number" id="total"></div>
+          <div class="measure"><span>Syntax checks</span><strong id="syntax"></strong></div><div class="track old"><div></div></div>
+          <div class="measure"><span>Execution &amp; libraries</span><strong id="execution"></strong></div><div class="track"><div></div></div>
         </div>
         <div class="chart">
-          <h3>Scripts by project</h3>
-          <div id="projects"></div>
+          <h3>Tests by area</h3>
+          <div id="groups"></div>
         </div>
       </div>
-      <p class="note">One class per file also initialized successfully without a host. Running a full project requires Optix objects, timers and device services. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/tree/main/scripts">Inspect the checks ↗</a></p>
+      <p class="note">Counts reflect the built-in tests. They do not measure the percentage of C# or .NET supported. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/tree/main/test">Browse tests ↗</a></p>
     </section>
     <section class="wrap block" id="runtime">
       <div class="label">02 / CLR support</div>

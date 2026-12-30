@@ -1,0 +1,22 @@
+import { run } from 'node:test';
+import { basename } from 'node:path';
+
+// Run the self-contained suites for the chart. Publish only aggregate counts.
+const groups = {
+  'Language syntax': ['lexer','parser','declarations'],
+  'Script execution': ['expressions','objects','statements'],
+  'Core runtime': ['system','extras','regex','modules'],
+  'Collections & LINQ': ['collections','collections-runtime','query'],
+  'Async & host APIs': ['async','interpreter']
+};
+const files = Object.values(groups).flat().map(name=>'test/'+name+'.test.js');
+const counts = Object.fromEntries(Object.keys(groups).map(label=>[label,0]));
+for await (const event of run({files})) {
+  if (event.type === 'test:fail') throw event.data.details.error;
+  if (event.type !== 'test:pass' || event.data.skip || event.data.todo) continue;
+  const file = basename(event.data.file,'.test.js');
+  const label = Object.keys(groups).find(key=>groups[key].includes(file));
+  if (label) counts[label]++;
+}
+if (Object.values(counts).includes(0)) throw new Error('Empty test group');
+console.log(JSON.stringify(counts));

@@ -42,7 +42,7 @@ try {
 }
 ```
 
-For separate downloads in a browser or module worker, enable ESM code splitting in the bundler and deploy all generated chunks alongside the entry point. The loader can also select a parent namespace or find a qualified name in a comment or string. Unrecognized imports do not load assemblies.
+For separate downloads in a browser or module worker, enable ESM code splitting in the bundler and deploy all generated chunks alongside the entry point. The loader uses the closest matching namespace and ignores comments and string literals. Unrecognized imports do not load assemblies.
 
 ## Pass objects and classes from JavaScript
 
@@ -94,7 +94,7 @@ The [parser](src/language) and [evaluator](src/runtime) implement a growing subs
 | Control flow | Loops, deconstruction, switch, local functions, ref locals, try/catch/finally, using, yield, async/await and async iteration |
 | Queries | Filtering, projection, ordering, joins, grouping and continuations |
 
-The [library modules](src/clr) implement selected .NET APIs in JavaScript. Application-specific types such as Optix nodes, project services and periodic tasks belong in the host.
+The [library modules](src/clr) implement selected .NET APIs in JavaScript. The host supplies application-specific types and services.
 
 | Namespace | Available examples |
 | --- | --- |
@@ -110,30 +110,6 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. Appli
 - Type checks, generic binding, overload resolution and metadata are incomplete. Attributes do not load assemblies. Unsafe pointer operations are rejected at execution.
 - LINQ stages materialize sequences. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
 - The package supplies no filesystem, `System.IO.Path`, socket or process access. An application must explicitly register any external service it wants to expose.
-
-## Verify local Optix demos
-
-The optional checks read original sources from unpacked projects under `OPTIX_DEMOS/<project>/ProjectFiles/NetSolution`. Vendor files are not included. Use trusted demo checkouts for creation and execution tests.
-
-```powershell
-$env:OPTIX_DEMOS = 'C:\Data\test\plc\rockwell\FactoryTalkOptix'
-node scripts/audit.mjs
-node scripts/audit.mjs --inventory
-node scripts/instantiate.mjs
-node --test test/demo.test.js
-```
-
-The syntax audit also offers an inventory of imports, constructors and member references. The creation check selects the type matching the filename when possible, creates one instance per file without host objects and disposes it. Constructors and field initializers run. The check never calls `Start` or `Stop`.
-
-| Local project | Files parsed |
-| --- | ---: |
-| FeaturesDemo2 | 57/57 |
-| ModbusTCPToRAEthernetIp | 1/1 |
-| Optix_Sample_BadgeReaderEtherNetIP | 7/7 |
-| Optix_Sample_ChangeScreenFromTag | 1/1 |
-| SMT_Demo | 21/21 |
-
-The local run created **87/87 instances**. **3/3 method tests** passed for MQTT message JSON round-tripping, translation line breaks and badge reader status formatting and byte arrays. These checks cover selected in-memory operations. They do not verify device connections or full project lifecycles. Without `OPTIX_DEMOS`, `npm test` skips the demo tests.
 
 ## Limits and host responsibilities
 

@@ -29,11 +29,17 @@ sculpture(document.querySelector('canvas'),$('motion'),icon);
 integration();
 initPlayground().catch(error=>{ $('status').textContent='Editor unavailable'; $('output').textContent=error.message; });
 
-const projects = [['FeaturesDemo2',57],['SMT Demo',21],['Badge Reader EtherNet/IP',7],['Change Screen From Tag',1],['Modbus TCP to EtherNet/IP',1]];
-for (const [name,n] of projects) {
+const counts = Object.values(__CHECKS__);
+const total = counts.reduce((sum,n)=>sum+n,0);
+$('total').textContent = total;
+for (const [key,n] of [['syntax',counts[0]],['execution',total-counts[0]]]) {
+  $(key).textContent=n;
+  $(key).parentElement.nextElementSibling.firstElementChild.style.width=n/total*100+'%';
+}
+for (const [name,n] of Object.entries(__CHECKS__)) {
   const row = document.createElement('div');
-  row.innerHTML = `<span>${name}</span><div class="track"><div style="width:${n/57*100}%"></div></div><strong>${n}</strong>`;
-  $('projects').append(row);
+  row.innerHTML = `<span>${name}</span><div class="track"><div style="width:${n/Math.max(...counts)*100}%"></div></div><strong>${n}</strong>`;
+  $('groups').append(row);
 }
 const observer = new IntersectionObserver(([entry])=>{
   if (entry.isIntersecting) {
