@@ -1,38 +1,56 @@
 import { collections, list } from './collections.js';
-import { integer, isSequence, iterate, method } from './sequence.js';
+import { deferred, integer, isSequence, iterate, method, read } from './sequence.js';
+import { makeKeySelector } from './keys.js';
+import { stringComparerKey } from './system/strings.js';
+import { Thrown } from '../runtime/errors.js';
 
 const identity = item => item;
 const ordering = new WeakMap();
+const error = (Name, Message) => new Thrown({ Name, Message });
 
-function order(sequence, selector, descending, tick, previous) {
-  const directions = [...(previous?.directions ?? []), descending];
-  const rows = Array.from(sequence, (item, index) => {
-    const key = selector(item);
-    if (key != null && !['string','number','boolean'].includes(typeof key))
-      throw new TypeError('Expected a scalar ordering key');
-    const keys = previous ? previous.rows[index].keys.slice() : [];
-    keys.push(key);
-    return { item, keys };
-  });
+function compareScalar(x,y) {
+  if (x === y || Number.isNaN(x) && Number.isNaN(y)) return 0;
+  if (x == null || Number.isNaN(x)) return -1;
+  if (y == null || Number.isNaN(y)) return 1;
+  return x < y ? -1 : 1;
+}
+
+function* sorted(order, tick) {
+  const clauses = [];
+  for (let clause = order; clause; clause = clause.previous) {
+    tick();
+    clauses.push(clause);
+  }
+  clauses.reverse();
+  const rows = Array.from(order.source(), item => ({ item, keys: [] }));
+  for (const { selector, compare } of clauses) {
+    for (const row of rows) {
+      tick();
+      const key = selector(row.item);
+      if (!compare && key != null && !['string','number','boolean'].includes(typeof key))
+        throw new TypeError('Expected a scalar ordering key');
+      row.keys.push(key);
+    }
+  }
   rows.sort((a, b) => {
-    for (let i = 0; i < directions.length; i++) {
+    for (let i = 0; i < clauses.length; i++) {
       tick();
       const x = a.keys[i], y = b.keys[i];
-      if (x === y) continue;
-      const delta = x == null ? -1 : y == null ? 1 : x < y ? -1 : 1;
-      return directions[i] ? -delta : delta;
+      const { compare } = clauses[i];
+      const delta = compare ? compare(x,y) : compareScalar(x,y);
+      if (!Number.isFinite(delta)) throw new TypeError('Expected numeric comparer result');
+      if (!delta) continue;
+      return clauses[i].descending ? -delta : delta;
     }
     return 0;
   });
-  const result = rows.map(row => row.item);
-  ordering.set(result, { rows, directions });
-  return result;
+  for (const row of rows) yield row.item;
 }
 
-function group(items, selector, project = identity) {
+function group(items, selector, canonical, project = identity) {
   const groups = new Map();
   for (const item of items) {
-    const key = selector(item);
+    const key = canonical(selector(item));
     if (!groups.has(key)) {
       const values = [];
       Object.defineProperty(values, 'Key', { value: key });
@@ -50,31 +68,84 @@ function* flatten(value, tick, rank) {
   }
 }
 
-// Materialize each stage to keep callbacks inside the current execution budget.
-export function linq({ tick, isType }) {
+export function linq({ tick, isType, resume = fn => fn(), capture, running, member: resolve, scriptType,
+  defaultValue = () => null }) {
   const generic = collections({ tick });
+  const elementTypes = new WeakMap();
+  function typed(sequence,type) {
+    if (type) elementTypes.set(sequence,type);
+    return sequence;
+  }
+  function query(factory) {
+    const external = capture?.() ?? resume;
+    return deferred(() => {
+      const source = factory();
+      const step = fn => running?.() ? resume(fn) : external(fn);
+      return {
+        next: () => step(() => source.next()),
+        return: () => step(() => source.return()),
+        [Symbol.iterator]() { return this; }
+      };
+    });
+  }
   function member(value, key, context = {}) {
+    if (value === Enumerable && context.types?.length) {
+      if (key === 'Empty') return read(() => typed([],context.types[0]));
+      if (extensions.has(key)) return read(staticMethod(key,context));
+    }
     if (!isSequence(value)) return;
-    const instance = generic.member(value, key, context);
-    if (instance) return instance;
+    return generic.member(value, key, context) ?? method(methods(value,context),key);
+  }
+
+  function methods(value,context) {
     const items = () => flatten(value, tick, value[Symbol.for('csharp.dimensions')]?.length ?? 1);
     const type = context.types?.[0];
+    const declared = context.receiverType;
+    const element = type ?? elementTypes.get(value) ?? (declared?.endsWith('[]') ? declared.slice(0,-2) :
+      /^(?:.*\.)?(?:List|IEnumerable|IList|HashSet)<(.+)>$/.exec(declared)?.[1]);
+    const fallbackValue = () => element ? defaultValue(element) : null;
 
-    function transform(callback, filter) {
-      const result = [];
-      let index = 0;
-      for (const item of items()) {
-        const output = callback.length > 1 ? callback(item, index) : callback(item);
-        if (!filter || output) result.push(filter ? item : output);
-        index++;
+    function order(selector, descending, comparer, previous) {
+      let compare;
+      if (comparer != null) {
+        if (stringComparerKey(comparer)) compare = comparer.Compare;
+        else if (scriptType?.(comparer)) compare = resolve(comparer,'Compare',{call:true}).get();
+        else throw new TypeError('Unsupported ordering comparer');
       }
-      return result;
+      const clause = { source: previous?.source ?? items, selector, descending, previous, compare };
+      const result = query(() => sorted(clause, tick));
+      ordering.set(result, clause);
+      return typed(result,element);
     }
 
-    function first(predicate, fallback, strict) {
-      for (const item of items()) if (!predicate || predicate(item)) return item;
-      if (strict) throw new Error('Sequence contains no matching element');
+    function transform(callback, filter) {
+      return typed(query(function* () {
+        let index = 0;
+        for (const item of items()) {
+          const output = callback.length > 1 ? callback(item, index) : callback(item);
+          if (!filter || output) yield filter ? item : output;
+          index++;
+        }
+      }),filter ? element : undefined);
+    }
+
+    function find(predicate, fallback, strict, last = false) {
+      let found = false;
+      for (const item of items()) {
+        if (predicate && !predicate(item)) continue;
+        if (!last) return item;
+        fallback = item;
+        found = true;
+      }
+      if (!found && strict) throw error('InvalidOperationException','Sequence contains no matching element');
       return fallback;
+    }
+
+    function elementAt(index, strict) {
+      if (!Number.isSafeInteger(index)) throw new TypeError('Expected integer index');
+      if (index >= 0) for (const item of items()) if (index-- === 0) return item;
+      if (strict) throw error('ArgumentOutOfRangeException','Index out of range');
+      return fallbackValue();
     }
 
     function aggregate(operation, selector = identity) {
@@ -87,32 +158,38 @@ export function linq({ tick, isType }) {
         else result += number;
         count++;
       }
-      if (!count && operation !== 'Sum') throw new Error('Sequence contains no elements');
+      if (!count && operation !== 'Sum') throw error('InvalidOperationException','Sequence contains no elements');
       return operation === 'Average' ? result / count : result;
     }
 
     function except(other) {
-      const seen = new Set(iterate(other, tick)), result = [];
-      for (const item of items()) {
-        if (seen.has(item)) continue;
-        seen.add(item);
-        result.push(item);
-      }
-      return result;
+      return typed(query(function* () {
+        const canonical = makeKeySelector(tick), seen = new Set();
+        for (const item of iterate(other,tick)) seen.add(canonical(item));
+        for (const item of items()) {
+          const key = canonical(item);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          yield item;
+        }
+      }),element);
     }
 
     function join(inner, outerKey, innerKey, project, grouped) {
-      const groups = group(iterate(inner, tick), innerKey), result = [];
-      for (const item of items()) {
-        const key = outerKey(item);
-        const matches = key == null ? [] : groups.get(key) ?? [];
-        if (grouped) result.push(project(item, matches));
-        else for (const match of iterate(matches, tick)) result.push(project(item, match));
-      }
-      return result;
+      return query(function* () {
+        let groups;
+        const canonical = makeKeySelector(tick);
+        for (const item of items()) {
+          groups ??= group(iterate(inner, tick), innerKey,canonical);
+          const key = canonical(outerKey(item),false);
+          const matches = key == null ? [] : groups.get(key) ?? [];
+          if (grouped) yield project(item, matches);
+          else for (const match of iterate(matches, tick)) yield project(item, match);
+        }
+      });
     }
 
-    return method({
+    return {
       Any(predicate) {
         for (const item of items()) if (!predicate || predicate(item)) return true;
         return false;
@@ -127,82 +204,125 @@ export function linq({ tick, isType }) {
         return count;
       },
       Contains(other) {
-        for (const item of items()) if (item === other) return true;
+        const canonical = makeKeySelector(tick);
+        canonical(other);
+        for (const item of items()) if (canonical(item,false) === other || Number.isNaN(item) && Number.isNaN(other)) return true;
         return false;
       },
-      First: predicate => first(predicate, undefined, true),
-      DefaultIfEmpty(fallback = null) {
-        const values = Array.from(items());
-        return values.length ? values : [fallback];
+      First: predicate => find(predicate, undefined, true),
+      Last: predicate => find(predicate, undefined, true, true),
+      ElementAt: index => elementAt(index,true),
+      ElementAtOrDefault: index => elementAt(index,false),
+      DefaultIfEmpty(fallback = fallbackValue()) {
+        return typed(query(function* () {
+          let empty = true;
+          for (const item of items()) {
+            empty = false;
+            yield item;
+          }
+          if (empty) yield fallback;
+        }),element);
       },
-      FirstOrDefault: (predicate, fallback = null) => typeof predicate === 'function' ?
-        first(predicate, fallback) : first(undefined, predicate ?? fallback),
+      FirstOrDefault: (predicate, fallback = fallbackValue()) => typeof predicate === 'function' ?
+        find(predicate, fallback) : find(undefined, predicate ?? fallback),
+      LastOrDefault: (predicate, fallback = fallbackValue()) => typeof predicate === 'function' ?
+        find(predicate, fallback, false, true) : find(undefined, predicate ?? fallback, false, true),
       Where: predicate => transform(predicate, true),
       Select: selector => transform(selector, false),
       SelectMany(selector, project = (_, item) => item) {
-        const result = [];
-        let i = 0;
-        for (const item of items()) {
-          const inner = selector.length > 1 ? selector(item, i) : selector(item);
-          for (const child of iterate(inner, tick)) result.push(project(item, child));
-          i++;
-        }
-        return result;
+        return query(function* () {
+          let i = 0;
+          for (const item of items()) {
+            const inner = selector.length > 1 ? selector(item, i) : selector(item);
+            for (const child of iterate(inner, tick)) yield project(item, child);
+            i++;
+          }
+        });
       },
       Join: (inner, left, right, project) => join(inner, left, right, project, false),
       GroupJoin: (inner, left, right, project) => join(inner, left, right, project, true),
-      OrderBy: selector => order(items(), selector, false, tick),
-      OrderByDescending: selector => order(items(), selector, true, tick),
-      ThenBy: selector => order(items(), selector, false, tick, ordering.get(value)),
-      ThenByDescending: selector => order(items(), selector, true, tick, ordering.get(value)),
+      OrderBy: (selector, comparer) => order(selector, false, comparer),
+      OrderByDescending: (selector, comparer) => order(selector, true, comparer),
+      ThenBy: (selector, comparer) => order(selector, false, comparer, ordering.get(value)),
+      ThenByDescending: (selector, comparer) => order(selector, true, comparer, ordering.get(value)),
       OfType: () => transform(item => item != null && isType(item, type), true),
-      Cast: () => transform(item => {
-        if (item != null && !isType(item, type)) throw new TypeError('Invalid cast to ' + type);
+      Cast: () => typed(transform(item => {
+        if (item != null && !isType(item, type)) throw error('InvalidCastException','Invalid cast to ' + type);
         return item;
-      }, false),
-      GroupBy: (selector, project) => Array.from(group(items(), selector, project).values()),
+      }, false),type),
+      GroupBy: (selector, project) => query(function* () {
+        yield* group(items(), selector, makeKeySelector(tick), project).values();
+      }),
       Skip(count) {
         if (!Number.isSafeInteger(count)) throw new TypeError('Invalid count');
         return transform((item, index) => index >= count, true);
       },
       Take(count) {
         if (!Number.isSafeInteger(count)) throw new TypeError('Invalid count');
-        const result = [];
-        if (count > 0) for (const item of items()) {
-          result.push(item);
-          if (result.length === count) break;
-        }
-        return result;
+        return typed(query(function* () {
+          if (count <= 0) return;
+          let remaining = count;
+          for (const item of items()) {
+            yield item;
+            if (--remaining === 0) break;
+          }
+        }),element);
       },
       Distinct: () => except([]),
       Except: except,
-      Concat: other => [...items(), ...iterate(other, tick)],
+      Concat: other => typed(query(function* () {
+        yield* items();
+        yield* iterate(other, tick);
+      }),element),
       Sum: selector => aggregate('Sum', selector),
       Average: selector => aggregate('Average', selector),
       Min: selector => aggregate('Min', selector),
       Max: selector => aggregate('Max', selector),
-      ToList: () => list(items()),
-      ToArray: () => Array.from(items())
-    }, key);
+      ToDictionary(selector, project, comparer) {
+        if (typeof project !== 'function') {
+          comparer = project;
+          project = identity;
+        }
+        const dictionary = generic.classes.Dictionary(undefined, comparer);
+        for (const item of items()) {
+          const key = selector(item), element = project(item);
+          if (key == null) throw error('ArgumentNullException','Null dictionary key');
+          if (dictionary.has(key)) throw error('ArgumentException','Duplicate dictionary key');
+          dictionary.set(key, element);
+        }
+        return dictionary;
+      },
+      ToList: () => typed(list(items()),element),
+      ToArray: () => typed(Array.from(items()),element)
+    };
   }
 
   function generate(count, selector) {
     integer(count);
-    const result = [];
-    for (let i = 0; i < count; i++) {
-      tick();
-      result.push(selector(i));
-    }
-    return result;
+    return query(function* () {
+      for (let i = 0; i < count; i++) {
+        tick();
+        yield selector(i);
+      }
+    });
   }
 
   const Enumerable = {
     Empty: () => [],
     Range(start, count) {
       if (!Number.isSafeInteger(start)) throw new TypeError('Invalid starting number');
-      return generate(count, i => start + i);
+      return typed(generate(count, i => start + i),'int');
     },
     Repeat: (value, count) => generate(count, () => value)
   };
-  return { globals: { Enumerable }, member };
+  // Qualified calls and using static share the extension implementations.
+  function staticMethod(key,context) {
+    return (source,...args) => {
+      if (!isSequence(source)) throw new TypeError('Expected a sequence');
+      return methods(source,context)[key](...args);
+    };
+  }
+  const extensions = new Set(Object.keys(methods([],{})));
+  for (const key of extensions) Enumerable[key] = staticMethod(key,{});
+  return { globals: { Enumerable: Object.freeze(Enumerable) }, member };
 }

@@ -5,6 +5,10 @@
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
   "exports": {
+    "./parser": {
+      "types": "./src/parser.d.ts",
+      "default": "./src/parser.js"
+    },
     ".": {
       "types": "./src/index.d.ts",
       "default": "./src/index.js"
@@ -17,7 +21,7 @@
     "test": "node --test test/*.test.js",
     "site:dev": "vite --config vite.config.js",
     "site:build": "vite build --config vite.config.js",
-    "audit:demos": "node scripts/audit.mjs && node scripts/instantiate.mjs"
+    "audit:demos": "node scripts/audit.mjs"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^6.0.2",

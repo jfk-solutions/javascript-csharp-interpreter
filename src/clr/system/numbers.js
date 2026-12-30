@@ -1,4 +1,4 @@
-import { format } from './strings.js';
+import { format, isWhiteSpace } from './strings.js';
 import { Thrown } from '../../runtime/errors.js';
 
 function round(value, digits = 0) {
@@ -43,9 +43,11 @@ function parser(parse, fallback) {
 
 function parseNumber(value, integer) {
   const text = typeof value === 'string' ? value.trim() : '';
-  const pattern = integer ? /^[+-]?\d+$/ : /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+  if (!integer && /^[+-]?(?:nan|infinity)$/i.test(text))
+    return /nan/i.test(text) ? NaN : text.startsWith('-') ? -Infinity : Infinity;
+  const pattern = integer ? /^[+-]?\d+$/ : /^[+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
   if (!pattern.test(text)) throw new Thrown({ Name: 'FormatException', Message: 'Invalid number' });
-  return Number(text);
+  return Number(text.replaceAll(',', ''));
 }
 
 function parseBool(value) {
@@ -67,7 +69,9 @@ function numeric(value) {
 
 export const numbers = {
   bool: parser(parseBool, false),
-  char: { ...parser(parseChar, '\0'), IsWhiteSpace: c => /^\s$/.test(parseChar(c)), IsDigit: c => /^\d$/.test(parseChar(c)) },
+  char: { ...parser(parseChar, '\0'), IsWhiteSpace: c => isWhiteSpace(parseChar(c)),
+    IsDigit: c => /^\p{Nd}$/u.test(parseChar(c)), IsLetter: c => /^\p{L}$/u.test(parseChar(c)),
+    IsLetterOrDigit: c => /^[\p{L}\p{Nd}]$/u.test(parseChar(c)) },
 };
 numbers.Boolean = numbers.bool;
 numbers.Char = numbers.char;
@@ -91,7 +95,14 @@ for (const [alias, name, min, max] of [
   };
   const parse = v => checked(parseNumber(v, true));
   numbers[alias] = numbers[name] = { MinValue:min, MaxValue:max, ...parser(parse, 0) };
-  Convert['To' + name] = v => typeof v === 'string' ? parse(v) : checked(round(numeric(v)));
+  Convert['To' + name] = (v, radix) => {
+    if (typeof v !== 'string') return checked(round(numeric(v)));
+    if (typeof radix !== 'number' || radix === 10) return parse(v);
+    const digits = radix === 16 ? v.replace(/^0x/i, '') : v;
+    const valid = {2:/^[01]+$/, 8:/^[0-7]+$/, 16:/^[0-9a-f]+$/i}[radix];
+    if (!valid?.test(digits)) throw new Thrown({Name:'FormatException', Message:'Invalid digits'});
+    return checked(parseInt(digits, radix));
+  };
 }
 
 for (const [alias, name] of [['float','Single'], ['double','Double'], ['decimal','Decimal']]) {
@@ -99,7 +110,7 @@ for (const [alias, name] of [['float','Single'], ['double','Double'], ['decimal'
   const parse = v => narrow(parseNumber(v, false));
   numbers[alias] = numbers[name] = {
     ...parser(parse, 0), NaN, PositiveInfinity: Infinity, NegativeInfinity: -Infinity,
-    IsNaN: v => Number.isNaN(v), IsInfinity: v => Math.abs(v) === Infinity,
+    IsFinite: v => Number.isFinite(v), IsNaN: v => Number.isNaN(v), IsInfinity: v => Math.abs(v) === Infinity,
     IsPositiveInfinity: v => v === Infinity, IsNegativeInfinity: v => v === -Infinity,
   };
   Convert['To' + name] = v => typeof v === 'string' ? parse(v) : narrow(numeric(v));
@@ -118,8 +129,55 @@ function read(bytes, start, count) {
 }
 export const BitConverter = {
   IsLittleEndian: true,
+  ToBoolean: (bytes, start = 0) => read(bytes, start, 1) !== 0,
+  ToSingle: (bytes, start = 0) => view(bytes, start, 4).getFloat32(0, true),
+  ToDouble: (bytes, start = 0) => view(bytes, start, 8).getFloat64(0, true),
+  ToInt64: (bytes, start = 0) => safeInteger(view(bytes, start, 8).getBigInt64(0, true)),
+  ToUInt64: (bytes, start = 0) => safeInteger(view(bytes, start, 8).getBigUint64(0, true)),
   ToUInt16: (bytes, start = 0) => read(bytes, start, 2),
   ToUInt32: (bytes, start = 0) => read(bytes, start, 4),
   ToInt16: (bytes, start = 0) => read(bytes, start, 2) << 16 >> 16,
   ToInt32: (bytes, start = 0) => read(bytes, start, 4) | 0,
 };
+function view(bytes, start, size) {
+  const result = new DataView(new ArrayBuffer(size));
+  result.setUint32(0, read(bytes, start, 4), true);
+  if (size === 8) result.setUint32(4, read(bytes, start + 4, 4), true);
+  return result;
+}
+
+function safeInteger(n) {
+  const value = Number(n);
+  if (!Number.isSafeInteger(value)) throw new RangeError('Outside safe integer range');
+  return value;
+}
+
+export function conversions(tick) {
+  return Object.freeze({
+    ...Convert,
+    ToBase64String(bytes) {
+      if (!(Array.isArray(bytes) || bytes instanceof Uint8Array)) throw new TypeError('Expected byte array');
+      if (bytes.length > 786432) throw new RangeError('String limit');
+      let raw = '';
+      for (let i = 0; i < bytes.length; i++) {
+        tick();
+        raw += String.fromCharCode(read(bytes, i, 1));
+      }
+      return btoa(raw);
+    },
+    FromBase64String(value) {
+      if (typeof value !== 'string' || value.length > 1048576) throw new TypeError('Expected a base64 string');
+      const text = value.replace(/[ \t\n\r]/g, '');
+      if (text.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text))
+        throw new Thrown({ Name: 'FormatException', Message: 'Invalid base64 string' });
+      return Array.from(atob(text), c => { tick(); return c.charCodeAt(0); });
+    },
+    ChangeType(value, type) {
+      const name = type?.Name;
+      if (typeof name !== 'string') throw new TypeError('Expected a type');
+      const key = 'To' + name;
+      if (!Object.hasOwn(Convert, key)) throw new TypeError('Unsupported conversion to ' + name);
+      return Convert[key](value);
+    },
+  });
+}

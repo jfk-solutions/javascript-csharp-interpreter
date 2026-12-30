@@ -20,14 +20,61 @@ export function method(table, key) {
   if (Object.hasOwn(table, key)) return read(table[key]);
 }
 
+// Only iterators registered here may be consumed implicitly. Each enumeration
+// gets a fresh generator, so callbacks run again against the current source.
+const factories = new WeakMap();
+export const isDeferred = value => factories.has(value);
+
+export function deferred(factory, members) {
+  const sequence = Object.freeze({
+    ...members,
+    [Symbol.iterator]: factory,
+    GetEnumerator() {
+      const iterator = factory();
+      let current, done = false;
+      return Object.freeze({
+        get Current() { return current; },
+        MoveNext() {
+          if (done) return false;
+          const step = iterator.next();
+          done = step.done;
+          current = step.value;
+          return !done;
+        },
+        Dispose() {
+          if (done) return;
+          done = true;
+          current = undefined;
+          iterator.return?.();
+        }
+      });
+    }
+  });
+  factories.set(sequence, factory);
+  return sequence;
+}
+
 export function isSequence(value) {
-  return isArray(value) || value instanceof Map || value instanceof Set || typeof value === 'string';
+  return isDeferred(value) || isArray(value) || value instanceof Map || value instanceof Set || typeof value === 'string';
 }
 
 // Limit iteration to known container types. A host-supplied Symbol.iterator
 // must not implicitly grant a method to interpreted code.
 export function* iterate(value, tick) {
-  if (isArray(value) || typeof value === 'string') {
+  if (isDeferred(value)) {
+    const iterator = factories.get(value)();
+    let done = false;
+    try {
+      while (true) {
+        tick();
+        const step = iterator.next();
+        if (step.done) { done = true; break; }
+        yield step.value;
+      }
+    } finally {
+      if (!done) iterator.return?.();
+    }
+  } else if (isArray(value) || typeof value === 'string') {
     for (let i = 0; i < value.length; i++) {
       tick();
       yield itemAt(value, i);

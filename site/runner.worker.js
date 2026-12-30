@@ -1,5 +1,4 @@
-import { CSharpInterpreter } from '../src/index.js';
-import { parse } from '../src/parser.js';
+import { CSharpInterpreter, parse } from '../src/index.js';
 
 const outputLimit = 32 * 1024;
 

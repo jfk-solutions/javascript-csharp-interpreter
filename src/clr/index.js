@@ -1,9 +1,11 @@
 import { system, format } from './system.js';
 import { array } from './array.js';
+import { metadata } from './metadata.js';
 
 // Literal imports allow browser bundlers to split these namespaces. A script
 // cannot supply a URL or module specifier.
 const loaders = new Map([
+  ['System.Timers', async () => (await import('./timers.js')).timers],
   ['System.Text.RegularExpressions', async () => (await import('./regex.js')).regex],
   ['System.Threading.Tasks', async () => (await import('./tasks.js')).tasks],
   ['System.Collections.Generic', async () => (await import('./collections.js')).collections],
@@ -30,7 +32,8 @@ export async function loadNamespaces(unit) {
 export function library(context, extra) {
   const globals = Object.create(null), classes = Object.create(null);
   const modules = [];
-  for (const [path, factory] of [['System',system],['System',array],...extra]) {
+  const reflection = metadata(context);
+  for (const [path, factory] of [['System',()=>reflection],['System',system],['System',array],...extra]) {
     const module = factory(context);
     modules.push(module);
     let namespace = globals;
@@ -40,7 +43,13 @@ export function library(context, extra) {
     Object.assign(classes,module.classes);
   }
   return {
-    globals, classes, format,
+    globals, classes, format, describe:reflection.describe,
+    convert(value,type) {
+      for (const module of modules) {
+        const result = module.convert?.(value,type);
+        if (result !== undefined) return result;
+      }
+    },
     dispose() { for (const module of modules) module.dispose?.(); },
     member(target,key,context) {
       for (const module of modules) {

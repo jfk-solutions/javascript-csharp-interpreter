@@ -4,6 +4,8 @@ const nameOf = name => ({kind:'name', name});
 const call = (target, name, args, typeArgs) => ({
   kind:'call', callee:{kind:'member', target, name, typeArgs}, args
 });
+const keywords = new Set('from let where join on equals into orderby ascending descending select group by'.split(' '));
+const ranges = new WeakMap();
 
 function selector(names, expr, extra = []) {
   const result = {kind:'return', expr};
@@ -23,14 +25,33 @@ function selector(names, expr, extra = []) {
 
 export function query(p) {
   const {mark, reset, take, peek, expect, type, id, expression, fail} = p;
+  const outer = ranges.get(p);
+  function identifier() {
+    if (keywords.has(peek())) fail('Expected range variable');
+    return id();
+  }
+  function check(name, names = []) {
+    if (outer?.has(name) || names.includes(name)) fail('Duplicate range variable ' + name);
+    return name;
+  }
+  // Nested queries have access to the variables in scope in the enclosing
+  // clause. A join's inner key sees only its own range variable and outer names.
+  function clause(visible = names) {
+    ranges.set(p,new Set([...(outer ?? []), ...visible]));
+    try { return expression(); }
+    finally {
+      if (outer) ranges.set(p,outer);
+      else ranges.delete(p);
+    }
+  }
   function rangeVariable() {
     const cast = peek(1) === 'in' ? null : type();
-    const name = id();
+    const name = identifier();
     expect('in');
     return {name,cast};
   }
-  function source({cast}) {
-    const value = expression();
+  function source({cast}, visible = []) {
+    const value = clause(visible);
     return cast ? call(value,'Cast',[],[cast]) : value;
   }
 
@@ -45,56 +66,72 @@ export function query(p) {
     return null;
   }
 
-  let current = source(first), names = [first.name], stages = 0;
+  let names = [check(first.name)], current = source(first), stages = 0, startStage = 0;
   function append(method, ...args) {
     if (++stages > 128) fail('Query length limit exceeded');
     current = call(current,method,args);
   }
   function extend(name, method, args, value) {
-    if (names.includes(name)) fail('Duplicate range variable ' + name);
+    check(name,names);
+    // A final select is the two-argument result selector. Avoid creating a
+    // transparent row (and requiring another Select on a custom provider).
+    if (!value && take('select')) {
+      append(method,...args,selector(names,clause([...names,name]),[name]));
+      return true;
+    }
     const row = {kind:'array', items:[...names.map(nameOf), value ?? nameOf(name)]};
     append(method, ...args, selector(names,row,value ? [] : [name]));
     names.push(name);
   }
 
   for (;;) {
+    let projected = false;
     if (take('where')) {
-      append('Where',selector(names,expression()));
+      append('Where',selector(names,clause()));
     } else if (take('let')) {
-      const name = id();
+      const name = identifier();
       expect('=');
-      extend(name,'Select',[],expression());
+      extend(name,'Select',[],clause());
     } else if (take('from')) {
       const variable = rangeVariable();
-      extend(variable.name,'SelectMany',[selector(names,source(variable))]);
+      projected = extend(variable.name,'SelectMany',[selector(names,source(variable,names))]);
     } else if (take('join')) {
       const inner = rangeVariable(), sequence = source(inner);
+      check(inner.name,names);
       expect('on');
-      const left = selector(names,expression());
+      const left = selector(names,clause());
       expect('equals');
-      const right = selector([inner.name],expression());
+      const right = selector([inner.name],clause([inner.name]));
       const grouped = take('into');
-      extend(grouped ? id() : inner.name,grouped ? 'GroupJoin' : 'Join',[sequence,left,right]);
+      projected = extend(grouped ? identifier() : inner.name,grouped ? 'GroupJoin' : 'Join',[sequence,left,right]);
     } else if (take('orderby')) {
       let method = 'OrderBy';
       do {
-        const key = selector(names,expression());
+        const key = selector(names,clause());
         if (take('descending')) method += 'Descending';
         else take('ascending');
         append(method,key);
         method = 'ThenBy';
       } while (take(','));
     } else {
+      const identity = expr => names.length === 1 && expr.kind === 'name' && expr.name === names[0];
       if (take('group')) {
-        const element = selector(names,expression());
+        const element = clause();
         expect('by');
-        append('GroupBy',selector(names,expression()),element);
+        const key = selector(names,clause());
+        if (identity(element)) append('GroupBy',key);
+        else append('GroupBy',key,selector(names,element));
       } else {
         expect('select');
-        append('Select',selector(names,expression()));
+        const result = clause();
+        if (stages === startStage || !identity(result)) append('Select',selector(names,result));
       }
+      projected = true;
+    }
+    if (projected) {
       if (!take('into')) return current;
-      names = [id()];
+      names = [check(identifier())];
+      startStage = stages;
     }
   }
 }

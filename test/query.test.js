@@ -56,3 +56,176 @@ test('from remains contextual and incomplete queries are rejected', () => {
     assert.throws(() => parse('class C { object Run() => ' + query + '; }'), SyntaxError);
   }
 });
+
+test('nested queries capture range variables, and each continuation introduces a fresh scope', async () => {
+  const rows = await run(`
+    from x in a
+    let bound = x + 1
+    select (from y in b where y >= bound select y - x).Sum() into x
+    group x by x % 2 into totals
+    orderby totals.Key
+    select totals.Sum() into @select
+    select @select + 10`, [1,2,3], [2,3,4]);
+  assert.deepEqual(rows,[16,14]);
+  assert.deepEqual(await run('from x in (from x in a select x + 1) select x', [1,2]),[2,3]);
+});
+
+test('reject duplicate range variables, including nested queries and grouped joins', () => {
+  for (const query of [
+    'from x in a select (from x in b select x)',
+    'from x in a join x in b on x equals x into matches select x',
+    'from x in a join y in b on x equals y into x select x',
+    'from x in a select (from y in b select y into x select x)',
+    'from where in a select where',
+  ]) {
+    assert.throws(() => parse('class C { object Run() => ' + query + '; }'),SyntaxError);
+  }
+});
+
+test('typed joins support group continuations, repeated orderings and direct projection', async () => {
+  const rows = await run(`
+    from x in a
+    join int y in b on x equals y into y
+    orderby x descending
+    orderby y.Count() ascending
+    from int z in y.DefaultIfEmpty(-1)
+    select x * 10 + z`, [2,3,4,1], [1,2,1]);
+  assert.deepEqual(rows,[39,29,22,11,11]);
+  await assert.rejects(run('from x in a join int y in b on x equals y select y',[1],['1']), /cast/i);
+});
+
+test('query construction defers selectors and repeated enumeration sees source and closure mutations', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      int calls;
+      int Read(int n) { calls++; return n; }
+      int[] Run(int[] a) {
+        int factor = 1;
+        var q = from n in a let result = Read(n) * factor where result > 0 select result;
+        int before = calls;
+        factor = 2;
+        int first = q.Sum();
+        a[0] = 4;
+        factor = 3;
+        int second = q.Sum();
+        return new[] { before, first, second, calls };
+      }
+    }`);
+  try { assert.deepEqual(instance.invoke('Run',[1,2]),[0,6,18,4]); }
+  finally { instance.dispose(); }
+});
+
+test('Take short-circuits the query before a later selector can fail', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      int Read(int n) => n > 0 ? n : throw new Exception("past limit");
+      int Run(int[] a) => (from n in a where n != 0 select Read(n)).Take(1).Sum();
+    }`);
+  try { assert.equal(instance.invoke('Run',[0,4,-1]),4); }
+  finally { instance.dispose(); }
+});
+
+test('lowering uses direct query provider overloads and preserves a bare projection', () => {
+  function lower(query) {
+    const unit = parse('class C { object Run() => ' + query + '; }');
+    return unit.classes[0].methods[0].body.expr;
+  }
+  assert.equal(lower('from x in xs select x').callee.name,'Select');
+  assert.equal(lower('from x in xs where x > 0 select x').callee.name,'Where');
+  assert.equal(lower('from x in xs group x by x % 2').args.length,1);
+  assert.equal(lower('from x in xs group x + 1 by x % 2').args.length,2);
+  const projection = lower('from x in xs from y in ys select x + y');
+  assert.equal(projection.callee.name,'SelectMany');
+  assert.deepEqual(projection.args[1].params,['x','y']);
+});
+
+test('group and join keys use named anonymous fields and positional tuple components', async () => {
+  const grouped = await run(`
+    from n in a group n by new { Values = (n % 2, n % 3), Kind = "n" }
+    into g orderby g.Key.Values.Item1 select g.Sum()`, [1,2,7,8]);
+  assert.deepEqual(grouped,[10,8]);
+  const joined = await run(`
+    from x in a join y in b on (Left: x, Other: x + 1) equals (Right: y, Next: y + 1)
+    select x + y`, [2,3], [3,2,3]);
+  assert.deepEqual(joined,[4,6,6]);
+  const distinct = await run(`
+    from n in (from x in a select new { A = x % 2, B = x % 2 }).Distinct()
+    select n.A`, [1,2,3,4]);
+  assert.deepEqual(distinct,[1,0]);
+});
+
+test('ordinary arrays and host objects keep identity as keys, without reading host fields', async () => {
+  const x = {get Value() {throw Error('must not inspect host fields');}};
+  const y = {get Value() {throw Error('must not inspect host fields');}};
+  const input = [x,y,x,[1,2],[1,2]];
+  assert.deepEqual(await run('from n in a group n by new { n } into g select g.Count()',input),[2,1,1,1]);
+});
+
+test('ElementAt and Last support filters, explicit defaults and script catch', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      int[] Run(int[] a) {
+        int failures = 0;
+        try { a.ElementAt(a.Length); } catch (ArgumentOutOfRangeException) { failures++; }
+        try { a.Last(x => x < 0); } catch (InvalidOperationException) { failures++; }
+        return new[] { a.Where(n => n > 0).ElementAt(1), a.Last(), a.Last(x => x % 2 == 0),
+                      a.LastOrDefault(x => x < 0, -2), failures };
+      }
+    }`);
+  try { assert.deepEqual(instance.invoke('Run',[1,4,3]),[4,3,4,-2,2]); }
+  finally { instance.dispose(); }
+});
+
+test('ToDictionary preserves projected values and detects duplicate composite keys', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      int Run(int[] a) {
+        var dict = a.ToDictionary(n => (n, n + 1), n => n * n);
+        return dict[(3,4)];
+      }
+      object Duplicate(int[] a) => a.ToDictionary(x => new { Parity = x % 2 });
+    }`);
+  try {
+    assert.equal(instance.invoke('Run',[1,2,3]),9);
+    assert.throws(() => instance.invoke('Duplicate',[1,3]), /Duplicate/);
+  } finally { instance.dispose(); }
+});
+
+test('ordering and dictionary overloads take StringComparer and preserve original spelling', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      string Run(string[] a) {
+        var lookup = a.ToDictionary(x => x, StringComparer.InvariantCultureIgnoreCase);
+        return lookup["a"] + a.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).Last();
+      }
+    }`);
+  try { assert.equal(instance.invoke('Run',['A','b','Z']),'AZ'); }
+  finally { instance.dispose(); }
+});
+
+test('qualified calls and using static share LINQ semantics including known default types', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    using static System.Linq.Enumerable;
+    class Report {
+      int[] Run(int[] a) => new[] {
+        Enumerable.ElementAt(a, 1),
+        Last(a),
+        Enumerable.Empty<int>().FirstOrDefault(),
+        a.Where(n => n < 0).LastOrDefault(),
+        Enumerable.Range(1,2).ElementAtOrDefault(8),
+        Enumerable.Cast<int>(a).Sum()
+      };
+    }`);
+  try { assert.deepEqual(instance.invoke('Run',[1,3,2]),[3,2,0,0,0,6]); }
+  finally { instance.dispose(); }
+});

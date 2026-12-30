@@ -4,10 +4,10 @@ import { basename } from 'node:path';
 // Run the self-contained suites for the chart. Publish only aggregate counts.
 const groups = {
   'Language syntax': ['lexer','parser','declarations'],
-  'Script execution': ['expressions','objects','statements'],
-  'Core runtime': ['system','extras','regex','modules'],
+  'Script execution': ['expressions','objects','statements','overloads'],
+  'Core runtime': ['system','extras','regex','modules','globalization','metadata','text'],
   'Collections & LINQ': ['collections','collections-runtime','query'],
-  'Async & host APIs': ['async','interpreter']
+  'Async & host APIs': ['api','async','interpreter','host','timers']
 };
 const files = Object.values(groups).flat().map(name=>'test/'+name+'.test.js');
 const counts = Object.fromEntries(Object.keys(groups).map(label=>[label,0]));

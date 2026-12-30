@@ -66,7 +66,7 @@ function render() {
     const group=document.createElement('details');
     group.open=!!query;
     const heading=element('summary',ns.name);
-    const tag=element('small',ns.unavailable?'Unavailable':ns.name==='System'?'Built in':'On demand');
+    const tag=element('small',ns.unavailable?'Unavailable':ns.builtin||ns.name==='System'?'Built in':'On demand');
     if (!ns.unavailable) tag.className='available';
     heading.append(tag);
     group.append(heading,element('p',ns.description));

@@ -15,9 +15,51 @@ function asynchronous(node) {
 
 const literal = (value, numericType) => ({kind:'literal',value,numericType});
 
+// A host promise or custom awaiter may never complete. One listener per
+// instance releases all outstanding waits when the host disposes the script.
+const waiters = new WeakMap();
+function suspended(task,signal) {
+  let pending = waiters.get(signal);
+  if (!pending) {
+    pending = new Set();
+    waiters.set(signal,pending);
+    signal.addEventListener('abort',() => {
+      for (const reject of pending) reject(new Error('Instance disposed'));
+      pending.clear();
+    },{once:true});
+  }
+  return new Promise((resolve,reject) => {
+    if (signal.aborted) reject(new Error('Instance disposed'));
+    else pending.add(reject);
+    Promise.prototype.then.call(task,
+      value => { if (pending.delete(reject)) resolve(value); },
+      error => { if (pending.delete(reject)) reject(error); });
+  });
+}
+
 export function asyncBody(p, body, locals) {
   const {evaluate,statement,scope,tick,capture} = p;
   const caught = [];
+
+  function* awaitValue(value) {
+    if (value instanceof Promise) return yield value;
+    const getAwaiter = p.member(value,'GetAwaiter',{call:true,optional:true})?.get();
+    if (typeof getAwaiter !== 'function') throw new TypeError('Expected task or awaitable');
+    const awaiter = getAwaiter();
+    const completed = p.member(awaiter,'IsCompleted').get();
+    if (typeof completed !== 'boolean') throw new TypeError('Expected boolean IsCompleted');
+    if (!completed) {
+      const schedule = p.member(awaiter,'UnsafeOnCompleted',{call:true,optional:true})?.get()
+        ?? p.member(awaiter,'OnCompleted',{call:true}).get();
+      // The callback only signals readiness. GetResult and the continuation
+      // execute inside the original invocation's budget, even for host events.
+      yield new Promise((resolve,reject) => {
+        const registration = schedule(() => resolve());
+        if (registration instanceof Promise) Promise.prototype.then.call(registration,undefined,reject);
+      });
+    }
+    return p.member(awaiter,'GetResult',{call:true}).get()();
+  }
 
   function* expression(node, frame, type, context = {}) {
     if (!asynchronous(node)) return evaluate(node,frame,type,context);
@@ -35,9 +77,7 @@ export function asyncBody(p, body, locals) {
     switch (node.kind) {
       case 'unary':
         if (node.op === 'await') {
-          const task = yield* run(node.arg);
-          if (!(task instanceof Promise)) throw new TypeError('Expected task');
-          return yield task;
+          return yield* awaitValue(yield* run(node.arg));
         }
         reduced.arg = literal(yield* run(node.arg));
         break;
@@ -169,7 +209,7 @@ export function asyncBody(p, body, locals) {
     } finally {
       while (resources.length) {
         const {value,awaited} = resources.pop();
-        if (awaited) yield p.member(value,'DisposeAsync').get()();
+        if (awaited) yield* awaitValue(p.member(value,'DisposeAsync',{call:true}).get()());
         else p.dispose([value]);
       }
     }
@@ -223,9 +263,12 @@ export function asyncBody(p, body, locals) {
       case 'foreach': {
         const source = yield* run(node.source);
         if (node.awaited) {
-          const it = p.member(source,'GetAsyncEnumerator').get()();
+          const it = p.member(source,'GetAsyncEnumerator',{call:true}).get()();
           try {
-            while (yield p.member(it,'MoveNextAsync').get()()) {
+            for (;;) {
+              const next = yield* awaitValue(p.member(it,'MoveNextAsync',{call:true}).get()());
+              if (typeof next !== 'boolean') throw new TypeError('Expected boolean from MoveNextAsync');
+              if (!next) break;
               const inner = scope(frame);
               p.bind(node,p.member(it,'Current').get(),inner);
               const result = yield* execute(node.body,inner);
@@ -233,7 +276,10 @@ export function asyncBody(p, body, locals) {
               if (result?.flow === 'break') break;
               if (result && result.flow !== 'continue') return result;
             }
-          } finally { yield p.member(it,'DisposeAsync').get()(); }
+          } finally {
+            const dispose = p.member(it,'DisposeAsync',{call:true,optional:true})?.get();
+            if (dispose) yield* awaitValue(dispose());
+          }
           break;
         }
         for (let value of p.iterable(source)) {
@@ -310,7 +356,7 @@ export function asyncBody(p, body, locals) {
       if (step.value?.[yielded]) return step;
       if (!(step.value instanceof Promise)) throw new TypeError('Expected task');
       let value, method = 'next';
-      try { value = await step.value; }
+      try { value = await suspended(step.value,p.signal); }
       catch (error) { value = error; method = 'throw'; }
       step = resume(() => iterator[method](value));
     }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
+import { compositeKinds } from '../src/runtime/composites.js';
 
 function run(body,options) {
   return new CSharpInterpreter(options).create('class Demo { object Run() {' + body + '} }').invoke('Run');
@@ -158,4 +159,160 @@ test('union case patterns bind the stored value',()=>{
   `,'Demo');
   assert.equal(instance.invoke('Run',8),8);
   assert.equal(instance.invoke('Run','abc'),3);
+});
+
+test('nested initializers populate getter-only objects, lists and dictionaries',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Settings {
+      public int Scale { get; set; }
+      public List<int> Samples { get; } = new() { 1 };
+      public Dictionary<string,int> Counts { get; } = new();
+      public List<int[]> Rows { get; } = new();
+    }
+    class Panel {
+      public Settings Options { get; } = new();
+    }
+    class Demo {
+      int Run() {
+        var panel = new Panel {
+          Options = {
+            Scale = 10,
+            Samples = { 2, 3 },
+            Counts = { { "A", 4 }, { "B", 5 } },
+            Rows = { [6, 7] }
+          }
+        };
+        var s = panel.Options;
+        return s.Scale + s.Samples[0] + s.Samples[2] + s.Counts["B"] + s.Rows[0][1];
+      }
+    }
+  `,'Demo');
+  assert.equal(instance.invoke('Run'),26);
+});
+
+test('nested assignments reuse index arguments and respect getter evaluation order',()=>{
+  const point = {X:0,Y:0};
+  const log = [];
+  const grid = {
+    get Points() { log.push('get'); return [point]; },
+    get Empty() { assert.fail('empty initializer should not read receiver'); }
+  };
+  run('var grid = new Grid { Points = { [Index()] = { X = 3, Y = 4 } }, Empty = {} };',{
+    globals:{Index(){log.push('index'); return 0;}},
+    classes:{Grid:()=>grid}
+  });
+  assert.deepEqual(point,{X:3,Y:4});
+  assert.deepEqual(log,['index','get','get']);
+});
+
+test('slice patterns match nested lists, empty arrays and string segments',()=>{
+  assert.equal(run('int[] a=[1,2,3,4]; return a is [1,.. [2,var y],4] ? y : -1;'),3);
+  assert.equal(run('int[] a=[1,4]; return a is [1,.. [],4];'),true);
+  assert.equal(run('return "hello" is [\'h\',.. "ell",\'o\'];'),true);
+});
+
+test('named positional patterns compose with property subpatterns',()=>{
+  const instance = new CSharpInterpreter().create(`
+    record Sample(int Id, int[] Values);
+    class Demo {
+      int Run() {
+        var sample = new Sample(7, [1,2,3]);
+        return sample switch {
+          Sample(Id: var n, Values: [1, ..var rest]) { Values.Length: 3 } => n + rest.Length,
+          _ => -1
+        };
+      }
+    }
+  `,'Demo');
+  assert.equal(instance.invoke('Run'),9);
+});
+
+test('patterns invoke script Deconstruct, indexers and Slice',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class SpanView {
+      public int Count => 4;
+      public int this[int index] => index + 10;
+      public int[] Slice(int start, int count) => [start, count];
+      public void Deconstruct(out int first, out int last) {
+        first = this[0];
+        last = this[Count - 1];
+      }
+    }
+    class Demo {
+      int Run() {
+        var view = new SpanView();
+        if (view is SpanView(first: var a, last: var b) && view is [10, .. [1,2], 13])
+          return a + b;
+        return -1;
+      }
+    }
+  `,'Demo');
+  assert.equal(instance.invoke('Run'),23);
+});
+
+test('nullable parameters, fields, properties, arrays and return values preserve their type',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class Demo {
+      int? reading;
+      int? Reading => reading;
+      int? Read() => Reading;
+      int Run(int? sample) {
+        reading = sample;
+        var copy = Read();
+        int?[] history = [sample, null];
+        if (!sample.HasValue && !reading.HasValue && !Reading.HasValue && !copy.HasValue)
+          return Read().GetValueOrDefault(13);
+        return Read().Value + history[0].GetValueOrDefault() / 2 + history[1].GetValueOrDefault(1);
+      }
+    }
+  `);
+  assert.equal(instance.invoke('Run',null),13);
+  assert.equal(instance.invoke('Run',5),8);
+  assert.equal(instance.invoke('Run',0),1);
+});
+
+test('Nullable<T> supports default construction, fallback values and catchable missing values',()=>{
+  assert.equal(run(`
+    var empty = new System.Nullable<int>();
+    var full = new Nullable<int>(8);
+    bool? flag = false;
+    if (flag.HasValue && !flag.Value && !empty.HasValue) {
+      try { return empty.Value; }
+      catch (InvalidOperationException) { return full.Value + empty.GetValueOrDefault(); }
+    }
+    return -1;
+  `),8);
+  assert.equal(run('return default(bool?).GetValueOrDefault();'),false);
+  assert.equal(run('return ((int?)5).GetValueOrDefault() / 2;'),2);
+});
+
+test('nullable reference annotations preserve explicit host wrapper properties',()=>{
+  const meter = {Value:4,HasValue:false,GetValueOrDefault(){return 6;}};
+  assert.equal(run('IMeter? meter = Meter; return meter.HasValue ? 0 : meter.Value + meter.GetValueOrDefault();',
+    {globals:{Meter:meter}}),10);
+});
+
+test('array types and composite metadata stay outside ordinary object properties',()=>{
+  const type = Symbol.for('csharp.arrayType');
+  const tuple = run('return (3, 5);');
+  assert.equal(compositeKinds.get(tuple),'tuple');
+  assert.equal(compositeKinds.get(run('return new { Id = 3 };')),'anonymous');
+  assert.equal(compositeKinds.get(run('return new[] {3,5};')),undefined);
+  assert.equal(run('return new[] {3,5};')[type],'int[]');
+  assert.equal(run('return new byte[1,2];')[type],'byte[,]');
+  assert.equal(run('string[] a = ["ok"]; return a;')[type],'string[]');
+  let declared;
+  run('var values = new int[2]; Inspect(ref values);',{globals:{Inspect:ref=>{declared=ref.type;}}});
+  assert.equal(declared,'int[]');
+});
+
+test('date and duration operators compare values and preserve tick precision',()=>{
+  assert.equal(run(`
+    var start = DateTime.UnixEpoch;
+    var delay = TimeSpan.FromTicks(3);
+    var end = start + delay;
+    return end > start && end - start == delay && end - delay == start &&
+           delay + delay == TimeSpan.FromTicks(6);
+  `),true);
 });

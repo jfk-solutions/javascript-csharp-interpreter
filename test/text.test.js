@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { CSharpInterpreter } from '../src/index.js';
+import { format, system } from '../src/clr/system.js';
+import { stringComparerKey } from '../src/clr/system/strings.js';
+import { text } from '../src/clr/text.js';
+
+const { globals, member } = system();
+const method = (value, name) => member(value, name).get();
+const { globals: { Encoding }, classes: { StringBuilder } } = text();
+
+test('StringComparer exposes the same case rules to scripts and collection key lookup', () => {
+  const { Ordinal, OrdinalIgnoreCase, InvariantCultureIgnoreCase } = globals.StringComparer;
+  assert.ok(Ordinal.Compare(null, '') < 0);
+  assert.ok(Ordinal.Compare('a', 'Z') > 0);
+  assert.equal(Ordinal.Equals('a', 'A'), false);
+  assert.equal(InvariantCultureIgnoreCase.Equals('Ö', 'ö'), true);
+  assert.equal(OrdinalIgnoreCase.Equals('ß', 'ss'), false);
+  assert.equal(OrdinalIgnoreCase.Equals('ı', 'i'), false);
+  const key = stringComparerKey(OrdinalIgnoreCase);
+  assert.equal(key('One'), key('ONE'));
+  assert.equal(stringComparerKey({ Equals() { throw Error('host call'); } }), undefined);
+  assert.equal(globals.String.Compare('word', 'WORD', true), 0);
+  assert.ok(globals.String.CompareOrdinal('a', 'b') < 0);
+  assert.equal(method('a', 'CompareTo')('a'), 0);
+});
+
+test('case-insensitive replacement preserves unmatched text, UTF-16 offsets and literal dollar signs', () => {
+  const ignore = globals.StringComparison.OrdinalIgnoreCase;
+  assert.equal(method('ßAAßAaz', 'Replace')('aa', '$&', ignore), 'ß$&ß$&z');
+  assert.equal(method('AaB', 'Replace')('a', null, ignore), 'B');
+  assert.equal(method('ab', 'Insert')(1, '💡'), 'a💡b');
+  assert.throws(() => method('a', 'Replace')('', 'x'), TypeError);
+  assert.throws(() => method('a', 'Contains')({toString() { throw Error('host call'); }}), TypeError);
+});
+
+test('bounded string operations use UTF-16 ranges without implicitly coercing host objects', () => {
+  const last = method('abcabc', 'LastIndexOf');
+  assert.equal(last('abc', 3), 0);
+  assert.equal(last('abc', 5), 3);
+  assert.equal(last('abc', 1), -1);
+  const host = { toString() { throw Error('host call'); }, valueOf() { throw Error('host call'); } };
+  for (const name of ['IndexOf', 'LastIndexOf', 'Remove'])
+    assert.throws(() => method('abc', name)(host), e => e instanceof TypeError || e instanceof RangeError);
+  assert.throws(() => method('abc', 'PadLeft')(10, host), TypeError);
+});
+
+test('Split accepts a literal char array, whitespace and flags', () => {
+  const split = method(' a ; ] b - - c ; ', 'Split');
+  assert.deepEqual(split([';', ']', '-'], 3), ['a', 'b', 'c']);
+  assert.deepEqual(method('a\u0085b c', 'Split')([], 0), ['a', 'b', 'c']);
+  assert.deepEqual(method('a::b::', 'Split')('::'), ['a','b','']);
+  assert.equal(method('  a  ', 'Trim')(null), 'a');
+  assert.throws(() => split(['not a char']), TypeError);
+  assert.throws(() => split([';'], 4), RangeError);
+});
+
+test('invariant general and decimal formats retain precision and optional placeholder semantics', () => {
+  assert.equal(format(0.1, 'G17'), '0.10000000000000001');
+  assert.equal(format(1.2345678901234567, 'G9'), '1.23456789');
+  assert.equal(format(1e-5, 'G17'), '1.0000000000000001E-05');
+  assert.equal(format(1e21, 'G9'), '1E+21');
+  assert.equal(format(2.675, '0.00'), '2.68');
+  assert.equal(format(12.1, '0.0###'), '12.1');
+  assert.equal(format(-0, '0.000'), '-0.000');
+  assert.equal(format(globals.TimeSpan.FromSeconds(61)), '00:01:01');
+});
+
+test('StringBuilder edits by UTF-16 position, validates before mutation and returns itself', () => {
+  const buffer = StringBuilder('A💡Z', 20);
+  assert.equal(buffer.Remove(1, 2).Insert(1, 'xy', 2), buffer);
+  assert.equal(buffer.ToString(), 'AxyxyZ');
+  assert.throws(() => buffer.Remove(-1, 0), RangeError);
+  assert.throws(() => buffer.Insert(1, 'xx', 1048576), RangeError);
+  assert.throws(() => StringBuilder('', -1), RangeError);
+  assert.equal(buffer.ToString(), 'AxyxyZ');
+});
+
+test('UTF-16 byte order, BOM, astral symbols and invalid code units match Encoding', () => {
+  const { Unicode, BigEndianUnicode } = Encoding;
+  assert.deepEqual(Unicode.GetBytes('A💡'), [65, 0, 61, 216, 161, 220]);
+  assert.deepEqual(BigEndianUnicode.GetBytes('A💡'), [0, 65, 216, 61, 220, 161]);
+  assert.equal(Unicode.GetString([255,254,65,0,66]), '\ufeffA\ufffd');
+  assert.equal(Unicode.GetString([255,254,65,0,66], 2, 2), 'A');
+  assert.deepEqual(Unicode.GetBytes('\ud800'), [253, 255]);
+  assert.equal(Unicode.GetByteCount('A💡'), 6);
+  assert.equal(Unicode.GetCharCount(Unicode.GetBytes('A💡')), 3);
+  assert.deepEqual(Unicode.GetChars([65,0,66,0]), ['A', 'B']);
+  assert.equal(Encoding.Latin1.GetString([128,255]), '\u0080ÿ');
+  assert.deepEqual(Encoding.ASCII.GetBytes('😀'), [63,63]);
+  assert.throws(() => Unicode.GetString([0,256]), RangeError);
+  assert.throws(() => Unicode.GetBytes('a', 1, 1), RangeError);
+  assert.throws(() => Unicode.GetString(new Array(2)), RangeError);
+});
+
+test('System.Text is loaded for scripts and composes with the invariant provider', async () => {
+  const instance = await new CSharpInterpreter().createAsync([
+    'using System; using System.Text; using System.Globalization;',
+    'class Example { string Label() {',
+    'var data = Encoding.Unicode.GetBytes("a|b,c");',
+    'var parts = Encoding.Unicode.GetString(data).Split(new char[] { (char)124, (char)44 }, StringSplitOptions.RemoveEmptyEntries);',
+    'var buffer = new StringBuilder(string.Join("/", parts), 32);',
+    'buffer.Remove(0, 1).Insert(0, "A");',
+    'return string.Format(CultureInfo.InvariantCulture, "{0} {1:G17}", buffer.ToString(), 0.1);',
+    '} }'
+  ].join('\n'));
+  assert.equal(instance.invoke('Label'), 'A/b/c 0.10000000000000001');
+});

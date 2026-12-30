@@ -191,3 +191,77 @@ test('tuple types in arrays, collection initializers and contextual identifiers'
   assert.equal(branch.test.pattern.binding,'group');
   assert.equal(match.init.pattern.left.expr.kind,'cast');
 });
+
+test('generic method groups before delimiters, and comparisons with the same prefix', () => {
+  const [m] = parse(`class C {
+    void M() {
+      Func<int,int> f = choose ? A::Tools.Convert<int> : global::Tools.Convert<int>;
+      Func<int,int>[] a = [Map<int>];
+      Func<int,int>[] b = new Func<int,int>[] { Map<int> };
+      var c = a < b && b > c;
+      var d = Compare(left < middle, right > end);
+    }
+  }`).classes[0].methods;
+  const [f,a,b,c,d] = m.body.items.map(item => item.init);
+  assert.equal(f.yes.target.alias,true);
+  assert.equal(f.yes.target.target.name,'A');
+  assert.deepEqual(f.yes.typeArgs,['int']);
+  assert.equal(f.no.target.name,'Tools');
+  assert.deepEqual(a.items[0].typeArgs,['int']);
+  assert.deepEqual(b.init[0].typeArgs,['int']);
+  assert.equal(c.left.op,'<');
+  assert.equal(c.right.op,'>');
+  assert.deepEqual(d.args.map(arg => arg.op),['<','>']);
+});
+
+test('nested initializers are distinct from collection expressions', () => {
+  const [m] = parse(`class C {
+    State M() => new State {
+      Child = { Rows = { 1, 2 }, Counts = { ["a"] = 4 } },
+      Rows = [1, 2],
+      Map = { ["key"] = { Name = "x" } }
+    };
+  }`).classes[0].methods;
+  const [child,rows,map] = m.body.expr.init.map(item => item.right);
+  assert.equal(child.initializer,true);
+  assert.equal(child.items[0].right.initializer,true);
+  assert.equal(child.items[1].right.items[0].left.kind,'index');
+  assert.equal(rows.initializer,undefined);
+  assert.equal(map.items[0].right.items[0].right.value,'x');
+  assert.throws(() => parse('class C { Map M() => new() { [] = 1 }; }'),SyntaxError);
+});
+
+test('slice patterns support recursion, nested property tests and a single rest', () => {
+  const [m] = parse(`class C {
+    bool M(object o) => o is { Child.Values: [1, .. [> 2, .. var tail], 9] };
+  }`).classes[0].methods;
+  const [property] = m.body.expr.pattern.properties;
+  assert.equal(property.key,'Child.Values');
+  const slice = property.pattern.items[1];
+  assert.equal(slice.pattern.kind,'list');
+  assert.equal(slice.pattern.items[1].binding,'tail');
+  assert.throws(() => parse('class C { bool M() => x is [.., 1, ..]; }'),SyntaxError);
+});
+
+test('casts on type expressions and null suppression after grouping', () => {
+  const [m] = parse(`class C {
+    void M(object value) {
+      var id = (NodeId)typeof(Widget).GetFields()[0].GetValue(null);
+      var size = (uint)sizeof(double);
+      var text = (value)!.ToString();
+    }
+  }`).classes[0].methods;
+  const [id,size,text] = m.body.items.map(item => item.init);
+  assert.equal(id.kind,'cast');
+  assert.equal(id.arg.kind,'call');
+  assert.equal(size.arg.kind,'sizeof');
+  assert.equal(text.callee.target.name,'value');
+});
+
+test('character and integral literal types remain available for overload resolution', () => {
+  const [m] = parse(`class C {
+    object M() => F('x', "x", 1u, 42L, 3ul, 0xFFLU, 0b1101u, 0xffff_ffff);
+  }`).classes[0].methods;
+  assert.deepEqual(m.body.expr.args.map(arg => arg.numericType),
+    ['char',undefined,'uint','long','ulong','ulong','uint','uint']);
+});

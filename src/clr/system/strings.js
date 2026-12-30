@@ -1,4 +1,5 @@
-import { formatDate } from './dates.js';
+import { formatDate, isTimeSpan, formatTimeSpan } from './dates.js';
+import { isArray, isDeferred, iterate } from '../sequence.js';
 
 const limit = 1048576;
 function size(value, max = limit) {
@@ -10,8 +11,52 @@ function checked(value) {
   return value;
 }
 
+// Convert the rounded significand back to plain notation for exponents
+// in the "G" range. Re-parsing it as a JS number would lose G17 digits.
+function general(number, digits, letter) {
+  if (digits > 100) throw new RangeError('Format precision limit');
+  const sign = number < 0 || Object.is(number, -0) ? '-' : '';
+  const [mantissa, power] = Math.abs(number).toExponential(digits - 1).split('e');
+  const exponent = Number(power);
+  const compact = mantissa.includes('.') ? mantissa.replace(/0+$/, '').replace(/\.$/, '') : mantissa;
+  if (exponent < -4 || exponent >= digits)
+    return sign + compact + letter + power[0] + power.slice(1).padStart(2, '0');
+  const significant = compact.replace('.', '');
+  const point = exponent + 1;
+  if (point <= 0) return sign + '0.' + '0'.repeat(-point) + significant;
+  if (point >= significant.length) return sign + significant.padEnd(point, '0');
+  return sign + significant.slice(0, point) + '.' + significant.slice(point);
+}
+
 function formatNumber(number, spec) {
-  if (!spec || /^[gGrR]$/.test(spec)) return String(number);
+  if (!Number.isFinite(number)) return String(number);
+  const precisionSpec = /^([Gg])(\d{1,3})$/.exec(spec);
+  if (precisionSpec) {
+    const digits = Number(precisionSpec[2]);
+    if (digits) return general(number, digits, precisionSpec[1] === 'g' ? 'e' : 'E');
+    spec = precisionSpec[1];
+  }
+  const decimal = /^(0+)(?:\.(0*)(#*))?$/.exec(spec);
+  if (decimal) {
+    const min = decimal[2]?.length ?? 0;
+    const max = min + (decimal[3]?.length ?? 0);
+    if (max > 100) throw new RangeError('Format precision limit');
+    // Custom "0" and "#" placeholders use away-from-zero decimal rounding.
+    const value = new Intl.NumberFormat('en-US', {
+      useGrouping: false, minimumFractionDigits: min, maximumFractionDigits: max,
+    }).format(Math.abs(number));
+    const [whole, fraction] = value.split('.');
+    return (number < 0 || Object.is(number, -0) ? '-' : '') +
+      whole.padStart(decimal[1].length, '0') + (fraction ? '.' + fraction : '');
+  }
+  if (!spec || /^[gGrR]$/.test(spec)) {
+    if (Object.is(number, -0)) return '-0';
+    const magnitude = Math.abs(number);
+    if (magnitude === 0 || (magnitude >= 0.0001 && magnitude < 1e17)) return String(number);
+    const [digits, exponent] = number.toExponential().split('e');
+    const letter = spec === 'g' || spec === 'r' ? 'e' : 'E';
+    return digits + letter + exponent[0] + exponent.slice(1).padStart(2, '0');
+  }
   const match = /^([XxDdFfNn])(\d{0,3})$/.exec(spec);
   if (!match) throw new TypeError('Unsupported number format ' + spec);
   const [, code, precision] = match;
@@ -22,7 +67,17 @@ function formatNumber(number, spec) {
   }
   if (code === 'd' || code === 'D')
     return (number < 0 ? '-' : '') + Math.abs(number).toString().padStart(digits, '0');
-  const fixed = number.toFixed(precision ? digits : 2);
+  const places = precision ? digits : 2;
+  if (places > 100) throw new RangeError('Format precision limit');
+  let fixed = Math.abs(number) >= 1e21
+    ? String(BigInt(number)) + (places ? '.' + '0'.repeat(places) : '')
+    : number.toFixed(places);
+  if (Object.is(number, -0)) fixed = '-' + fixed;
+  // toFixed rounds exact halfway cases away from zero. A binary number is
+  // exactly halfway at this decimal place iff the scaled denominator is 2.
+  const scaled = number * (2 ** places);
+  if (!Number.isInteger(scaled) && Number.isInteger(scaled * 2) && Number(fixed.at(-1)) % 2)
+    fixed = fixed.slice(0, -1) + (Number(fixed.at(-1)) - 1);
   if (code === 'f' || code === 'F') return fixed;
   const [whole, fraction] = fixed.split('.');
   return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (fraction ? '.' + fraction : '');
@@ -37,10 +92,13 @@ export function format(value, spec) {
   if (typeof value === 'boolean') return value ? 'True' : 'False';
   if (typeof value === 'number') return formatNumber(value, spec);
   if (value instanceof Date) return checked(formatDate(value, spec));
+  if (isTimeSpan(value)) return checked(formatTimeSpan(value, spec));
   throw new TypeError('Expected a scalar value');
 }
 
 export function composite(pattern, ...values) {
+  // The provider overload is used with CultureInfo.InvariantCulture.
+  if (typeof pattern === 'object' && typeof values[0] === 'string') pattern = values.shift();
   if (typeof pattern !== 'string') throw new TypeError('Expected a format string');
   checked(pattern);
   if (values.length === 1 && Array.isArray(values[0])) values = values[0];
@@ -60,18 +118,66 @@ export const StringComparison = {
   CurrentCulture: 0, CurrentCultureIgnoreCase: 1, InvariantCulture: 2,
   InvariantCultureIgnoreCase: 3, Ordinal: 4, OrdinalIgnoreCase: 5,
 };
-const normalize = (s, mode) => mode === 1 || mode === 3 || mode === 5 ? s.toUpperCase() : s;
+export const StringSplitOptions = { None: 0, RemoveEmptyEntries: 1, TrimEntries: 2 };
+// .NET uses Unicode whitespace (including U+0085, excluding U+FEFF).
+export const isWhiteSpace = c => /^\p{White_Space}$/u.test(c);
+export const MemoryExtensions = {
+  AsSpan(value, start = 0, length) {
+    if (value == null) value = '';
+    if (typeof value !== 'string') throw new TypeError('Expected string');
+    size(start, value.length);
+    length ??= value.length - start;
+    return value.slice(start, start + size(length, value.length - start));
+  },
+};
+function normalize(s, mode = StringComparison.Ordinal) {
+  if (typeof s !== 'string') throw new TypeError('Expected string');
+  checked(s);
+  size(mode, 5);
+  if (!(mode & 1)) return s;
+  // Keep the UTF-16 offsets of matches even for characters whose full case
+  // mapping expands (for instance ß). Never match a part of an expansion.
+  if (/^[\x00-\x7f]*$/.test(s)) return s.toUpperCase();
+  return s.replace(/./gsu, ch => {
+    const upper = ch.toUpperCase();
+    if (upper.length !== ch.length || (ch > '\x7f' && upper <= '\x7f')) return ch;
+    return upper;
+  });
+}
 function equals(a, b, mode) {
+  if (mode !== undefined) size(mode, 5);
   return a === b || (typeof a === 'string' && typeof b === 'string' && normalize(a, mode) === normalize(b, mode));
 }
 
+function compare(a, b, mode) {
+  if (a == null || b == null) return a == null ? (b == null ? 0 : -1) : 1;
+  const left = normalize(a, mode), right = normalize(b, mode);
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+// Keep comparer identities private. Collection constructors must not call
+// an arbitrary host-supplied property to derive their dictionary keys.
+const comparerKeys = new WeakMap();
+export function stringComparerKey(comparer) { return comparerKeys.get(comparer); }
+export const StringComparer = Object.freeze(Object.fromEntries(
+  Object.entries(StringComparison).map(([name, mode]) => {
+    const comparer = Object.freeze({
+      Equals: (a, b) => equals(a, b, mode),
+      Compare: (a, b) => compare(a, b, mode),
+    });
+    comparerKeys.set(comparer, value => value == null ? null : normalize(value, mode));
+    return [name, comparer];
+  })
+));
+
 function join(tick, separator, ...args) {
-  const values = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
-  let result = '';
-  size(values.length);
-  for (let i = 0; i < values.length; i++) {
-    tick();
-    result = checked(result + (i ? format(separator) : '') + format(values[i]));
+  const delimiter = format(separator);
+  const values = args.length === 1 && (isArray(args[0]) || isDeferred(args[0]) || args[0] instanceof Set)
+    ? args[0] : args;
+  let result = '', first = true;
+  for (const value of iterate(values, tick)) {
+    result = checked(result + (first ? '' : delimiter) + format(value));
+    first = false;
   }
   return result;
 }
@@ -79,8 +185,10 @@ function join(tick, separator, ...args) {
 export function strings(tick) {
   return Object.freeze({
     Empty: '', IsNullOrEmpty: s => s == null || s === '',
-    IsNullOrWhiteSpace: s => s == null || s.trim() === '',
-    Equals: equals, Join: (...args) => join(tick, ...args),
+    IsNullOrWhiteSpace: s => s == null || (typeof s === 'string' && /^\p{White_Space}*$/u.test(s)),
+    Equals: equals, CompareOrdinal: (a, b) => compare(a, b, StringComparison.Ordinal),
+    Compare: (a, b, mode) => compare(a, b, typeof mode === 'boolean' ? Number(mode) : mode),
+    Join: (...args) => join(tick, ...args),
     Concat: (...args) => join(tick, '', ...args), Format: composite,
   });
 }
@@ -92,54 +200,114 @@ export function newString(tick, value, count) {
   return value.repeat(size(count));
 }
 
-function trim(text, chars, left, right) {
-  const set = new Set(chars.flat());
-  const skip = c => set.size ? set.has(c) : /\s/.test(c);
+function characters(chars, tick) {
+  const set = new Set();
+  for (const c of iterate(chars, tick)) {
+    if (typeof c !== 'string' || c.length !== 1) throw new TypeError('Expected a character');
+    set.add(c);
+  }
+  return set;
+}
+
+function trim(text, chars, left, right, tick) {
+  if (chars.length === 1 && (chars[0] == null || isArray(chars[0]))) chars = chars[0] ?? [];
+  const set = characters(chars, tick);
+  const skip = set.size ? c => set.has(c) : isWhiteSpace;
   let start = 0, end = text.length;
   if (left) while (start < end && skip(text[start])) start++;
   if (right) while (end > start && skip(text[end - 1])) end--;
   return text.slice(start, end);
 }
 
+function split(s, separator, options, tick) {
+  if (!Number.isInteger(options) || options < 0 || options > 3) throw new RangeError('Invalid split options');
+  const parts = [];
+  function add(raw) {
+    tick();
+    const part = options & StringSplitOptions.TrimEntries ? trim(raw, [], true, true, tick) : raw;
+    if (part || !(options & StringSplitOptions.RemoveEmptyEntries)) {
+      if (parts.length === 100000) throw new RangeError('String split limit');
+      parts.push(part);
+    }
+  }
+  let start = 0;
+  if (typeof separator === 'string') {
+    if (separator) {
+      for (let at; (at = s.indexOf(separator, start)) >= 0;) {
+        add(s.slice(start, at));
+        start = at + separator.length;
+      }
+    }
+  } else {
+    if (separator != null && !isArray(separator)) throw new TypeError('Expected a separator');
+    const separators = characters(separator ?? [], tick);
+    for (let i = 0; i < s.length; i++) {
+      if (separators.size ? separators.has(s[i]) : isWhiteSpace(s[i])) {
+        add(s.slice(start, i));
+        start = i + 1;
+      }
+    }
+  }
+  add(s.slice(start));
+  return parts;
+}
+
 export function stringMember(s, key, tick) {
   checked(s);
-  const substring = (start = 0, count = s.length - start) =>
-    s.slice(size(start, s.length), start + size(count, s.length - start));
+  const substring = (start, count) => MemoryExtensions.AsSpan(s, start, count);
+  function padding(c = ' ') {
+    if (typeof c !== 'string' || c.length !== 1) throw new TypeError('Expected a character');
+    return c;
+  }
   const members = {
     Length: s.length,
     Equals: (other, mode) => equals(s, other, mode),
+    CompareTo: other => compare(s, other),
     Contains: (value, mode) => normalize(s, mode).includes(normalize(value, mode)),
     StartsWith: (value, mode) => normalize(s, mode).startsWith(normalize(value, mode)),
     EndsWith: (value, mode) => normalize(s, mode).endsWith(normalize(value, mode)),
     Substring: substring, AsSpan: substring, ToCharArray: (...args) => substring(...args).split(''),
-    IndexOf: (value, start) => s.indexOf(value, start), LastIndexOf: (value, start) => s.lastIndexOf(value, start),
-    Trim: (...chars) => trim(s, chars, true, true),
-    TrimStart: (...chars) => trim(s, chars, true, false),
-    TrimEnd: (...chars) => trim(s, chars, false, true),
-    ToLower: () => checked(s.toLowerCase()), ToUpper: () => checked(s.toUpperCase()),
-    PadLeft: (width, c) => s.padStart(size(width), c), PadRight: (width, c) => s.padEnd(size(width), c),
-    Remove(start, count = s.length - start) {
+    IndexOf: (value, start = 0) => s.indexOf(normalize(value), size(start, s.length)),
+    LastIndexOf(value, start = s.length) {
       size(start, s.length);
+      // The CLR start index is the rightmost character in the search
+      // interval, whereas JS uses the rightmost start of a possible match.
+      value = normalize(value);
+      if (!value) return Math.min(start + 1, s.length);
+      const last = Math.min(start + 1, s.length) - value.length;
+      return last < 0 ? -1 : s.lastIndexOf(value, last);
+    },
+    Trim: (...chars) => trim(s, chars, true, true, tick),
+    TrimStart: (...chars) => trim(s, chars, true, false, tick),
+    TrimEnd: (...chars) => trim(s, chars, false, true, tick),
+    ToLower: () => checked(s.toLowerCase()), ToUpper: () => checked(s.toUpperCase()),
+    PadLeft: (width, c) => s.padStart(size(width), padding(c)),
+    PadRight: (width, c) => s.padEnd(size(width), padding(c)),
+    Remove(start, count) {
+      size(start, s.length);
+      count ??= s.length - start;
       return s.slice(0, start) + s.slice(start + size(count, s.length - start));
     },
-    Replace(oldValue, replacement) {
+    Insert(start, value) {
+      size(start, s.length);
+      if (typeof value !== 'string') throw new TypeError('Expected string');
+      size(s.length + value.length);
+      return s.slice(0, start) + value + s.slice(start);
+    },
+    Replace(oldValue, replacement, mode) {
       if (typeof oldValue !== 'string' || !oldValue) throw new TypeError('Expected a non-empty string');
       const text = format(replacement);
-      let length = s.length;
-      return s.replaceAll(oldValue, () => {
+      const source = normalize(s, mode), pattern = normalize(oldValue, mode);
+      let result = '', start = 0;
+      for (let at; (at = source.indexOf(pattern, start)) >= 0;) {
         tick();
-        length += text.length - oldValue.length;
-        size(length);
-        return text;
-      });
+        size(result.length + at - start + text.length);
+        result += s.slice(start, at) + text;
+        start = at + pattern.length;
+      }
+      return checked(result + s.slice(start));
     },
-    Split(separator) {
-      if (separator != null && typeof separator !== 'string') throw new TypeError('Expected a separator');
-      const parts = s.split(separator ?? /\s/, 100001);
-      if (parts.length > 100000) throw new RangeError('String split limit');
-      for (let i = 0; i < parts.length; i++) tick();
-      return parts;
-    },
+    Split: (separator, options = 0) => split(s, separator, options, tick),
   };
   members.ToLowerInvariant = members.ToLower;
   members.ToUpperInvariant = members.ToUpper;

@@ -8,6 +8,21 @@ Run C# scripts in a browser, a Web Worker or Node.js. The interpreter parses sou
 
 Use Node.js 22 or newer for development. Run `npm ci` and `npm test` in this checkout. From a sibling application, run `npm install ../javascript-csharp-interpreter` to use the local ESM package.
 
+## Inspect source without running it
+
+The parser entry point has no dependency on the evaluator or library modules. It returns a syntax tree and throws a `SyntaxError` on malformed input. Reading the tree never constructs a class, runs field initializers or calls host functions.
+
+```js
+import { parse } from '@jfk-solutions/javascript-csharp-interpreter/parser';
+
+const unit = parse('namespace Example; class Calculator { int Double(int n) => 2 * n; }');
+for (const type of unit.classes) {
+  console.log(type.namespace, type.name, type.methods.map(method => method.name));
+}
+```
+
+The package root also exports `parse`. Supply preprocessor symbols as the second argument, or configure `new CSharpInterpreter({ symbols: ['DEBUG'] })` and call `engine.parse(source)`. The engine uses the same symbols for execution. Parsing does not resolve external references or validate types.
+
 ## Choose how to load a script
 
 - **`create(source, className?)`** returns an instance immediately. It includes core `System` types, arrays and the capabilities you register.
@@ -83,6 +98,37 @@ try {
 - Script methods and lambdas can be callbacks. Nested calls share the current execution budget. A later top-level callback gets a fresh budget.
 - `dispose()` invalidates the instance and its callbacks and cancels outstanding interpreter `Task.Delay` timers. The host must release external resources it created, including subscriptions and application timers.
 
+### Generic host calls and events
+
+Use `genericMethod` to receive explicit C# type arguments as a frozen array of strings before the regular arguments. It also works on factories in `classes`. Use `hostEvent` to expose a subscription. The returned cleanup function runs on `-=` or when the instance is disposed.
+
+```js
+import { CSharpInterpreter, genericMethod, hostEvent } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const listeners = new Set();
+const sensor = {
+  Read: genericMethod(([type], value) => type === 'int' ? Math.trunc(value) : value),
+  Changed: hostEvent(handler => {
+    listeners.add(handler);
+    return () => listeners.delete(handler);
+  }),
+};
+const script = new CSharpInterpreter({ globals: { Sensor: sensor } }).create(`
+  class Monitor {
+    int last;
+    void Update(double value) => last = Sensor.Read<int>(value);
+    public void Start() => Sensor.Changed += Update;
+    public int Read() => last;
+  }`);
+try {
+  script.invoke('Start');
+  for (const listener of listeners) listener(23.5);
+  console.log(script.invoke('Read')); // 23
+} finally {
+  script.dispose();
+}
+```
+
 ## Language and library coverage
 
 The [parser](src/language) and [evaluator](src/runtime) implement a growing subset of modern C#. Parsing a construct does not guarantee full execution semantics or access to the APIs it references.
@@ -103,12 +149,14 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Text`, `System.Globalization` | `StringBuilder`, UTF-8, ASCII and `CultureInfo.InvariantCulture` |
 | `System.Text.Json`, `System.Text.RegularExpressions`, `System.Xml.Linq` | Selected `JsonSerializer` operations, a subset of `Regex.IsMatch`, in-memory `XDocument.Parse` and attribute updates |
 | `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult` and `WhenAll` |
+| `System.Timers` | `Timer` with `Elapsed`, `Start`, `Stop`, `AutoReset` and instance cleanup. The `onError` option receives uncaught timer errors. |
+| `System.Reflection` | In-memory descriptions of script types, fields and properties |
 
 ### Compatibility limits
 
 - Numbers use JavaScript storage. Integer division, casts and checked operations cover common cases. Large 64-bit integers, decimal precision and overflow behavior can differ from .NET.
 - Type checks, generic binding, overload resolution and metadata are incomplete. Attributes do not load assemblies. Unsafe pointer operations are rejected at execution.
-- LINQ stages materialize sequences. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
+- LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
 - The package supplies no filesystem, `System.IO.Path`, socket or process access. An application must explicitly register any external service it wants to expose.
 
 ## Limits and host responsibilities

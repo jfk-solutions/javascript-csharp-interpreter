@@ -1,31 +1,15 @@
-import { DateTime, DateTimeKind, TimeSpan, dateMember, newDate } from './system/dates.js';
-import { numbers, math, BitConverter, Convert } from './system/numbers.js';
-import { format, composite, strings, StringComparison, stringMember, newString } from './system/strings.js';
+import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
+  dateMember, newDate, temporalBinary, formatDate } from './system/dates.js';
+import { numbers, math, BitConverter, conversions } from './system/numbers.js';
+import { Thrown } from '../runtime/errors.js';
+import { format, composite, strings, StringComparison, StringSplitOptions,
+  MemoryExtensions, stringMember, newString, StringComparer } from './system/strings.js';
+import { random } from './system/random.js';
 
 export { format, composite };
 
-function random(seed) {
-  if (seed !== undefined && !Number.isInteger(seed)) throw new TypeError('Expected an integer seed');
-  let state = seed >>> 0;
-  // Seeded samples are reproducible, without relying on a particular .NET version.
-  function sample() {
-    if (seed === undefined) return Math.random();
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state / 4294967296;
-  }
-  return {
-    NextDouble: sample,
-    NextSingle: () => Math.floor(sample() * 16777216) / 16777216,
-    Next(min = 2147483647, max) {
-      if (max === undefined) [min, max] = [0, min];
-      if (!Number.isInteger(min) || !Number.isInteger(max) || max < min) throw new RangeError('Invalid random range');
-      return min + Math.floor(sample() * (max - min));
-    },
-  };
-}
-
 const emptyObject = () => Object.create(null);
-const classes = { Random: random, DateTime: newDate,
+const classes = { Random: random, DateTime: newDate, TimeSpan: TimeSpan.FromTicks,
   object: emptyObject, Object: emptyObject };
 for (const name of ['Exception', 'ArgumentException', 'ArgumentNullException', 'ArgumentOutOfRangeException',
   'FormatException', 'InvalidOperationException', 'NotImplementedException', 'NotSupportedException',
@@ -35,22 +19,50 @@ for (const name of ['Exception', 'ArgumentException', 'ArgumentNullException', '
   });
 }
 
+const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function parseGuid(input) {
+  if (typeof input !== 'string') return;
+  const value = input.trim().toLowerCase().replace(/^\{(.+)\}$/, '$1')
+    .replace(/^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/, '$1-$2-$3-$4-$5');
+  if (guidPattern.test(value)) return value;
+}
+const Guid = {
+  NewGuid: () => globalThis.crypto.randomUUID(),
+  Empty: '00000000-0000-0000-0000-000000000000',
+  Parse(input) {
+    const value = parseGuid(input);
+    if (!value) throw new Thrown({ Name: 'FormatException', Message: 'Invalid GUID' });
+    return value;
+  },
+  TryParse(input, out) {
+    if (!out?.[Symbol.for('csharp.ref')]) throw new TypeError('Expected an out argument');
+    const value = parseGuid(input);
+    out.set(value ?? Guid.Empty);
+    return value !== undefined;
+  },
+};
+
 function member(value, key, tick) {
   if (typeof key !== 'string') return;
   if (!['boolean','number','string'].includes(typeof value) && !(value instanceof Date)) return;
   let result;
-  if (key === 'ToString') result = spec => format(value, spec);
+  if (key === 'ToString') result = (spec, provider) => {
+    if (value instanceof Date && provider) return formatDate(value, spec, provider);
+    if (typeof value === 'string' && (spec === 'N' || spec === 'n') && guidPattern.test(value))
+      return value.replaceAll('-', '');
+    return format(value, spec);
+  };
   else if (typeof value === 'string') result = stringMember(value, key, tick);
-  else if (key === 'Equals') result = other => value === other || (value instanceof Date &&
-    other instanceof Date && Date.prototype.getTime.call(value) === Date.prototype.getTime.call(other));
+  else if (key === 'Equals') result = other => value === other || temporalBinary('==', value, other) === true;
   else if (value instanceof Date) result = dateMember(value, key);
   if (result !== undefined) return { get: () => result };
 }
 
 const types = {
-  ...numbers, StringComparison,
-  Math: math, MathF: math, Convert, BitConverter, DateTime, DateTimeKind, TimeSpan,
-  Guid: { NewGuid: () => globalThis.crypto.randomUUID(), Empty: '00000000-0000-0000-0000-000000000000' },
+  ...numbers, StringComparison, StringSplitOptions, MemoryExtensions, StringComparer,
+  Math: math, MathF: math, BitConverter, DateTime, DateTimeKind, TimeSpan, DateTimeOffset, TimeZoneInfo, Guid,
+  DayOfWeek: { Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6 },
+  Random: { Shared: Object.freeze(random()) },
 };
 for (const type of Object.values(types)) Object.freeze(type);
 
@@ -66,7 +78,7 @@ export function system({ write = text => console.log(text.replace(/\n$/, '')), t
   const string = strings(tick);
   const makeString = (...args) => newString(tick, ...args);
   return {
-    globals: { ...types, Console, String: string, string },
+    globals: { ...types, Convert: conversions(tick), Console, String: string, string },
     classes: { ...classes, String: makeString, string: makeString },
     member: (value, key) => member(value, key, tick),
   };

@@ -8,6 +8,12 @@ const operators = new Map([
 ].flatMap((ops, rank) => ops.split(' ').map(op => [op, rank])));
 const primitive = /^(?:bool|byte|sbyte|char|short|ushort|int|uint|long|ulong|nint|nuint|float|double|decimal|object|string)$/;
 const literal = value => ({kind:'literal', value});
+// After a speculative type argument list, these tokens distinguish a
+// method group or generic name from a sequence of relational operators.
+const genericFollowers = new Set([
+  '', '(', ')', ']', '}', ':', ';', ',', '.', '?.', '?', '==', '!=', '|', '^',
+  '&', '&&', '||', '??', '..', '=>', 'is', 'as', 'switch', 'with',
+]);
 
 export function expressions(p) {
   const {peek, take, expect, fail, enter, leave, id, identifier, type, typeArgs, mark, reset, next} = p;
@@ -57,6 +63,7 @@ export function expressions(p) {
       if (peek() === '[' && afterBracket() === '=') {
         next();
         const left = {kind:'index', target:null, args:list(']', argument)};
+        if (!left.args.length) fail('Expected initializer index');
         expect('=');
         return {kind:'assign', op:'=', left, right:expression()};
       }
@@ -161,8 +168,10 @@ export function expressions(p) {
       const name = type({pointer:true});
       expect(')');
       const t = peek();
+      if (t === '!' && ['.', '?.', ')', ']', '}', ',', ';', ':', '?', '??', '==', '!='].includes(peek(1)))
+        return null; // null-forgiving operator on a parenthesized expression
       if (identifier() || /^(?:[0-9"'@$]|\.\d)/.test(t) ||
-          ['(', '!', '~', 'this', 'new', 'default', 'true', 'false', 'null', 'stackalloc'].includes(t) ||
+          ['(', '!', '~', 'this', 'new', 'default', 'true', 'false', 'null', 'stackalloc', 'typeof', 'sizeof', 'delegate'].includes(t) ||
           (['&','*'].includes(t) && (name.endsWith('*') || name.startsWith('delegate*'))) ||
           (t === '[' && name.endsWith('[]')) ||
           (['-', '+'].includes(t) && primitive.test(name))) return name;
@@ -181,6 +190,10 @@ export function expressions(p) {
     const result = literal(value);
     if (!integer && /[.efdm]/i.test(raw))
       result.numericType = /f$/i.test(raw) ? 'float' : /m$/i.test(raw) ? 'decimal' : 'double';
+    else if (/(ul|lu)$/i.test(raw)) result.numericType = 'ulong';
+    else if (/u$/i.test(raw)) result.numericType = value > 0xffffffff ? 'ulong' : 'uint';
+    else if (/l$/i.test(raw)) result.numericType = 'long';
+    else if (value > 0x7fffffff) result.numericType = value > 0xffffffff ? 'long' : 'uint';
     return result;
   }
 
@@ -205,10 +218,11 @@ export function expressions(p) {
     if (/^(?:\d|\.\d)/.test(t)) return number(next());
     if (/^(?:[$@]*"|')/.test(t)) {
       const parts = stringParts(next());
-      const utf8 = take('u8');
+      if (t.startsWith("'")) return {...literal(parts[0]), numericType:'char'};
+      const utf8 = /[uU]8$/.test(t);
       if (!utf8 && parts.length === 1 && typeof parts[0] === 'string') return literal(parts[0]);
       return {kind:'interpolate', utf8, parts:parts.map(part => typeof part === 'string' ? part :
-        {expr:p.parseExpression(part.source), format:part.format, alignment:part.alignment})};
+        p.parseInterpolation(part))};
     }
     if (take('(')) return parens();
     if (take('[')) {
@@ -225,7 +239,7 @@ export function expressions(p) {
       }, true);
       return result;
     }
-    if (peek() === '{') return {kind:'array', items:initializer()};
+    if (peek() === '{') return {kind:'array', items:initializer(), initializer:true};
     if (take('throw')) return {kind:'throw', expr:expression(3)};
     if (take('default') || take('typeof') || take('sizeof')) {
       if (t === 'default' && peek() !== '(') return {kind:t, name:''};
@@ -262,7 +276,13 @@ export function expressions(p) {
     if (['!', '~', '+', '-', '++', '--', '^', 'await', 'ref', '&', '*'].includes(t))
       return {kind:'unary', op:next(), arg:expression(16)};
     if (t === '..') return range(null);
-    if (t === 'global' && peek(1) === '::') { next(); next(); }
+    if (identifier() && peek(1) === '::') {
+      const alias = id();
+      expect('::');
+      const name = id();
+      return t === 'global' ? {kind:'name',name} :
+        {kind:'member',target:{kind:'name',name:alias},name,alias:true};
+    }
     return {kind:'name', name:take('this') || take('base') ? t : id()};
   }
 
@@ -300,10 +320,11 @@ export function expressions(p) {
         left = {kind:op === '->' ? 'pointer' : 'member', target:left, name:id(), optional:spaced || op === '?.'};
         continue;
       }
-      if (peek() === '<' && ['name','member','pointer'].includes(left.kind) && (identifier(peek(1)) || peek(1) === '(')) {
+      if (peek() === '<' && !left.typeArgs && ['name','member','pointer'].includes(left.kind) &&
+          (identifier(peek(1)) || peek(1) === '(' || peek(1) === 'delegate')) {
         const types = attempt(() => {
           const values = typeArgs();
-          return ['(', '.', '?.', ')', ',', ';'].includes(peek()) ? values : null;
+          return genericFollowers.has(peek()) ? values : null;
         });
         if (types) { left.typeArgs = types; continue; }
       }
@@ -359,6 +380,18 @@ export function expressions(p) {
         ![')',']','}',',',':','=>','&&','||','?','when',';'].includes(peek(1))) return;
     return id();
   }
+  function listPattern() {
+    let sliced = false;
+    const items = list(']', () => {
+      if (!take('..')) return pattern();
+      if (sliced) fail('Only one slice is allowed in a list pattern');
+      sliced = true;
+      if (peek() === ']' || peek() === ',') return {kind:'slice'};
+      const sub = pattern();
+      return sub.kind === 'var' ? {kind:'slice', binding:sub.binding} : {kind:'slice', pattern:sub};
+    }, true);
+    return {kind:'list', items, binding:binding()};
+  }
   function simplePattern(isTest) {
     if (take('_')) return {kind:'discard'};
     if (peek() === '(' && primitive.test(peek(1)) && peek(2) === ')' && !['and','or','when','=>',':',')'].includes(peek(3)))
@@ -366,10 +399,7 @@ export function expressions(p) {
     if (take('not')) return {kind:'not', pattern:pattern(3, isTest)};
     if (take('var')) return designation();
     if (['<', '>', '<=', '>='].includes(peek())) return {kind:'relational', op:next(), expr:expression(11)};
-    if (take('[')) {
-      const items = list(']', () => take('..') ? {kind:'slice', binding:take('var') ? id() : undefined} : pattern(), true);
-      return {kind:'list', items, binding:binding()};
-    }
+    if (take('[')) return listPattern();
     const prefix = mark();
     const name = identifier() ? attempt(() => type({nullable:false})) : null;
     if (take('{')) {

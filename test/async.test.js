@@ -115,3 +115,107 @@ test('awaits in initializers and index assignments preserve evaluation order', a
   assert.equal(await script.invoke('Read'),8);
   assert.deepEqual(calls,[1,2,0,3,4]);
 });
+
+test('script awaiters may complete inline, schedule once, or throw in GetResult', async () => {
+  const script = await create(`
+    class Reading(int value) {
+      public Reading GetAwaiter() => this;
+      public bool IsCompleted => value <= 0;
+      public void OnCompleted(Action notify) {
+        Task.Run(() => { notify(); notify(); });
+      }
+      public int GetResult() {
+        if (value < 0) throw new Exception("fault");
+        return value;
+      }
+    }
+    int total = 0;
+    int Total() => total;
+    async Task<int> Read() {
+      total = 1 + await new Reading(0);
+      total += await new Reading(4);
+      try { return await new Reading(-1); }
+      catch (Exception ex) { return total + ex.Message.Length; }
+    }`);
+  const task = script.invoke('Read');
+  assert.equal(script.invoke('Total'),1);
+  assert.equal(await task,10);
+  assert.equal(script.invoke('Total'),5);
+});
+
+test('script GetAsyncEnumerator, MoveNextAsync, Current and asynchronous disposal', async () => {
+  const script = await create(`
+    class Sequence {
+      public int Current { get; set; }
+      public bool Disposed { get; set; }
+      public Sequence GetAsyncEnumerator() => this;
+      public ValueTask<bool> MoveNextAsync() => new ValueTask<bool>(++Current <= 5);
+      public async ValueTask DisposeAsync() {
+        await Task.Yield();
+        Disposed = true;
+      }
+    }
+    async Task<int> Read() {
+      var source = new Sequence();
+      int sum = 0;
+      await foreach (int n in source) {
+        sum += n;
+        if (n == 3) break;
+      }
+      return source.Disposed ? sum : -1;
+    }`);
+  assert.equal(await script.invoke('Read'),6);
+});
+
+test('Task.WhenAll accepts a deferred LINQ projection in source order', async () => {
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    using System.Threading.Tasks;
+    int[] values = [2, 4, 6];
+    var jobs = values.Select(async n => n + await Task.FromResult(1));
+    return await Task.WhenAll(jobs);`);
+  assert.deepEqual(await script.invoke('Main'),[3,5,7]);
+});
+
+test('disposal interrupts blocked host promises and custom awaiters', {timeout:2000}, async () => {
+  let release;
+  const script = await create(`
+    class Never {
+      public Never GetAwaiter() => this;
+      public bool IsCompleted => false;
+      public void OnCompleted(Action done) => Register(done);
+      public int GetResult() => 5;
+    }
+    async Task<int> Read() => await new Never();
+    async Task<int> Host() => await Pending();`,
+    {globals:{Register:callback=>{release = callback;},Pending:()=>new Promise(()=>{})}});
+  const tasks = [script.invoke('Read'),script.invoke('Host')];
+  script.dispose();
+  for (const task of tasks) await assert.rejects(task,/disposed/);
+  release();
+});
+
+test('a custom MoveNextAsync awaiter shares its caller budget across all resumptions', async () => {
+  const script = await create(`
+    class Sequence {
+      public Sequence GetAsyncEnumerator() => this;
+      public int Current => 2;
+      public Sequence MoveNextAsync() => this;
+      public Sequence GetAwaiter() => this;
+      public bool IsCompleted => false;
+      public void UnsafeOnCompleted(Action continuation) {
+        Task.Run(continuation);
+      }
+      public bool GetResult() => true;
+    }
+    async Task<int> Read(int limit) {
+      int value = 0;
+      await foreach (var n in new Sequence()) {
+        value += n;
+        if (value >= limit) break;
+      }
+      return value;
+    }`,{maxSteps:300});
+  assert.equal(await script.invoke('Read',4),4);
+  await assert.rejects(script.invoke('Read',10000),/Step limit/);
+});

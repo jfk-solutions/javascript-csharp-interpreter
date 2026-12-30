@@ -93,17 +93,95 @@ test('script catches, rethrows and finally preserve control flow and dispose in 
   assert.deepEqual(log,['inner','failure','finally','outer']);
 });
 
-test('yield return and yield break collect results per invocation', () => {
+test('yield return and yield break restart at the original arguments for each enumeration', () => {
   const instance = script(`
-    IEnumerable<int> Run() {
-      for (int i = 0; i < 10; i++) {
+    IEnumerable<int> Run(int i) {
+      for (; i < 10; i++) {
         if (i == 3) yield break;
         yield return i;
       }
     }
   `);
-  assert.deepEqual(instance.invoke('Run'),[0,1,2]);
-  assert.deepEqual(instance.invoke('Run'),[0,1,2]);
+  const sequence = instance.invoke('Run',0);
+  assert.deepEqual([...sequence],[0,1,2]);
+  assert.deepEqual([...sequence],[0,1,2]);
+});
+
+test('iterator execution is lazy and unwinds using and finally on early exit', () => {
+  const log = [];
+  const instance = script(`
+    int Transform(int n) => n * 2;
+    IEnumerable<int> Values() {
+      using var resource = new Resource();
+      try {
+        Log("started");
+        yield return Transform(3);
+        Log("tail");
+        yield return 7;
+      } finally { Log("finally"); }
+    }
+    int First() {
+      foreach (int i in Values()) return i;
+      return 0;
+    }
+  `, {
+    globals:{Log:s=>log.push(s)},
+    classes:{Resource:()=>({Dispose:()=>log.push('disposed')})}
+  });
+  const sequence = instance.invoke('Values');
+  assert.deepEqual(log,[]);
+  assert.equal(instance.invoke('First'),6);
+  assert.deepEqual(log,['started','finally','disposed']);
+  log.length = 0;
+  const iterator = sequence[Symbol.iterator]();
+  assert.equal(iterator.next().value,6);
+  assert.deepEqual(log,['started']);
+  iterator.return();
+  assert.deepEqual(log,['started','finally','disposed']);
+  log.length = 0;
+  assert.deepEqual([...sequence],[6,7]);
+  assert.deepEqual(log,['started','tail','finally','disposed']);
+});
+
+test('iterators share budgets, support explicit enumeration and honor disposal', () => {
+  const instance = script(`
+    IEnumerable<int> Forever() { while (true) yield return 42; }
+    int First() {
+      using var cursor = Forever().GetEnumerator();
+      return cursor.MoveNext() ? cursor.Current : 0;
+    }
+    void Exhaust() { foreach (var i in Forever()) { } }
+  `,{maxSteps:100});
+  assert.equal(instance.invoke('First'),42);
+  assert.throws(()=>instance.invoke('Exhaust'),/Step limit/);
+  const sequence = instance.invoke('Forever');
+  assert.throws(()=>Array.from(sequence),/Step limit/);
+  const iterator = sequence[Symbol.iterator]();
+  assert.equal(iterator.next().value,42);
+  instance.dispose();
+  assert.throws(()=>iterator.next(),/disposed/);
+});
+
+test('LINQ stops and closes an infinite nested iterator after Take', async () => {
+  const log = [];
+  const instance = await new CSharpInterpreter({maxSteps:500, globals:{Log:s=>log.push(s)}})
+    .createAsync(`
+      using System.Linq;
+      class Sample {
+        IEnumerable<int> Source() {
+          try { for (int n = 0;; n++) yield return n; }
+          finally { Log("closed"); }
+        }
+        int[] Run() {
+          IEnumerable<int> Double() {
+            foreach (var n in Source()) yield return n * 2;
+          }
+          return Double().Take(3).ToArray();
+        }
+      }
+    `);
+  assert.deepEqual(instance.invoke('Run'),[0,2,4]);
+  assert.deepEqual(log,['closed']);
 });
 
 test('catch cannot bypass budgets, read hidden host capabilities or suppress engine errors', () => {

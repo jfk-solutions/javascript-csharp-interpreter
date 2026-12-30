@@ -1,0 +1,67 @@
+const generics = new WeakSet();
+const events = new WeakMap();
+
+export function genericMethod(fn) {
+  if (typeof fn !== 'function') throw new TypeError('Expected a generic method');
+  const wrapper = function(types,...args) { return Reflect.apply(fn,this,[types,...args]); };
+  generics.add(wrapper);
+  return wrapper;
+}
+
+export function hostEvent(subscribe) {
+  if (typeof subscribe !== 'function') throw new TypeError('Expected a subscription function');
+  const token = Object.freeze(Object.create(null));
+  events.set(token,subscribe);
+  return token;
+}
+
+export function hostBindings() {
+  const handlers = [];
+  const bound = new WeakMap();
+  function bind(fn,receiver) {
+    let cache = bound.get(receiver);
+    if (!cache) bound.set(receiver,cache = new WeakMap());
+    if (!cache.has(fn)) {
+      const wrapped = (...args)=>Reflect.apply(fn,receiver,args);
+      if (generics.has(fn)) generics.add(wrapped);
+      cache.set(fn,wrapped);
+    }
+    return cache.get(fn);
+  }
+  function eventRef(target,descriptor) {
+    const token = descriptor?.value;
+    const subscribe = events.get(token);
+    if (!subscribe) return;
+    return {
+      get() { throw new Error('Events only support += and -='); },
+      event(op,fn) {
+        if (typeof fn !== 'function') throw new TypeError('Expected event handler');
+        if (op === '+=') {
+          if (handlers.length >= 1024) throw new RangeError('Event handler limit');
+          const remove = Reflect.apply(subscribe,target,[fn]);
+          if (typeof remove !== 'function') throw new TypeError('Expected unsubscribe function');
+          handlers.push({token,target,fn,remove});
+        } else {
+          const index = handlers.findLastIndex(h=>h.token === token && h.target === target && h.fn === fn);
+          if (index >= 0) {
+            const [{remove}] = handlers.splice(index,1);
+            remove();
+          }
+        }
+      }
+    };
+  }
+  function dispose() {
+    const errors = [];
+    while (handlers.length) {
+      const {remove} = handlers.pop();
+      try { remove(); } catch (e) { errors.push(e); }
+    }
+    if (errors.length) throw new AggregateError(errors,'Event cleanup failed');
+  }
+  return {bind,eventRef,dispose};
+}
+
+export function hostCall(fn,args,types) {
+  return generics.has(fn) ? fn(Object.freeze([...(types ?? [])]),...args) : fn(...args);
+}

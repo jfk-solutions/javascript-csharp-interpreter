@@ -1,8 +1,93 @@
-import { integer, iterate, method, read } from './sequence.js';
+import { deferred, integer, isArray, iterate, method, read } from './sequence.js';
+import { makeKeySelector } from './keys.js';
+import { stringComparerKey } from './system/strings.js';
 
 const lists = new WeakSet();
 const setSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
 const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
+const stacks = new WeakMap();
+const views = new WeakSet();
+
+// Keep original key spelling in enumeration, even when lookup ignores case.
+function keyIndex(comparer, tick) {
+  if (comparer == null) return makeKeySelector(tick);
+  const normalize = stringComparerKey(comparer);
+  if (!normalize) throw new TypeError('Unsupported collection comparer');
+  const keys = new Map();
+  function lookup(value, insert = true) {
+    const key = normalize(value);
+    if (keys.has(key)) return keys.get(key);
+    if (insert) keys.set(key, value);
+    return value;
+  }
+  lookup.delete = value => keys.delete(normalize(value));
+  lookup.clear = () => keys.clear();
+  return lookup;
+}
+
+function compare(a, b) {
+  for (const value of [a, b]) {
+    if (value != null && !['string','number','boolean'].includes(typeof value))
+      throw new TypeError('Expected a scalar ordering key');
+  }
+  if (a === b) return 0;
+  return a == null ? -1 : b == null ? 1 : a < b ? -1 : 1;
+}
+
+class KeyedMap extends Map {
+  #lookup;
+  #compare;
+  constructor(comparer, tick, sorted) {
+    super();
+    this.#lookup = keyIndex(comparer, tick);
+    if (sorted) this.#compare = (a,b) => {
+      tick();
+      return comparer ? comparer.Compare(a,b) : compare(a,b);
+    };
+  }
+  get(key) { return super.get(this.#lookup(key, false)); }
+  has(key) { return super.has(this.#lookup(key, false)); }
+  set(key, item) {
+    if (key == null) throw new TypeError('Null dictionary key');
+    const canonical = this.#lookup(key);
+    if (!this.#compare || super.has(canonical)) return super.set(canonical, item);
+    // Keep insertion order sorted so indexed lookup, Keys, Values and foreach
+    // all see the same order, including after indexer writes.
+    const following = [];
+    for (const pair of super.entries()) {
+      if (this.#compare(pair[0], key) > 0) following.push(pair);
+    }
+    super.set(canonical, item);
+    for (const [k,v] of following) {
+      super.delete(k);
+      super.set(k, v);
+    }
+    return this;
+  }
+  delete(key) {
+    if (!super.delete(this.#lookup(key, false))) return false;
+    this.#lookup.delete(key);
+    return true;
+  }
+  clear() { this.#lookup.clear(); super.clear(); }
+}
+
+class KeyedSet extends Set {
+  #lookup;
+  constructor(comparer, tick) {
+    super();
+    this.#lookup = keyIndex(comparer, tick);
+  }
+  add(item) { return super.add(this.#lookup(item)); }
+  canonical(item) { return this.#lookup(item, false); }
+  has(item) { return super.has(this.#lookup(item, false)); }
+  delete(item) {
+    if (!super.delete(this.#lookup(item, false))) return false;
+    this.#lookup.delete(item);
+    return true;
+  }
+  clear() { this.#lookup.clear(); super.clear(); }
+}
 
 export function list(values) {
   const result = Array.from(values);
@@ -16,18 +101,73 @@ export function collections({ tick }) {
       integer(input); // Capacity is only a hint for JavaScript containers.
       return [];
     }
-    return input === undefined ? [] : iterate(input, tick);
+    return input == null ? [] : iterate(input, tick);
   }
 
-  function Dictionary(input) {
-    const result = new Map();
-    for (const { Key, Value } of contents(input)) result.set(Key, Value);
+  function Dictionary(input, comparer, sorted = false) {
+    if (stringComparerKey(input)) [input, comparer] = [undefined, input];
+    const result = new KeyedMap(comparer, tick, sorted);
+    for (const pair of contents(input)) {
+      if (!Object.hasOwn(pair, 'Key') || !Object.hasOwn(pair, 'Value'))
+        throw new TypeError('Expected key-value pairs');
+      if (result.has(pair.Key)) throw new Error('Duplicate dictionary key');
+      result.set(pair.Key, pair.Value);
+    }
     return result;
   }
 
+  function HashSet(input, comparer) {
+    if (stringComparerKey(input)) [input, comparer] = [undefined, input];
+    const result = new KeyedSet(comparer, tick);
+    for (const item of contents(input)) result.add(item);
+    return result;
+  }
+
+  function Stack(input) {
+    const values = Array.from(contents(input));
+    const result = deferred(function* () {
+      for (let i = values.length - 1; i >= 0; i--) {
+        tick();
+        yield values[i];
+      }
+    });
+    stacks.set(result, values);
+    return result;
+  }
+
+  function copyTo(source, target, index) {
+    if (!isArray(target)) throw new TypeError('Expected target array');
+    const items = Array.from(iterate(source, tick));
+    integer(index, target.length - items.length);
+    for (const value of items) {
+      if (!Object.hasOwn(target, index)) throw new RangeError('Missing array element');
+      if (!Array.isArray(target) && typeof value !== 'number' && typeof value !== 'bigint')
+        throw new TypeError('Expected numeric value');
+      target[index++] = value;
+    }
+  }
+
   function member(value, key, context = {}) {
+    if (stacks.has(value)) {
+      const values = stacks.get(value);
+      if (key === 'Count' && !context.call) return read(values.length);
+      function top(remove) {
+        if (!values.length) throw new Error('Stack is empty');
+        return remove ? values.pop() : values.at(-1);
+      }
+      return method({
+        Push(item) { values.push(item); },
+        Peek: () => top(false),
+        Pop: () => top(true),
+        Clear() { values.length = 0; },
+        ToArray: () => Array.from(iterate(value, tick)),
+        CopyTo: (target, index) => copyTo(value, target, index)
+      }, key);
+    }
     if (value instanceof Map || value instanceof Set) {
-      const prototype = value instanceof Set ? Set.prototype : Map.prototype;
+      const prototype = value instanceof KeyedMap ? KeyedMap.prototype :
+        value instanceof KeyedSet ? KeyedSet.prototype :
+        value instanceof Set ? Set.prototype : Map.prototype;
       if (key === 'Count' && !context.call)
         return read((value instanceof Set ? setSize : mapSize).call(value));
       if (key === 'Clear') return read(() => prototype.clear.call(value));
@@ -39,7 +179,20 @@ export function collections({ tick }) {
             prototype.add.call(value, item);
             return true;
           },
-          Contains: item => prototype.has.call(value, item)
+          Contains: item => prototype.has.call(value, item),
+          CopyTo: (target, index = 0) => copyTo(value, target, index),
+          ExceptWith(other) {
+            for (const item of iterate(other, tick)) prototype.delete.call(value, item);
+          },
+          IntersectWith(other) {
+            const retained = new Set();
+            for (const item of iterate(other, tick)) {
+              const original = value instanceof KeyedSet ? value.canonical(item) : item;
+              if (prototype.has.call(value, item)) retained.add(original);
+            }
+            for (const item of iterate(value, tick))
+              if (!retained.has(item)) prototype.delete.call(value, item);
+          }
         }, key);
       }
       if (key === 'Keys' || key === 'Values') {
@@ -52,6 +205,8 @@ export function collections({ tick }) {
           prototype.set.call(value, k, item);
         },
         ContainsKey: k => prototype.has.call(value, k),
+        GetValueOrDefault: (k, fallback = null) =>
+          prototype.has.call(value, k) ? prototype.get.call(value, k) : fallback,
         TryGetValue(k, output) {
           if (!output?.[Symbol.for('csharp.ref')]) throw new TypeError('Expected out argument');
           const exists = prototype.has.call(value, k);
@@ -60,7 +215,7 @@ export function collections({ tick }) {
         }
       }, key);
     }
-    if (!lists.has(value)) return;
+    if (!lists.has(value) && !views.has(value)) return;
     if (key === 'Count' && !context.call) return read(value.length);
     function find(predicate) {
       let i = 0;
@@ -71,6 +226,13 @@ export function collections({ tick }) {
       return -1;
     }
     function indexOf(item) { return find(v => v === item); }
+    if (views.has(value)) {
+      return method({
+        Contains: item => indexOf(item) >= 0,
+        IndexOf: indexOf,
+        CopyTo: (target, index) => copyTo(value, target, index)
+      }, key);
+    }
     return method({
       Add(item) { value.push(item); },
       AddRange(source) {
@@ -78,12 +240,26 @@ export function collections({ tick }) {
         for (const item of items) value.push(item);
       },
       Clear() { value.length = 0; },
+      CopyTo: (target, index = 0) => copyTo(value, target, index),
+      ConvertAll: converter => list(Array.from(iterate(value, tick), item => converter(item))),
+      AsReadOnly() {
+        const view = new Proxy(value, {set: () => false, deleteProperty: () => false});
+        views.add(view);
+        return view;
+      },
       Contains: item => indexOf(item) >= 0,
+      Exists: predicate => find(predicate) >= 0,
+      TrueForAll: predicate => find(item => !predicate(item)) < 0,
       IndexOf: indexOf,
       FindIndex: find,
       Find(predicate) {
         const index = find(predicate);
         return index === -1 ? null : value[index];
+      },
+      FindAll(predicate) {
+        const matches = list([]);
+        for (const item of iterate(value, tick)) if (predicate(item)) matches.push(item);
+        return matches;
       },
       Insert(index, item) { value.splice(integer(index, value.length), 0, item); },
       Remove(item) {
@@ -93,6 +269,28 @@ export function collections({ tick }) {
         return true;
       },
       RemoveAt(index) { value.splice(integer(index, value.length - 1), 1); },
+      RemoveRange(index, count) {
+        integer(index, value.length);
+        integer(count, value.length - index);
+        value.splice(index, count);
+      },
+      RemoveAll(predicate) {
+        const kept = [];
+        for (const item of iterate(value, tick)) if (!predicate(item)) kept.push(item);
+        const removed = value.length - kept.length;
+        value.length = 0;
+        for (const item of kept) value.push(item);
+        return removed;
+      },
+      Sort(comparison = compare) {
+        if (stringComparerKey(comparison)) comparison = comparison.Compare;
+        value.sort((a, b) => {
+          tick();
+          const order = comparison(a, b);
+          if (typeof order !== 'number') throw new TypeError('Expected numeric comparison');
+          return order;
+        });
+      },
       ForEach(action) {
         for (const item of iterate(value, tick)) action(item);
       },
@@ -104,7 +302,10 @@ export function collections({ tick }) {
     classes: {
       List: input => list(contents(input)),
       Dictionary,
-      HashSet: input => new Set(contents(input))
+      HashSet,
+      KeyValuePair: (Key, Value) => Object.freeze({ Key, Value }),
+      SortedList: (input, comparer) => Dictionary(input, comparer, true),
+      Stack
     },
     member
   };

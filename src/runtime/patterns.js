@@ -16,6 +16,41 @@ export function patterns(p,evaluate) {
     }
     return true;
   }
+
+  function deconstruct(value,items) {
+    const type = p.scriptType(value);
+    const method = type?.methods.find(m=>m.name === 'Deconstruct' && !m.static &&
+      m.parameters.length === items.length && m.parameters.every(arg=>arg.modifier === 'out'));
+    const names = method?.params ?? (type?.kind === 'record' ? type.methods.find(m=>m.primary)?.params : null);
+    if (names && names.length !== items.length) return;
+    for (const [i,sub] of items.entries()) {
+      if (sub.label && names && sub.label !== names[i]) throw new Error('Invalid positional label ' + sub.label);
+    }
+    if (method) {
+      const slots = method.parameters.map(({type,modifier})=> {
+        let current;
+        return {type,modifier,[Symbol.for('csharp.ref')]:true,get:()=>current,set:v=>{current=v;}};
+      });
+      p.call(member(value,'Deconstruct',{call:true}).get(),slots,[]);
+      return slots;
+    }
+    if (Array.isArray(value) && value.length !== items.length) return;
+    return items.map((sub,i)=>member(value,names?.[i] ?? sub.label ?? 'Item'+(i+1),{optional:true}));
+  }
+
+  function sliceOf(value,index,count) {
+    if (typeof value === 'string') return value.slice(index,index+count);
+    if (!Array.isArray(value)) {
+      const slice = member(value,'Slice',{call:true,optional:true});
+      if (slice) return slice.get()(index,count);
+    }
+    const items = [];
+    for (let j=0; j<count; j++) {
+      tick();
+      items.push(member(value,index+j,{index:true}).get());
+    }
+    return items;
+  }
   function matches(pattern,value,locals) {
     tick();
     // Test a union's payload for case patterns, retaining the wrapper when
@@ -34,20 +69,19 @@ export function patterns(p,evaluate) {
       case 'or': return match(pattern.left,value,locals) || test(pattern.right);
       case 'not': return !matches(pattern.pattern,value,scope(locals));
       case 'list': {
-        if (!Array.isArray(value) && typeof value !== 'string') return false;
+        if (value == null) return false;
+        const length = (member(value,'Length',{optional:true}) ?? member(value,'Count',{optional:true}))?.get();
+        if (!Number.isSafeInteger(length) || length < 0) return false;
         const rest = pattern.items.findIndex(n=>n.kind === 'slice');
-        const extra = value.length - pattern.items.length;
+        const extra = length - pattern.items.length;
         if (rest < 0 ? extra !== 0 : extra < -1) return false;
         for (const [i,sub] of pattern.items.entries()) {
           if (sub.kind === 'slice') {
             if (i !== rest) throw new Error('More than one slice pattern');
-            if (sub.binding && sub.binding !== '_') {
-              const items = [];
-              for (let j=i; j<=i+extra; j++) {
-                tick();
-                items.push(member(value,j,{index:true}).get());
-              }
-              declare(locals,sub.binding,typeof value === 'string' ? items.join('') : items);
+            if (sub.pattern || sub.binding && sub.binding !== '_') {
+              const slice = sliceOf(value,i,extra+1);
+              if (sub.pattern && !matches(sub.pattern,slice,locals)) return false;
+              if (sub.binding && sub.binding !== '_') declare(locals,sub.binding,slice);
             }
           } else {
             const pos = rest >= 0 && i > rest ? i+extra : i;
@@ -58,12 +92,10 @@ export function patterns(p,evaluate) {
       }
       case 'positional': {
         if (value == null || pattern.name && !isType(value,pattern.name)) return false;
-        const record = p.scriptType(value);
-        const names = record?.kind === 'record' ? record.methods.find(m=>m.primary)?.params : null;
-        if (names && names.length !== pattern.items.length) return false;
+        const fields = deconstruct(value,pattern.items);
+        if (!fields) return false;
         for (const [i,sub] of pattern.items.entries()) {
-          const field = member(value,names?.[i] ?? 'Item'+(i+1));
-          if (!matches(sub,field.get(),locals)) return false;
+          if (!fields[i] || !matches(sub,fields[i].get(),locals)) return false;
         }
         break;
       }

@@ -1,38 +1,50 @@
 const modifiers = new Set(('public private protected internal file abstract sealed static virtual override ' +
-  'extern unsafe partial async new readonly volatile const required ref closed fixed').split(' '));
+  'extern unsafe safe partial async new readonly volatile const required ref closed fixed scoped').split(' '));
 const kinds = new Set(['class', 'struct', 'record', 'interface', 'enum', 'delegate', 'union']);
 const overloadable = new Set(('! ~ ++ -- true false + - * / % & | ^ << >> >>> == != > < >= <= ' +
   '+= -= *= /= %= &= |= ^= <<= >>= >>>=').split(' '));
 
 export function declarations(p) {
   const {peek, take, next, expect, fail, enter, leave, id, type, mark, reset} = p;
-  const classes = [], usings = [], topLevel = [];
+  const classes = [], usings = [], topLevel = [], externAliases = [], assemblyAttributes = [];
+  let visibleUsings = [];
 
   function startsType() {
     return kinds.has(peek()) && !(peek() === 'delegate' && peek(1) === '*');
   }
 
-  // Attributes are metadata only. Balance delimiters without evaluating attribute arguments.
-  function attributes() {
-    while (take('[')) {
-      const stack = [']'];
-      while (stack.length) {
-        if (!peek() || peek() === ';') fail('Invalid attribute');
-        const token = next();
-        if (token === '[') stack.push(']');
-        else if (token === '(') stack.push(')');
-        else if (token === '{') stack.push('}');
-        else if ([')', ']', '}'].includes(token) && token !== stack.pop()) fail('Invalid attribute');
-        if (stack.length > 128) fail('Nesting limit exceeded');
-      }
+  // Keep the argument AST for inspection, never instantiate attribute types.
+  function attributes(assembly = false) {
+    const result = [];
+    while (peek() === '[') {
+      if (assembly && (!['assembly','module'].includes(peek(1)) || peek(2) !== ':')) break;
+      next();
+      const target = peek(1) === ':' ? next() : null;
+      if (target) expect(':');
+      do {
+        const name = type({array:false,nullable:false,pointer:false});
+        const args = peek() === '(' ? p.args() : [];
+        result.push({name,target,args});
+      } while (take(',') && peek() !== ']');
+      expect(']');
     }
+    return result;
   }
 
   function prefix() {
-    attributes();
     const flags = new Set();
-    while (modifiers.has(peek())) flags.add(next());
+    flags.attributes = attributes();
+    while (modifiers.has(peek())) {
+      // Contextual keywords can also be the member's type, e.g. "async x;".
+      if (['async','scoped','safe'].includes(peek()) && (['.', '::', '<', '[', '?', '*'].includes(peek(1)) ||
+          (p.identifier(peek(1)) && [';', '=', ',', '(', '=>', '{'].includes(peek(2))))) break;
+      flags.add(next());
+    }
     return flags;
+  }
+
+  function metadata(flags) {
+    return {attributes:flags.attributes,modifiers:[...flags]};
   }
 
   function typeParameters() {
@@ -66,16 +78,23 @@ export function declarations(p) {
     const params = [], parameters = [], seen = new Set();
     if (!take(close)) {
       do {
-        attributes();
-        const extension = take('this');
-        const scoped = take('scoped');
+        const attrs = attributes();
+        if (take('__arglist')) {
+          params.push('__arglist');
+          parameters.push({name:'__arglist',type:'object[]',modifier:'params',attributes:attrs});
+          break;
+        }
+        let extension = take('this');
+        const scoped = ![close,',','='].includes(peek(2)) && take('scoped');
         const modifier = ['in', 'out', 'ref', 'params'].includes(peek()) ? next() : null;
         const readonly = modifier === 'ref' && take('readonly');
+        if (!extension && modifier) extension = take('this');
         const paramType = type(), name = id();
         if (seen.has(name)) fail('Duplicate parameter');
         seen.add(name);
         params.push(name);
-        parameters.push({name,type:paramType,modifier,extension,scoped,readonly,init:take('=') ? p.expression() : null});
+        parameters.push({name,type:paramType,modifier,extension,scoped,readonly,attributes:attrs,
+          init:take('=') ? p.expression() : null});
       } while (take(','));
       expect(close);
     }
@@ -103,11 +122,12 @@ export function declarations(p) {
     expect('{');
     const seen = new Set();
     while (!take('}')) {
-      prefix();
+      const flags = prefix();
       const accessor = peek() === 'init' ? 'set' : peek();
       if (!(field.event ? ['add','remove'] : ['get','set']).includes(accessor) || seen.has(accessor))
         fail('Invalid accessor');
       seen.add(accessor);
+      (field.accessors ??= {})[accessor] = metadata(flags);
       if (next() === 'init') field.initOnly = true;
       if (take(';')) field.auto = true;
       else field[accessor] = methodBody(accessor === 'get' ? field.type : 'void');
@@ -123,20 +143,21 @@ export function declarations(p) {
   function enumBody(cls) {
     expect('{');
     while (!take('}')) {
-      attributes();
+      const attrs = attributes();
       const name = id(), previous = cls.fields.at(-1);
       const init = take('=') ? p.expression() : previous
         ? {kind:'binary',op:'+',left:{kind:'name',name:previous.name},right:{kind:'literal',value:1}}
         : {kind:'literal',value:0};
-      cls.fields.push({name,type:'int',init,static:true,readonly:true});
+      cls.fields.push({name,type:cls.name,init,static:true,readonly:true,public:true,attributes:attrs});
       if (!take(',')) { expect('}'); break; }
     }
   }
 
   function primaryConstructor(cls, signature, initializer) {
     const items = [];
-    for (const {name,type} of signature.parameters) {
-      cls.fields.push({name,type,init:null,property:cls.kind === 'record',public:cls.kind === 'record',auto:true,static:false});
+    for (const {name,type,attributes} of signature.parameters) {
+      cls.fields.push({name,type,init:null,property:cls.kind === 'record',public:cls.kind === 'record',auto:true,
+        attributes:attributes.filter(a => a.target === 'property' || a.target === 'field'),static:false});
       items.push({kind:'expr',expr:{kind:'assign',op:'=',
         left:{kind:'member',target:{kind:'name',name:'this'},name},right:{kind:'name',name}}});
     }
@@ -237,7 +258,7 @@ export function declarations(p) {
 
   function member(cls) {
     const flags = prefix();
-    if (startsType()) return declaration(cls.namespace, flags, cls.name);
+    if (startsType()) return declaration(cls.namespace, flags, cls);
     if (peek() === 'extension' && ['(', '<'].includes(peek(1))) return extensionBlock(cls);
     const event = take('event');
     const isStatic = flags.has('static') || flags.has('const');
@@ -268,7 +289,7 @@ export function declarations(p) {
       ({name,generic,checked = false,explicitInterface} = memberName());
     }
     if (peek() === '(') {
-      const method = {name,result,static:isStatic,generic,checked,explicitInterface,refReturn,readonlyReturn,
+      const method = {name,result,static:isStatic,generic,checked,explicitInterface,refReturn,readonlyReturn,...metadata(flags),
         partial:flags.has('partial'),...parameters()};
       if (ctor && take(':')) {
         if (!['this','base'].includes(peek())) fail('Expected constructor initializer');
@@ -282,9 +303,9 @@ export function declarations(p) {
       cls.methods.push(method);
       return;
     }
-    const indexer = name === 'this' ? parameters('[',']') : null;
+    const indexer = name === 'this' && peek() === '[' ? parameters('[',']') : null;
     do {
-      const field = {name,type:result,static:isStatic,init:null,event,public:flags.has('public'),explicitInterface,
+      const field = {name,type:result,static:isStatic,init:null,event,public:flags.has('public'),explicitInterface,...metadata(flags),
         refReturn,readonlyReturn,required:flags.has('required'),partial:flags.has('partial'),
         readonly:flags.has('readonly') || flags.has('const')};
       cls.fields.push(field);
@@ -302,7 +323,7 @@ export function declarations(p) {
     expect(';');
   }
 
-  function declaration(namespace, flags, declaringType) {
+  function declaration(namespace, flags, parent) {
     enter();
     const kind = next();
     const recordStruct = kind === 'record' && take('struct');
@@ -311,7 +332,9 @@ export function declarations(p) {
     const readonlyReturn = refReturn && take('readonly');
     const result = kind === 'delegate' ? type() : null;
     const name = id(), generic = typeParameters(), bases = [];
-    const cls = {kind,name,namespace,declaringType,generic,bases,base:null,fields:[],methods:[],
+    const declaringType = parent && [parent.declaringType,parent.name].filter(Boolean).join('.');
+    const cls = {kind,name,namespace,declaringType,generic,arity:generic.length,usings:visibleUsings,...metadata(flags),
+      bases,base:null,fields:[],methods:[],
       static:flags.has('static'),partial:flags.has('partial'),closed:flags.has('closed'),recordStruct};
     classes.push(cls);
     if (kind === 'union') unionCases(cls);
@@ -345,27 +368,36 @@ export function declarations(p) {
 
   function contents(namespace, root) {
     enter();
+    // Namespace blocks import names lexically, even when two separate blocks
+    // declare the same namespace. Keep the shared list for all types in a block.
+    const inherited = visibleUsings;
+    visibleUsings = [...inherited];
     while (peek() && peek() !== '}') {
-      if (peek() === 'global' && peek(1) === 'using') next();
+      const global = peek() === 'global' && peek(1) === 'using';
+      if (global) next();
       if (peek() === 'extern' && peek(1) === 'alias') {
-        next(); next(); id(); expect(';');
+        next(); next();
+        externAliases.push({namespace,name:id()});
+        expect(';');
         continue;
       }
       if (peek() === 'using' && !['(', 'var'].includes(peek(1)) &&
           !(p.identifier(peek(1)) && p.identifier(peek(2)) && peek(3) === '=')) {
         next();
         const isStatic = take('static');
-        take('unsafe');
+        const unsafe = take('unsafe');
         let alias;
         if (peek(1) === '=') { alias = id(); expect('='); }
-        usings.push({name:type(),alias,static:isStatic});
+        const directive = {name:type(),alias,static:isStatic,unsafe,namespace,global};
+        usings.push(directive);
+        visibleUsings.push(directive);
         expect(';');
       } else if (take('namespace')) {
         const child = (namespace ? namespace + '.' : '') + type();
         if (take(';')) namespace = child;
         else { expect('{'); contents(child,false); expect('}'); take(';'); }
       } else if (peek() === '[' && ['assembly','module'].includes(peek(1)) && peek(2) === ':') {
-        attributes();
+        assemblyAttributes.push(...attributes(true));
       } else {
         const start = mark(), flags = prefix();
         if (startsType()) declaration(namespace,flags);
@@ -375,20 +407,21 @@ export function declarations(p) {
         } else fail('Expected type declaration');
       }
     }
+    if (!root) visibleUsings = inherited;
     leave();
   }
 
   function unit() {
     contents('',true);
     if (topLevel.length) classes.push({
-      name:'Program',kind:'class',namespace:'',fields:[],base:null,bases:[],
+      name:'Program',kind:'class',namespace:'',usings:visibleUsings,fields:[],base:null,bases:[],
       methods:[{name:'Main',result:'object',static:true,params:[],parameters:[],
         body:{kind:'block',items:topLevel,async:containsAwait(topLevel)}}],
     });
     // A compilation unit can consist solely of imports, module attributes or
     // disabled conditional code. Class selection belongs to instantiation.
     if (peek()) fail('Expected type declaration');
-    return {classes:mergePartials(classes),usings};
+    return {classes:mergePartials(classes),usings,externAliases,assemblyAttributes};
   }
 
   return {unit,parameters,methodBody,constraints,attributes};

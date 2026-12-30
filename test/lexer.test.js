@@ -11,9 +11,22 @@ test('Unicode names, number boundaries, operators and UTF-16 offsets', () => {
     ['1', '..', '^', '2', 'x', '??=', 'a', '?.', 'B', '<', 'T', '<', 'U', '>', '>', '(', ')', '>>>=', '1', ';']);
   assert.deepEqual(tokenize('/*😀*/ ü'), [{ text: 'ü', index: 7 }, { text: '', index: 8 }]);
   assert.deepEqual(tokenize('a\\u00df;'), [
-    { text: 'aß', index: 0 }, { text: ';', index: 7 }, { text: '', index: 8 },
+    { text: '@aß', index: 0 }, { text: ';', index: 7 }, { text: '', index: 8 },
   ]);
   assert.throws(() => tokenize('\\u0020'), SyntaxError);
+});
+
+test('escaped keywords stay identifiers and format controls do not change their value', () => {
+  assert.deepEqual(words('\\u0069f \\u0061sync @\\u0063lass a\u200cb'),
+    ['@if', '@async', '@class', '@ab']);
+  assert.deepEqual(words('// comment\u0085x\u2028// comment\u2029y'), ['x', 'y']);
+});
+
+test('UTF-8 suffix belongs to the literal only when adjacent and not interpolated', () => {
+  assert.deepEqual(words('"x"U8 @"y"u8 """z"""u8 "x" u8 $"hi"u8'),
+    ['"x"U8', '@"y"u8', '"""z"""u8', '"x"', 'u8', '$"hi"', 'u8']);
+  assert.deepEqual(stringParts('"\\e\\U0001F600"U8'), ['\x1b😀']);
+  assert.deepEqual(words('0__1 1L 1e3L 1.2U'), ['0__1', '1L', '1e3', 'L', '1.2', 'U']);
 });
 
 test('directives keep source offsets, with nested inactive branches and file-local symbols', () => {
@@ -27,6 +40,25 @@ test('directives keep source offsets, with nested inactive branches and file-loc
   for (const bad of ['#endif', '#if true', '#if A ||\n#endif', '#error stop']) {
     assert.throws(() => tokenize(bad), SyntaxError);
   }
+});
+
+test('caller symbols combine with Unicode symbols and #undef affects only this file', () => {
+  const symbols = new Set(['DEBUG', 'RELEASE']);
+  const source = [
+    '#undef RELEASE', '#define \\u03b1', '#if DEBUG && α && !RELEASE', 'ok',
+    '#else', '#error wrong branch', '#endif',
+  ].join('\u2028');
+  assert.equal(tokenize(source, symbols)[0].text, 'ok');
+  assert.deepEqual([...symbols], ['DEBUG', 'RELEASE']);
+  assert.equal(tokenize('#if RELEASE\nagain\n#endif', symbols)[0].text, 'again');
+});
+
+test('directive placement, balancing and skipped conditional syntax are validated', () => {
+  for (const bad of [
+    'code #region A\n#endregion', '#region a', '#endregion', '#define true', '#define @class',
+    '#define A B', 'code\n#define B', '#if false\n#region A\n#endif', '#if true\n#elif ||\n#endif',
+    '#if false\n#if ||\n#endif\n#endif', '#if true\n#else x\n#endif', '#if false\n#invalid\n#endif',
+  ]) assert.throws(() => tokenize(bad), SyntaxError, bad);
 });
 
 test('nested interpolation, quotes, alignment, formatting and escaped braces', () => {
@@ -45,6 +77,24 @@ test('raw strings preserve backslashes and strip multiline indentation', () => {
   assert.deepEqual(stringParts('"""C:\\tmp\\"file" x"""'), ['C:\\tmp\\"file" x']);
   assert.deepEqual(stringParts('$$"""\n    {"a": {{n}}}\n      extra\n    """'),
     ['{"a": ', { source: 'n' }, '}\n  extra']);
+});
+
+test('raw strings distinguish empty content lines, interpolation margins and mismatched whitespace', () => {
+  assert.deepEqual(stringParts('"""\n\n    """'), ['']);
+  assert.deepEqual(stringParts('"""\r\n    a\r\n \r\n    """'), ['a\r\n']);
+  assert.deepEqual(stringParts('$$"""\n   a{{b}}\n\n   """'), ['a', { source: 'b' }, '\n']);
+  assert.deepEqual(stringParts('$"""a{1+\n2}b"""'), ['a', { source: '1+\n2' }, 'b']);
+  for (const bad of [
+    '"""\n"""', '"""a\nb"""', '"""\na"""', '"""a""""', '"""\n    a\n\t\n    """',
+    '$$"""\n   a\n {{x}}\n   """',
+  ]) assert.throws(() => tokenize(bad), SyntaxError, bad);
+});
+
+test('formats decode standard and verbatim escapes without accepting escaped braces', () => {
+  assert.deepEqual(stringParts('$"{x:\\x41}"'), [{ source: 'x', format: 'A' }]);
+  assert.deepEqual(stringParts('$@"{x:""abc""}"'), [{ source: 'x', format: '"abc"' }]);
+  for (const bad of ['$"\\u007b"', '$"{x:\\u007b}"', '$"{x:0\n}"', '$"{(a]}"'])
+    assert.throws(() => tokenize(bad), SyntaxError, bad);
 });
 
 test('malformed literals and excessive nesting stop with syntax errors', () => {

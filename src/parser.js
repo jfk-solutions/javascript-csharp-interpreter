@@ -5,11 +5,11 @@ import { declarations } from './language/declarations.js';
 
 const reserved = new Set(('return if else while for foreach do break continue goto switch case try catch finally throw lock unsafe using namespace class struct interface delegate new true false null as is out ref in default typeof sizeof stackalloc public private protected internal static abstract sealed override const enum operator params readonly this').split(' '));
 
-export function parse(source) {
+export function parse(source, symbols) {
   let remaining = 100000;
   const qualified = new Set();
   function parser(text, initialDepth = 0) {
-    const tokens = tokenize(text);
+    const tokens = tokenize(text,symbols);
     remaining -= tokens.length - 1;
     if (remaining < 0) throw new SyntaxError('Token limit exceeded');
     // Keep dotted names from real tokens, excluding strings and comments.
@@ -106,6 +106,14 @@ export function parse(source) {
       leave();
       return name;
     }
+    function parseInterpolation(part) {
+      const {source,format} = part;
+      const nested = parser(source,depth + 1);
+      const expr = nested.expression();
+      const alignment = nested.take(',') ? nested.expression() : part.alignment;
+      if (nested.peek()) nested.fail('Unexpected token in interpolation');
+      return {expr,format,alignment};
+    }
     function parseExpression(fragment) {
       const nested = parser(fragment,depth + 1);
       const expr = nested.expression();
@@ -113,7 +121,7 @@ export function parse(source) {
       return expr;
     }
     // Late binding keeps mutually recursive grammar productions in separate modules.
-    const p = {peek,take,expect,fail,enter,leave,id,identifier,type,typeArgs,mark,reset,next,parseExpression};
+    const p = {peek,take,expect,fail,enter,leave,id,identifier,type,typeArgs,mark,reset,next,parseExpression,parseInterpolation};
     for (const key of ['statement','parameters','methodBody','expression','args','pattern'])
       p[key] = (...args) => p[key](...args);
     for (const build of [expressions, statements, declarations]) Object.assign(p,build(p));

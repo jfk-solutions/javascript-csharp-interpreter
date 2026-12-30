@@ -1,4 +1,4 @@
-import {convert} from './types.js';
+import {convert, simple} from './types.js';
 
 export const blocked = new Set(['constructor','prototype','__proto__','caller','callee','arguments']);
 export const own = (o,k) => o != null && !blocked.has(k) && Object.hasOwn(o,k);
@@ -6,23 +6,23 @@ export const read = value => ({get:()=>value});
 export function scope(parent,receiver = parent?.receiver) {
   return {parent,receiver,bindings:new Map(),result:parent?.result,yields:parent?.yields,checked:parent?.checked};
 }
-export function cell(value,type) {
-  return {type,get:()=>value,set:v=>{ value = convert(v,type); }};
+export function cell(value,type,convertValue = convert) {
+  return {type,get:()=>value,set:v=>{ value = convertValue(v,type); }};
 }
-export function declare(locals,name,value,type,constant = false) {
+export function declare(locals,name,value,type,constant = false,convertValue) {
   if (locals.bindings.has(name)) throw new Error('Duplicate local ' + name);
-  const ref = cell(value,type);
+  const ref = cell(value,type,convertValue);
   if (constant) delete ref.set;
   locals.bindings.set(name,ref);
   return ref;
 }
-export function hostReference(target,key,readonly = false) {
+export function hostReference(target,key,host,readonly = false) {
   if (typeof target !== 'object' || !own(target,key)) return;
   const descriptor = Object.getOwnPropertyDescriptor(target,key);
-  return {
+  return host.eventRef(target,descriptor) ?? {
     get() {
       const value = target[key];
-      return typeof value === 'function' ? (...args)=>Reflect.apply(value,target,args) : value;
+      return typeof value === 'function' ? host.bind(value,target) : value;
     },
     set(value) {
       if (readonly || (!descriptor.set && (!descriptor.writable || typeof descriptor.value === 'function')))
@@ -32,42 +32,155 @@ export function hostReference(target,key,readonly = false) {
   };
 }
 
-export function select(methods,args,names,isType) {
-  let best;
-  for (const method of methods) {
-    const params = method.parameters;
-    const rest = params.at(-1)?.modifier === 'params';
-    if (!rest && args.length > params.length) continue;
-    const values = [], supplied = new Set();
-    let score = -Math.abs(params.length - args.length), valid = true;
-    for (let i=0;i<args.length;i++) {
-      const index = names?.[i] ? params.findIndex(p=>p.name === names[i]) : i;
-      if (index < 0 || supplied.has(index)) { valid = false; break; }
-      supplied.add(index);
-      values[index] = args[i];
-      const type = params[index]?.type;
-      if (type && type !== 'object' && isType(args[i],type)) score += 4;
-    }
-    if (!valid) continue;
-    if (rest) {
-      const i = params.length-1;
-      if (values.length !== params.length || !Array.isArray(values[i])) values[i] = values.slice(i);
-      supplied.add(i);
-      score--;
-    }
-    if (params.some((p,i)=>!supplied.has(i) && !p.init)) continue;
-    if (!best || score > best.score) best = {method,values,supplied,score};
+const refTag = Symbol.for('csharp.ref');
+const hintsTag = Symbol.for('csharp.hints');
+const widening = new Map(Object.entries({
+  sbyte:'short int long nint float double decimal',
+  byte:'short ushort int uint long ulong nint nuint float double decimal',
+  short:'int long nint float double decimal',
+  ushort:'int uint long ulong nint nuint float double decimal',
+  char:'ushort int uint long ulong nint nuint float double decimal',
+  int:'long nint float double decimal', uint:'long ulong nuint float double decimal',
+  nint:'long float double decimal', nuint:'ulong float double decimal',
+  long:'float double decimal', ulong:'float double decimal',
+  float:'double', double:'', decimal:''
+}).map(([name,targets])=>[name,new Set(targets.split(' '))]));
+const constantRanges = new Map(Object.entries({
+  sbyte:[-128,127],byte:[0,255],short:[-32768,32767],ushort:[0,65535],
+  uint:[0,4294967295],ulong:[0,Number.MAX_SAFE_INTEGER],nuint:[0,4294967295]
+}));
+
+function argumentType(value,hint,scriptType) {
+  const declared = hint?.type ?? (value?.[refTag] ? value.type : undefined);
+  if (declared && declared !== 'var' && declared !== 'dynamic') return simple(declared);
+  if (typeof value === 'string') return 'string';
+  if (typeof value === 'boolean') return 'bool';
+  if (typeof value === 'number') return !Number.isInteger(value) ? 'double'
+    : value >= -2147483648 && value <= 2147483647 ? 'int' : 'long';
+  if (value instanceof Date) return 'DateTime';
+  return scriptType?.(value)?.name;
+}
+
+// Lower ranks are better. Unknown wrapper types are opaque, so a host can
+// keep passing untyped objects to methods declared against its interfaces.
+function conversion(value,source,target,isType,declared) {
+  const type = simple(target);
+  const nullableSource = declared?.endsWith('?') && (widening.has(source) || source === 'bool' || source === 'DateTime');
+  const nullableTarget = target.endsWith('?') && (widening.has(type) || type === 'bool' || type === 'DateTime');
+  if (nullableSource && !nullableTarget && (widening.has(type) || type === 'bool' || type === 'DateTime')) return;
+  if (source && source === type) return nullableTarget && !nullableSource ? 1 : 0;
+  if (type === 'object' || type === 'dynamic') return 3;
+  if (value == null) {
+    if (!target.endsWith('?') && (widening.has(type) || type === 'bool' || type === 'DateTime')) return;
+    return 1;
   }
-  if (!best) throw new Error('Unknown method or wrong argument count: ' + (methods[0]?.name ?? 'constructor'));
+  if (widening.has(type)) {
+    if (widening.get(source)?.has(type)) return 1;
+    // Host values and discriminated union payloads can arrive boxed.
+    // A declared object overload still wins over this runtime fallback.
+    if (source === 'object' && isType(value,target)) return 2;
+    const range = constantRanges.get(type);
+    if (range && source === 'int' && value >= range[0] && value <= range[1]) return 1;
+    return;
+  }
+  if (type === 'string' && source === 'char') return;
+  if (isType(value,target)) return 1;
+  if (type === 'string' || type === 'bool' || type === 'DateTime' || type.endsWith('[]')) return;
+  // Erased type parameters, delegates, enum constants and host-defined aliases.
+  return 2;
+}
+
+function candidate(method,args,names,isType,scriptType) {
+  const params = method.parameters;
+  const last = params.length - 1;
+  const rest = params[last]?.modifier === 'params';
+  if (!rest && args.length > params.length) return;
+  const values = [], supplied = new Set(), conversions = [];
+  let displaced = false, expanded = false;
+  for (let i=0;i<args.length;i++) {
+    const value = args[i], name = names?.[i], hint = args[hintsTag]?.[i];
+    if (displaced && !name) return;
+    const index = name ? params.findIndex(p=>p.name === name) : rest ? Math.min(i,last) : i;
+    if (index < 0 || (supplied.has(index) && (!expanded || name))) return;
+    if (name && i !== index) displaced = true;
+    const param = params[index];
+    let target = param.type;
+    const byRef = value?.[refTag];
+    const mode = hint?.modifier ?? (byRef ? value.modifier : undefined);
+    const readOnly = param.modifier === 'in' || param.readonly;
+    if (mode === 'in' && !readOnly || mode === 'out' && param.modifier !== 'out' ||
+        mode === 'ref' && !readOnly && param.modifier !== 'ref') return;
+    if (byRef && !['ref','out','in'].includes(param.modifier)) return;
+    if (!byRef && !readOnly && ['ref','out'].includes(param.modifier)) return;
+    if (rest && index === last) {
+      if (args.length > params.length || (value !== null && !Array.isArray(value))) {
+        if (name) return;
+        if (!expanded) values[last] = [];
+        expanded = true;
+        target = target.endsWith('[]') ? target.slice(0,-2) : target.match(/<(.+)>$/)?.[1] ?? 'object';
+      }
+    }
+    const source = argumentType(value,hint,scriptType);
+    if (method.generic?.includes(target) && source) target = source;
+    if (byRef && source && source !== simple(target)) return;
+    const rank = byRef ? 0 : conversion(value,source,target,isType,hint?.type);
+    if (rank == null) return;
+    conversions.push({rank,type:simple(target),implicitIn:readOnly && !mode});
+    if (expanded) values[last].push(value);
+    else values[index] = value;
+    supplied.add(index);
+  }
+  if (rest && !supplied.has(last)) {
+    expanded = true;
+    values[last] = [];
+    supplied.add(last);
+  }
+  if (params.some((p,i)=>!supplied.has(i) && !p.init)) return;
+  return {method,values,supplied,conversions,expanded,defaults:supplied.size < params.length};
+}
+
+// Compare each argument independently. A better conversion on one argument
+// cannot compensate for a worse conversion on a different argument.
+function better(a,b) {
+  let wins = false, equivalent = true, betterMode = false, worseMode = false;
+  for (let i=0;i<a.conversions.length;i++) {
+    const x = a.conversions[i], y = b.conversions[i];
+    if (x.type !== y.type) equivalent = false;
+    if (x.rank > y.rank) return false;
+    if (x.rank < y.rank) wins = true;
+    else if (x.type !== y.type) {
+      if (widening.get(y.type)?.has(x.type)) return false;
+      if (widening.get(x.type)?.has(y.type)) wins = true;
+    }
+    if (x.implicitIn && !y.implicitIn) worseMode = true;
+    if (y.implicitIn && !x.implicitIn) betterMode = true;
+  }
+  if (wins || !equivalent) return wins;
+  const genericA = !!a.method.generic?.length, genericB = !!b.method.generic?.length;
+  if (genericA !== genericB) return !genericA;
+  if (a.expanded !== b.expanded) return !a.expanded;
+  if (a.expanded && a.method.parameters.length !== b.method.parameters.length)
+    return a.method.parameters.length > b.method.parameters.length;
+  if (a.defaults !== b.defaults) return !a.defaults;
+  return betterMode && !worseMode;
+}
+
+export function select(methods,args,names,isType,scriptType) {
+  const candidates = methods.map(method=>candidate(method,args,names,isType,scriptType)).filter(Boolean);
+  const name = methods[0]?.name ?? 'constructor';
+  if (!candidates.length) throw new Error('Unknown method or wrong argument count: ' + name);
+  const best = candidates.reduce((x,y)=>better(y,x) ? y : x);
+  if (candidates.some(other=>other !== best && !better(best,other)))
+    throw new Error('Ambiguous method invocation: ' + name);
   return best;
 }
 
 export function bind(locals,selection,evaluate) {
   const {method,values,supplied} = selection;
-  method.parameters.forEach(({name,type,init,modifier},i)=>{
+  method.parameters.forEach(({name,type,init,modifier,readonly},i)=>{
     const value = supplied.has(i) ? values[i] : evaluate(init,locals,type);
-    if (['ref','out','in'].includes(modifier) && value?.[Symbol.for('csharp.ref')])
-      locals.bindings.set(name,value);
-    else declare(locals,name,value,type);
+    if (value?.[refTag]) {
+      locals.bindings.set(name,{type,get:value.get,set:readonly || modifier === 'in' ? undefined : value.set});
+    } else declare(locals,name,value,type,readonly || modifier === 'in');
   });
 }

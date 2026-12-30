@@ -1,8 +1,10 @@
 import { Thrown } from '../runtime/errors.js';
+import { isSequence, iterate } from './sequence.js';
 
 const entities = new Map([['amp','&'],['lt','<'],['gt','>'],['quot','"'],['apos',"'"]]);
 const escapes = new Map([...entities].map(([key, value]) => [value, '&' + key + ';']));
 const limit = 1048576;
+const illegal = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u;
 
 function invalid(message = 'Invalid XML') {
   throw new Thrown({Name:'XmlException', Message:message});
@@ -24,6 +26,7 @@ function decode(source) {
 function parseDocument(source, tick) {
   if (typeof source !== 'string') invalid('Expected XML text');
   if (source.length > limit) throw new RangeError('XML length limit exceeded');
+  if (illegal.test(source)) invalid('Invalid XML character');
   const elements = [], spans = [], stack = [];
   let pos = 0, length = source.length;
 
@@ -34,49 +37,72 @@ function parseDocument(source, tick) {
     return match?.[0];
   }
   function name() {
-    return scan(/[\p{L}_][\p{L}\p{N}_.:-]*/uy) ?? invalid();
+    return scan(/[\p{L}_][\p{L}\p{N}\p{M}_.-]*(?::[\p{L}_][\p{L}\p{N}\p{M}_.-]*)?/uy) ?? invalid();
   }
-  function attribute(start, raw) {
+  function attribute(key, start, raw) {
     const span = {start, end:start + raw.length, text:raw};
     spans.push(span);
-    let value = decode(raw);
+    let value = decode(raw.replace(/\r\n|[\r\n\t]/g,' '));
     function SetValue(next) {
       if (!['string','number','boolean'].includes(typeof next)) invalid('Expected a scalar attribute');
       const string = String(next);
       if (string.length > limit) throw new RangeError('XML length limit exceeded');
-      const text = string.replace(/[&<>"']/g, c => escapes.get(c));
+      if (illegal.test(string)) invalid('Invalid XML character');
+      const text = string.replace(/[&<>"'\r\n\t]/g, c => escapes.get(c) ?? '&#x' + c.charCodeAt(0).toString(16).toUpperCase() + ';');
       const size = length - span.text.length + text.length;
       if (size > limit) throw new RangeError('XML length limit exceeded');
       length = size;
       value = string;
       span.text = text;
     }
-    return Object.freeze({get Value() { return value; }, set Value(v) { SetValue(v); }, SetValue});
+    const Name = Object.freeze({LocalName:key.split(':').pop()});
+    return Object.freeze({Name, get Value() { return value; }, set Value(v) { SetValue(v); }, SetValue});
+  }
+  function select(record, tag, direct, first = false) {
+    const result = [];
+    for (let i = record.index + 1; i < record.end; i++) {
+      tick();
+      const node = elements[i];
+      if ((!direct || node.depth === record.depth + 1) && (tag === undefined || node.tag === tag)) {
+        if (first) return node.element;
+        result.push(node.element);
+      }
+    }
+    return first ? null : result;
   }
   while (pos < source.length) {
     tick();
-    if (scan(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>/y)) continue;
+    if (scan(/<!--(?:[^-]|-(?!-))*-->|<\?[\s\S]*?\?>/y)) continue;
     if (stack.length && scan(/<!\[CDATA\[[\s\S]*?\]\]>/y)) continue;
     const text = scan(/[^<]+/y);
     if (text) {
-      if (!stack.length && text.trim()) invalid();
+      if ((!stack.length && text.trim()) || text.includes(']]>')) invalid();
       decode(text);
       continue;
     }
     if (scan(/<\//y)) {
-      if (name() !== stack.pop() || !scan(/\s*>/y)) invalid();
+      const record = stack.pop();
+      if (name() !== record?.tag || !scan(/\s*>/y)) invalid();
+      record.end = elements.length;
       continue;
     }
     if (!scan(/</y) || (!stack.length && elements.length)) invalid();
     const tag = name(), attributes = new Map();
     const Name = Object.freeze({LocalName:tag.split(':').pop()});
-    elements.push(Object.freeze({Name, Attribute: key => attributes.get(key) ?? null}));
+    const record = {tag,index:elements.length,end:elements.length + 1,depth:stack.length};
+    record.element = Object.freeze({
+      Name, Attribute: key => attributes.get(key) ?? null,
+      Descendants: key => select(record,key,false),
+      Elements: key => select(record,key,true),
+      Element: key => select(record,key,true,true),
+    });
+    elements.push(record);
     for (;;) {
       tick();
       const spaces = scan(/\s+/y);
       if (scan(/\/>/y)) break;
       if (scan(/>/y)) {
-        stack.push(tag);
+        stack.push(record);
         if (stack.length > 128) throw new RangeError('XML depth limit exceeded');
         break;
       }
@@ -85,12 +111,13 @@ function parseDocument(source, tick) {
       if (attributes.has(key) || !scan(/\s*=\s*/y)) invalid();
       const start = pos + 1;
       const quoted = scan(/"[^"<]*"|'[^'<]*'/y) ?? invalid();
-      attributes.set(key,attribute(start,quoted.slice(1,-1)));
+      attributes.set(key,attribute(key,start,quoted.slice(1,-1)));
     }
   }
   if (stack.length || !elements.length) invalid();
   return Object.freeze({
-    Descendants: () => elements.slice(),
+    Root: elements[0].element,
+    Descendants: key => select({index:-1,end:elements.length},key,false),
     ToString() {
       const parts = [];
       let from = 0;
@@ -105,5 +132,147 @@ function parseDocument(source, tick) {
 }
 
 export function xml({tick}) {
-  return {globals: {XDocument:Object.freeze({Parse:source => parseDocument(source,tick)})}};
+  const nodes = new WeakMap(), declarations = new WeakSet();
+  function namespace(uri) {
+    if (typeof uri !== 'string' || uri.includes('}') || illegal.test(uri)) invalid('Invalid XML namespace');
+    return uri ? '{' + uri + '}' : '';
+  }
+  function named(key,expanded = false) {
+    if (typeof key !== 'string') invalid('Invalid XML name');
+    const end = expanded && key.startsWith('{') ? key.indexOf('}') : -1;
+    const NamespaceName = end < 0 ? '' : key.slice(1,end);
+    const LocalName = key.slice(end+1);
+    if (illegal.test(NamespaceName) || !/^[\p{L}_][\p{L}\p{N}\p{M}_.-]*$/u.test(LocalName)) invalid('Invalid XML name');
+    return Object.freeze({LocalName,NamespaceName});
+  }
+  function scalar(value) {
+    if (!['boolean','string','number'].includes(typeof value)) invalid('Expected XML text or node');
+    const text = String(value);
+    if (text.length > limit) throw new RangeError('XML length limit exceeded');
+    if (illegal.test(text)) invalid('Invalid XML character');
+    return text;
+  }
+  function XAttribute(key,value) {
+    const Name = named(key);
+    let text = scalar(value);
+    function SetValue(v) { text = scalar(v); }
+    const node = Object.freeze({
+      Name,SetValue,get Value() { return text; },set Value(v) { SetValue(v); },
+      ToString() {
+        const encoded = text.replace(/[&<>"\r\n\t]/g,c=>escapes.get(c) ?? '&#x' + c.charCodeAt(0).toString(16).toUpperCase() + ';');
+        if (encoded.length + key.length + 3 > limit) throw new RangeError('XML length limit exceeded');
+        return key + '="' + encoded + '"';
+      }
+    });
+    nodes.set(node,{key,attribute:true});
+    return node;
+  }
+  function XDeclaration(Version,Encoding,Standalone) {
+    const node = Object.freeze({Version,Encoding,Standalone});
+    declarations.add(node);
+    return node;
+  }
+  function render(root) {
+    const parts = [];
+    let size = 0;
+    function append(text) {
+      size += text.length;
+      if (size > limit) throw new RangeError('XML length limit exceeded');
+      parts.push(text);
+    }
+    function write(node,depth,inheritedNamespace = '') {
+      tick();
+      if (depth > 128) throw new RangeError('XML depth limit exceeded');
+      if (typeof node === 'string') {
+        append(node.replace(/[&<>]/g,c=>escapes.get(c)));
+        return;
+      }
+      const {key,children,attributes} = nodes.get(node);
+      if (!key) { if (children.length) write(children[0],depth); return; }
+      const {LocalName,NamespaceName} = node.Name;
+      append('<' + LocalName);
+      for (const attr of attributes.values()) { tick(); append(' ' + attr.ToString()); }
+      if (NamespaceName !== inheritedNamespace && !attributes.has('xmlns'))
+        append(' ' + XAttribute('xmlns',NamespaceName).ToString());
+      if (!children.length) { append(' />'); return; }
+      append('>');
+      const block = children.every(child=>typeof child !== 'string');
+      for (const child of children) {
+        if (block) append('\n' + '  '.repeat(depth+1));
+        write(child,depth+1,NamespaceName);
+      }
+      if (block) append('\n' + '  '.repeat(depth));
+      append('</' + LocalName + '>');
+    }
+    write(root,0);
+    return parts.join('');
+  }
+  function container(key,content) {
+    const children = [], attributes = new Map(), record = {key,children,attributes};
+    const isDocument = key === null;
+    function add(item,depth = 0) {
+      tick();
+      if (depth > 128) throw new RangeError('XML depth limit exceeded');
+      if (item == null) return;
+      if (typeof item !== 'string' && isSequence(item)) {
+        for (const child of iterate(item,tick)) add(child,depth+1);
+        return;
+      }
+      const meta = nodes.get(item);
+      if (meta?.attribute) {
+        if (isDocument || attributes.has(meta.key)) invalid('Duplicate or misplaced XML attribute');
+        attributes.set(meta.key,item);
+      } else if (meta) {
+        if (!meta.key || (isDocument && children.length)) invalid('Invalid XML root');
+        if (meta.parent) invalid('XML node already has a parent');
+        for (let parent = record; parent; parent = parent.parent) {
+          tick();
+          if (parent === meta) invalid('Cyclic XML content');
+        }
+        meta.parent = record;
+        children.push(item);
+      } else {
+        if (isDocument) invalid('Expected a root element');
+        children.push(scalar(item));
+      }
+    }
+    function select(filter,recursive) {
+      const output = [];
+      function walk(items,depth) {
+        if (depth > 128) throw new RangeError('XML depth limit exceeded');
+        for (const child of items) {
+          tick();
+          if (typeof child === 'string') continue;
+          const meta = nodes.get(child);
+          if (filter === undefined || meta.key === filter) output.push(child);
+          if (recursive) walk(meta.children,depth+1);
+        }
+      }
+      walk(children,0);
+      return output;
+    }
+    const common = {
+      Add:item=>add(item), ToString:()=>render(node), Descendants:name=>select(name,true),
+      Elements:name=>select(name,false), Element:name=>select(name,false)[0] ?? null,
+    };
+    const node = Object.freeze(isDocument ? {
+      ...common, Declaration:declarations.has(content[0]) ? content.shift() : null,
+      get Root() { return children[0] ?? null; },
+    } : {...common,Name:named(key,true),Attribute:name=>attributes.get(name) ?? null});
+    nodes.set(node,record);
+    for (const item of content) add(item);
+    return node;
+  }
+  return {
+    globals: {
+      XDocument:Object.freeze({Parse:source => parseDocument(source,tick)}),
+      XNamespace:Object.freeze({Get:namespace,None:''}),
+    },
+    convert(value,type) {
+      if (typeof value !== 'string' || !['XNamespace','System.Xml.Linq.XNamespace'].includes(type)) return;
+      return value.startsWith('{') && value.endsWith('}') ? value : namespace(value);
+    },
+    classes:{XDeclaration,XAttribute,XElement:(name,...content)=>container(name,content),
+      XDocument:(...content)=>container(null,content)},
+  };
 }

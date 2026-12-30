@@ -1,6 +1,7 @@
 // Use only with trusted local projects. Creation runs initializers and constructors.
 // No host capabilities are registered and no lifecycle methods are invoked.
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
+import { readSource } from './source.mjs';
 import { join, parse as parsePath } from 'node:path';
 import { CSharpInterpreter } from '../src/index.js';
 import { parse } from '../src/parser.js';
@@ -17,7 +18,7 @@ const interpreter = new CSharpInterpreter({write() {}});
 const failures = new Map();
 let created = 0;
 for (const path of files) {
-  const source = await readFile(join(root,path), 'utf8');
+  const source = await readSource(join(root,path));
   const stem = parsePath(path).name;
   let className;
   try {

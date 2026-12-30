@@ -1,3 +1,4 @@
+import { isDeferred, iterate } from '../clr/sequence.js';
 import { Thrown } from './errors.js';
 import { bind as bindParameters, select } from './bindings.js';
 
@@ -59,7 +60,7 @@ export function statements(p) {
     if (failure) throw failure;
   }
 
-  function block(items, locals) {
+  function* block(items, locals) {
     const resources = [];
     const labels = new Map();
     items.forEach((item,index) => {
@@ -81,7 +82,7 @@ export function statements(p) {
           acquire(item,locals,resources);
           continue;
         }
-        const result = statement(item,locals);
+        const result = yield* execute(item,locals);
         if (result?.flow === 'goto' && labels.has(result.name)) {
           const label = labels.get(result.name);
           if (label.index <= i && label.bindings < locals.bindings.size) {
@@ -100,14 +101,14 @@ export function statements(p) {
     } finally { dispose(resources); }
   }
 
-  function loop(node, locals) {
-    if (node.init) statement(node.init,locals);
+  function* loop(node, locals) {
+    if (node.init) yield* execute(node.init,locals);
     let first = node.kind === 'do';
     for (;;) {
       const iteration = scope(locals);
       if (!first && node.test && !evaluate(node.test,iteration)) break;
       first = false;
-      const result = statement(node.body,iteration);
+      const result = yield* execute(node.body,iteration);
       if (result?.label && result.label !== node.label) return result;
       if (result?.flow === 'break') break;
       if (result && result.flow !== 'continue') return result;
@@ -116,7 +117,9 @@ export function statements(p) {
   }
 
   function* iterable(source, rank = source?.[Symbol.for('csharp.dimensions')]?.length ?? 1) {
-    if (source instanceof Map) {
+    if (isDeferred(source)) {
+      yield* iterate(source,tick);
+    } else if (source instanceof Map) {
       yield* Map.prototype.entries.call(source);
     } else if (source instanceof Set) {
       yield* Set.prototype.values.call(source);
@@ -141,7 +144,7 @@ export function statements(p) {
     }
   }
 
-  function foreach(node, locals) {
+  function* foreach(node, locals) {
     if (node.awaited) throw new Error('Async enumeration is unavailable');
     const source = evaluate(node.source,locals);
     if (node.modifier && (!Array.isArray(source) || source[Symbol.for('csharp.dimensions')]))
@@ -151,14 +154,14 @@ export function statements(p) {
       if (source instanceof Map && !node.names) value = {Key:value[0],Value:value[1]};
       if (node.modifier) alias(node,member(source,value,{index:true}),iteration);
       else bind(node,value,iteration);
-      const result = statement(node.body,iteration);
+      const result = yield* execute(node.body,iteration);
       if (result?.label && result.label !== node.label) return result;
       if (result?.flow === 'break') break;
       if (result && result.flow !== 'continue') return result;
     }
   }
 
-  function switchBody(node, locals) {
+  function* switchBody(node, locals) {
     let value = evaluate(node.test,locals), defaultOnly = false;
     for (;;) {
       let selected, fallback;
@@ -176,7 +179,7 @@ export function statements(p) {
         }
       }
       if (!selected && !fallback) return;
-      const result = statement(selected?.body ?? fallback.body,selected?.frame ?? locals);
+      const result = yield* execute(selected?.body ?? fallback.body,selected?.frame ?? locals);
       if (result?.label && result.label !== node.label) return result;
       if (result?.flow === 'break') return;
       if (result?.flow !== 'goto' || result.name) return result;
@@ -185,9 +188,9 @@ export function statements(p) {
     }
   }
 
-  function handle(node, locals) {
+  function* handle(node, locals) {
     try {
-      return statement(node.body,locals);
+      return yield* execute(node.body,locals);
     } catch (error) {
       if (!(error instanceof Thrown)) throw error;
       for (const clause of node.catches) {
@@ -201,25 +204,25 @@ export function statements(p) {
           throw filterError;
         }
         caught.push(error);
-        try { return statement(clause.body,frame); }
+        try { return yield* execute(clause.body,frame); }
         finally { caught.pop(); }
       }
       throw error;
     } finally {
-      if (node.cleanup) statement(node.cleanup,locals);
+      if (node.cleanup) yield* execute(node.cleanup,locals);
     }
   }
 
-  function statement(node, locals) {
+  function* execute(node, locals) {
     tick();
     switch (node.kind) {
       case 'empty': case 'function': break;
-      case 'block': return block(node.items,scope(locals));
-      case 'label': return statement(node.body,locals);
+      case 'block': return yield* block(node.items,scope(locals));
+      case 'label': return yield* execute(node.body,locals);
       case 'goto': return {flow:'goto',name:node.name,fallback:node.fallback,
         value:node.expr ? evaluate(node.expr,locals) : undefined};
       case 'declarations':
-        for (const item of node.items) statement(item,locals);
+        for (const item of node.items) yield* execute(item,locals);
         break;
       case 'var': {
         if (node.type.endsWith('*') || node.type.startsWith('delegate*')) throw new Error('Unsupported unsafe pointer');
@@ -237,13 +240,13 @@ export function statements(p) {
         return {value:node.expr ? evaluate(node.expr,locals,locals.result) : undefined};
       case 'if': {
         const branch = evaluate(node.test,locals) ? node.yes : node.no;
-        return branch ? statement(branch,locals) : undefined;
+        return branch ? yield* execute(branch,locals) : undefined;
       }
       case 'break': case 'continue': return {flow:node.kind,label:node.label};
-      case 'while': case 'do': case 'for': return loop(node,scope(locals));
-      case 'foreach': return foreach(node,locals);
-      case 'switch': return switchBody(node,locals);
-      case 'try': return handle(node,locals);
+      case 'while': case 'do': case 'for': return yield* loop(node,scope(locals));
+      case 'foreach': return yield* foreach(node,locals);
+      case 'switch': return yield* switchBody(node,locals);
+      case 'try': return yield* handle(node,locals);
       case 'throw':
         if (node.expr) throw new Thrown(evaluate(node.expr,locals));
         if (caught.length) throw caught.at(-1);
@@ -252,26 +255,38 @@ export function statements(p) {
         const frame = scope(locals), resources = [];
         try {
           acquire(node,frame,resources);
-          return statement(node.body,frame);
+          return yield* execute(node.body,frame);
         } finally { dispose(resources); }
       }
       case 'lock':
         if (evaluate(node.expr,locals) == null) throw new TypeError('Null lock target');
         // One synchronous interpreter invocation holds the entire call stack.
-        return statement(node.body,locals);
+        return yield* execute(node.body,locals);
       case 'checked': case 'unchecked': {
         const inner = scope(locals);
         inner.checked = node.kind === 'checked';
-        return statement(node.body,inner);
+        return yield* execute(node.body,inner);
       }
       case 'fixed': case 'unsafe': throw new Error('Unsupported unsafe statement');
       case 'yield':
-        if (!node.expr) return {value:locals.yields};
-        locals.yields.push(evaluate(node.expr,locals));
+        if (!node.expr) return {flow:'yieldBreak'};
+        yield evaluate(node.expr,locals);
         break;
       default: throw new Error('Unsupported statement: ' + node.kind);
     }
   }
 
-  return {statement, bind, localFunction, acquire, dispose, iterable};
+  // Both ordinary methods and iterator methods use the same control-flow
+  // engine. Only an iterator may suspend execution at a yield statement.
+  function statement(node, locals) {
+    const iterator = execute(node,locals);
+    const step = iterator.next();
+    if (!step.done) {
+      iterator.return();
+      throw new Error('Unexpected yield outside iterator');
+    }
+    return step.value;
+  }
+
+  return {statement, execute, bind, localFunction, acquire, dispose, iterable};
 }

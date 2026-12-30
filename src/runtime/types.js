@@ -1,3 +1,6 @@
+import { isSequence } from '../clr/sequence.js';
+import { newDate, duration, isTimeSpan } from '../clr/system/dates.js';
+
 const aliases = new Map(Object.entries({
   String:'string', Int32:'int', Int64:'long', UInt32:'uint', UInt64:'ulong',
   Int16:'short', UInt16:'ushort', Boolean:'bool', Double:'double', Single:'float',
@@ -5,13 +8,32 @@ const aliases = new Map(Object.entries({
 }));
 const integers = new Set(['byte','sbyte','short','ushort','int','uint','long','ulong','nint','nuint']);
 const floating = new Set(['float','double','decimal']);
+export function typeArguments(name) {
+  const start = name.indexOf('<');
+  if (start < 0) return [];
+  let depth = 0, pos = start+1;
+  const result = [];
+  for (let i=pos;i<name.length;i++) {
+    const c = name[i];
+    if (!depth && (c === ',' || c === '>')) {
+      result.push(name.slice(pos,i).trim());
+      if (c === '>') return result;
+      pos = i+1;
+    } else if ('<(['.includes(c)) depth++;
+    else if ('>)]'.includes(c)) depth--;
+  }
+  return result;
+}
 export function simple(type) {
   const name = type?.replace(/\?$/,'').split('<')[0].split('.').pop();
   return aliases.get(name) ?? name;
 }
 export function defaultValue(type) {
-  if (type?.endsWith('?')) return null;
+  if (type?.endsWith('?') || /^(System\.)?Nullable</.test(type)) return null;
   const name = simple(type);
+  if (name === 'TimeSpan') return duration(0);
+  if (name === 'DateTime') return newDate(0);
+  if (name === 'Guid') return '00000000-0000-0000-0000-000000000000';
   if (integers.has(name) || floating.has(name)) return 0;
   if (name === 'bool') return false;
   if (name === 'char') return '\0';
@@ -33,6 +55,7 @@ export function convert(value,type) {
     }
   }
   if (name === 'char' && typeof value === 'number') return String.fromCharCode(value);
+  if (name === 'float') return Math.fround(Number(value));
   if (floating.has(name)) return Number(value);
   return value;
 }
@@ -47,7 +70,9 @@ export function primitiveMatch(value,type) {
     case 'char': return typeof value === 'string' && value.length === 1;
     case 'bool': return typeof value === 'boolean';
     case 'DateTime': return value instanceof Date;
-    case 'List': case 'IList': case 'IEnumerable': case 'Array': return Array.isArray(value);
+    case 'TimeSpan': return isTimeSpan(value);
+    case 'IEnumerable': return isSequence(value);
+    case 'List': case 'IList': case 'Array': return Array.isArray(value);
     case 'Dictionary': return value instanceof Map;
     case 'HashSet': return value instanceof Set;
     case 'Exception': return typeof value === 'object' && Object.hasOwn(value,'Message');

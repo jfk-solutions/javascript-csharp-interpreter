@@ -1,9 +1,12 @@
+import { isDeferred, iterate } from './sequence.js';
+
 // Only bounded, cooperative work is supported. No worker threads are started.
 export function tasks({ tick, capture }) {
   const timers = new Map();
   const Task = Object.freeze({
     CompletedTask: Promise.resolve(),
     FromResult(value) { return Promise.resolve(value); },
+    Yield: () => Promise.resolve(),
     Delay(delay) {
       tick();
       const ms = typeof delay === 'number' ? delay :
@@ -32,18 +35,24 @@ export function tasks({ tick, capture }) {
       return task;
     },
     WhenAll(...args) {
-      const list = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
+      const list = args.length === 1 && (Array.isArray(args[0]) || isDeferred(args[0])) ? args[0] : args;
       const values = [];
-      for (let i=0; i<list.length; i++) {
-        tick();
-        if (!(list[i] instanceof Promise)) throw new TypeError('Expected task');
-        values.push(list[i]);
+      for (const task of iterate(list,tick)) {
+        if (!(task instanceof Promise)) throw new TypeError('Expected task');
+        values.push(task);
       }
-      return Promise.all(values);
+      // Unlike Promise.all, a fault does not complete WhenAll early.
+      const result = Promise.allSettled(values).then(results => results.map(item => {
+        if (item.status === 'rejected') throw item.reason;
+        return item.value;
+      }));
+      result.catch(() => {});
+      return result;
     }
   });
   return {
-    globals: {Task},
+    globals: {Task,ValueTask:Object.freeze({CompletedTask:Task.CompletedTask,FromResult:Task.FromResult})},
+    classes: {ValueTask:Task.FromResult},
     member(value,key) {
       if (value instanceof Promise && key === 'ConfigureAwait') return { get: () => () => value };
     },

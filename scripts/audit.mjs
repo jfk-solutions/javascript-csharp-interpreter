@@ -1,7 +1,8 @@
 // Opt-in syntax audit. This never instantiates a script or imports host objects.
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
+import { readSource } from './source.mjs';
 import { join } from 'node:path';
-import { parse } from '../src/parser.js';
+import { parse } from '@jfk-solutions/javascript-csharp-interpreter/parser';
 
 const root = process.env.OPTIX_DEMOS;
 if (!root) throw new Error('Set OPTIX_DEMOS to the directory containing the unpacked demo projects.');
@@ -43,7 +44,7 @@ for (const path of files) {
   if (!projects.has(project)) projects.set(project, {ok:0, total:0});
   const stats = projects.get(project);
   stats.total++;
-  const source = await readFile(join(root,path), 'utf8');
+  const source = await readSource(join(root,path));
   let unit;
   try {
     unit = parse(source);

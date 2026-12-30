@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { CSharpInterpreter, parse } from '@jfk-solutions/javascript-csharp-interpreter';
+import { parse as standalone } from '@jfk-solutions/javascript-csharp-interpreter/parser';
+
+test('public parsing never touches the host or invokes initializers', () => {
+  const source = `
+    using System.Text.Json;
+    namespace Example;
+    class Script {
+      int n = Host.Read();
+      Script() { Host.Write(n); }
+      public int Run(int x) => x + n;
+    }`;
+  const engine = new CSharpInterpreter({
+    globals: {get Host() { assert.fail('Unexpected host access'); }}
+  });
+  assert.equal(parse,standalone);
+  for (const unit of [engine.parse(source),standalone(source)]) {
+    assert.equal(unit.classes[0].namespace,'Example');
+    assert.equal(unit.classes[0].fields[0].init.kind,'call');
+    assert.deepEqual(unit.classes[0].methods.map(m=>m.name),['Script','Run']);
+    assert.equal(unit.usings[0].name,'System.Text.Json');
+  }
+  assert.throws(()=>parse('class Bad {'),SyntaxError);
+});
+
+test('preprocessor configuration is shared by parse and execution', async () => {
+  const code = `
+    #if LOCAL
+    class A { int Run() => 3; }
+    #else
+    class B {}
+    #endif`;
+  const engine = new CSharpInterpreter({symbols:['LOCAL']});
+  assert.equal(parse(code).classes[0].name,'B');
+  assert.equal(engine.parse(code).classes[0].name,'A');
+  assert.equal(engine.create(code).invoke('Run'),3);
+  assert.equal((await engine.createAsync(code)).invoke('Run'),3);
+});
+
+test('same short type name resolves against scope, aliases and static imports', () => {
+  const code = `
+    namespace Alpha { public class Box { public int Get() => 1; } }
+    namespace Beta { public class Box { public static int N = 2; } }
+    namespace Third {
+      using Box = Alpha.Box;
+      using B = Beta;
+      using static Beta.Box;
+      public class Test { public int Run() => new Box().Get() + B::Box.N + N; }
+    }`;
+  assert.equal(new CSharpInterpreter().create(code,'Third.Test').invoke('Run'),5);
+});

@@ -1,9 +1,11 @@
-const trivia = /\s+|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//y;
+const trivia = /[\s\u0085]+|\/\/[^\r\n\u0085\u2028\u2029]*|\/\*[\s\S]*?\*\//y;
+const newline = /[\r\n\u0085\u2028\u2029]/;
+const horizontal = /[\p{Zs}\t\v\f\ufeff]/u;
 const word = /@?(?:[_\p{L}\p{Nl}]|\\(?:u[\da-fA-F]{4}|U[\da-fA-F]{8}))(?:[_\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]|\\(?:u[\da-fA-F]{4}|U[\da-fA-F]{8}))*/uy;
-const number = /(?:0[xX](?:_*[\da-fA-F])+|0[bB](?:_*[01])+)(?:[uU][lL]?|[lL][uU]?)?|(?:\d(?:_*\d)*(?:\.\d(?:_*\d)*)?|\.\d(?:_*\d)*)(?:[Ee][+-]?\d(?:_*\d)*)?(?:[fFdDmM]|[uU][lL]?|[lL][uU]?)?/y;
+const number = /(?:0[xX](?:_*[\da-fA-F])+|0[bB](?:_*[01])+)(?:[uU][lL]?|[lL][uU]?)?|(?:\d(?:_*\d)*\.\d(?:_*\d)*|\.\d(?:_*\d)*)(?:[Ee][+-]?\d(?:_*\d)*)?[fFdDmM]?|\d(?:_*\d)*(?:[Ee][+-]?\d(?:_*\d)*[fFdDmM]?|[fFdDmM]|[uU][lL]?|[lL][uU]?)?/y;
 // Leave right-angle brackets separate so that nested generic arguments work.
 const operator = />>>=|>>=|<<=|\?\?=|=>|->|::|\.\.|\?\?|\?\.|&&|\|\||\+\+|--|[+*/%!=<>&|^-]=|[{}()[\].;,?:+*/%!=<>&|^~-]/y;
-const directive = /#[ \t]*(\w+)([^\r\n]*)/y;
+const directive = /#[\p{Zs}\t\v\f]*(\w+)([^\r\n\u0085\u2028\u2029]*)/uy;
 
 function match(pattern, source, index) {
   pattern.lastIndex = index;
@@ -21,26 +23,39 @@ function codePoint(code, index) {
 }
 
 function identifier(text, index) {
-  if (!text.includes('\\')) return text;
+  if (!text.includes('\\')) return text.replace(/\p{Cf}/gu, '');
   const name = text.replace(/\\(?:u[\da-fA-F]{4}|U[\da-fA-F]{8})/g, (code, offset) =>
     codePoint(code, index + offset));
   if (name.includes('\\') || match(word, name, 0) !== name) invalid('Invalid identifier', index);
-  return name;
+  return name.replace(/\p{Cf}/gu, '');
 }
 
-export function tokenize(source) {
+function symbol(name, index) {
+  if (typeof name !== 'string' || !name || name.startsWith('@') || match(word, name, 0) !== name)
+    invalid('Expected preprocessor symbol', index);
+  const key = identifier(name, index);
+  if (key === 'true' || key === 'false') invalid('Invalid preprocessor symbol', index);
+  return key;
+}
+
+export function tokenize(source, predefined = []) {
   if (typeof source !== 'string') throw new TypeError('Expected C# source');
   if (source.length > 1_000_000) throw new SyntaxError('Source length limit exceeded');
   const tokens = [];
-  const symbols = new Set(), branches = [];
+  if (typeof predefined === 'string') throw new TypeError('Expected a collection of preprocessor symbols');
+  const symbols = new Set(), branches = [], regions = [];
+  for (const name of predefined) symbols.add(symbol(name, 0));
   let index = 0;
   while (index < source.length) {
     const active = branches.at(-1)?.active ?? true;
     if (source[index] === '#') {
+      let before = index - 1;
+      while (before >= 0 && horizontal.test(source[before])) before--;
+      if (before >= 0 && !newline.test(source[before])) invalid('Directive must start a line', index);
       // File-based apps can carry a shebang and SDK directives. They are
       // build metadata and never trigger package downloads or tool execution.
       if ((index === 0 && source[1] === '!') || source[index+1] === ':') {
-        index += match(/#[^\r\n]*/y,source,index).length;
+        index += match(/#[^\r\n\u0085\u2028\u2029]*/y,source,index).length;
         continue;
       }
       directive.lastIndex = index;
@@ -48,10 +63,13 @@ export function tokenize(source) {
       if (!line) invalid('Invalid directive', index);
       const [, command, rest] = line;
       const arg = rest.split('//', 1)[0].trim();
+      if (['elif', 'else', 'endif'].includes(command) && regions.at(-1) === branches.length)
+        invalid('Expected #endregion', index);
+      if (arg && (command === 'else' || command === 'endif')) invalid('Expected end of directive', index);
       switch (command) {
         case 'if': {
           if (branches.length >= 128) invalid('Nesting limit exceeded', index);
-          const enabled = active && condition(arg, symbols, index);
+          const enabled = condition(arg, symbols, index) && active;
           branches.push({ parent: active, active: enabled, taken: enabled });
           break;
         }
@@ -60,24 +78,40 @@ export function tokenize(source) {
           const branch = branches.at(-1);
           if (!branch || branch.last) invalid('Unexpected #' + command, index);
           branch.last = command === 'else';
-          branch.active = branch.parent && !branch.taken && (branch.last || condition(arg, symbols, index));
+          const enabled = branch.last || condition(arg, symbols, index);
+          branch.active = branch.parent && !branch.taken && enabled;
           branch.taken ||= branch.active;
           break;
         }
         case 'endif':
           if (!branches.pop()) invalid('Unexpected #endif', index);
           break;
-        case 'define': if (active) symbols.add(arg); break;
-        case 'undef': if (active) symbols.delete(arg); break;
-        case 'region': case 'endregion': case 'line': case 'nullable':
+        case 'define':
+        case 'undef':
+          if (active) {
+            if (tokens.length) invalid('Symbols must be declared before code', index);
+            const name = symbol(arg, index);
+            if (command === 'define') symbols.add(name);
+            else symbols.delete(name);
+          }
+          break;
+        case 'region':
+          if (regions.length >= 128) invalid('Nesting limit exceeded', index);
+          regions.push(branches.length);
+          break;
+        case 'endregion':
+          if (regions.pop() !== branches.length) invalid('Unexpected #endregion', index);
+          break;
+        case 'line': case 'nullable':
         case 'warning': case 'pragma': break;
-        default: if (active) invalid(command === 'error' ? arg : 'Unknown directive', index);
+        case 'error': if (active) invalid(arg || '#error', index); break;
+        default: invalid('Unknown directive', index);
       }
       index += line[0].length;
       continue;
     }
     if (!active) {
-      index += match(/[^\S\r\n]+|\r\n?|\n|[^\r\n]+/y, source, index).length;
+      index += match(/[\s\u0085]+|[^\r\n\u0085\u2028\u2029]+/y, source, index).length;
       continue;
     }
     const ignored = match(trivia, source, index);
@@ -90,18 +124,30 @@ export function tokenize(source) {
     const text = literal ? source.slice(index, literal.end)
       : name ?? match(number, source, index) ?? match(operator, source, index);
     if (!text || source.startsWith('/*', index)) invalid('Invalid token', index);
-    tokens.push({ text: name ? identifier(text, index) : text, index });
+    // Escaped keyword spellings are identifiers, exactly like @if. Keep
+    // that distinction until the parser consumes the identifier.
+    const spelling = name ? identifier(text, index) : text;
+    const escaped = name && !text.startsWith('@') && spelling !== text;
+    tokens.push({ text: escaped ? '@' + spelling : spelling, index });
     if (tokens.length > 100_000) throw new SyntaxError('Token limit exceeded');
     index += text.length;
   }
   if (branches.length) invalid('Expected #endif', index);
+  if (regions.length) invalid('Expected #endregion', index);
   tokens.push({ text: '', index });
   return tokens;
 }
 
-// Conditional compilation uses only symbols defined in this source.
+// Directives affect the local copy of the caller's symbols, never subsequent files.
 function condition(source, symbols, offset) {
-  const tokens = source.match(/\w+|&&|\|\||==|!=|\S/g) ?? [];
+  const tokens = [];
+  for (let at = 0; at < source.length;) {
+    const name = match(word, source, at);
+    const text = name ?? match(/\s+|&&|\|\||==|!=|[!()]/y, source, at);
+    if (!text || text.startsWith('@')) invalid('Invalid preprocessor expression', offset + at);
+    if (!/^\s/.test(text)) tokens.push(name ? identifier(text, offset + at) : text);
+    at += text.length;
+  }
   const precedence = new Map([['||', 1], ['&&', 2], ['==', 3], ['!=', 3]]);
   let i = 0;
   function read(min, depth) {
@@ -112,7 +158,7 @@ function condition(source, symbols, offset) {
     else if (token === '(') {
       value = read(1, depth + 1);
       if (tokens[i++] !== ')') invalid('Expected )', offset);
-    } else if (token && /^[a-z_]\w*$/i.test(token)) {
+    } else if (token && match(word, token, 0)) {
       value = token === 'true' || (token !== 'false' && symbols.has(token));
     } else invalid('Invalid preprocessor expression', offset);
     while (precedence.get(tokens[i]) >= min) {
@@ -131,6 +177,16 @@ function condition(source, symbols, offset) {
 const startString = /(?:\$+"{3,}|"{3,}|(?:\$@?|@\$?)?"|')/y;
 const escapeSequence = /\\(?:[\\'"0abefnrtv]|x[\da-fA-F]{1,4}|u[\da-fA-F]{4}|U[\da-fA-F]{8})/y;
 const escaped = { '0': '\0', a: '\x07', b: '\b', e: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
+const openingLine = /^[\p{Zs}\t\v\f]*(?:\r\n|[\r\n\u0085\u2028\u2029])/u;
+
+function readEscape(source, index, interpolated) {
+  const code = match(escapeSequence, source, index);
+  if (!code) invalid('Invalid escape', index);
+  const value = code.length === 2 ? escaped[code[1]] ?? code[1] : codePoint(code, index);
+  if (interpolated && (value === '{' || value === '}'))
+    invalid('Use doubled braces in interpolated strings', index);
+  return { value, end: index + code.length };
+}
 
 export function stringParts(text) {
   const result = scanString(text, 0, 0);
@@ -148,6 +204,7 @@ function scanString(source, index, depth) {
   const raw = close.length >= 3;
   const parts = [];
   let i = index + prefix.length, value = '';
+  const multiline = raw && openingLine.test(source.slice(i));
   while (i < source.length) {
     const char = source[i];
     if (verbatim && source.startsWith('""', i)) {
@@ -156,19 +213,20 @@ function scanString(source, index, depth) {
     } else if (source.startsWith(close, i)) {
       if (value || !parts.length) parts.push(value);
       if (close === "'" && value.length !== 1) invalid('Expected one character', index);
-      if (raw && /^[ \t]*[\r\n]/.test(parts[0])) stripIndent(parts, index);
-      return { end: i + close.length, parts };
+      if (raw && source[i + close.length] === '"') invalid('Too many closing quotes', i);
+      if (multiline) stripIndent(parts, index);
+      let end = i + close.length;
+      if (!width && close !== "'" && match(/[uU]8/y, source, end)) end += 2;
+      return { end, parts };
     } else if (raw && char === '"') {
       const quotes = match(/"+/y, source, i);
       value += quotes;
       i += quotes.length;
     } else if (!verbatim && !raw && char === '\\') {
-      const code = match(escapeSequence, source, i);
-      if (!code) invalid('Invalid escape', i);
-      if (code.length === 2) value += escaped[code[1]] ?? code[1];
-      else value += codePoint(code, i);
-      i += code.length;
-    } else if (!raw && !verbatim && /[\r\n]/.test(char)) {
+      const escape = readEscape(source, i, width);
+      value += escape.value;
+      i = escape.end;
+    } else if (!multiline && !verbatim && newline.test(char)) {
       invalid('Newline in string', i);
     } else if (width && !raw && (char === '{' || char === '}') && source[i + 1] === char) {
       value += char;
@@ -184,7 +242,7 @@ function scanString(source, index, depth) {
       value += '{'.repeat(count - width);
       if (value) parts.push(value);
       value = '';
-      const hole = scanHole(source, i, width, depth + 1);
+      const hole = scanHole(source, i, width, depth + 1, raw, verbatim);
       parts.push(hole.part);
       i = hole.end;
     } else if (width && char === '}') {
@@ -202,37 +260,62 @@ function scanString(source, index, depth) {
 
 function stripIndent(parts, index) {
   const last = parts.length - 1;
-  const indent = typeof parts[last] === 'string' && /(?:\r\n?|\n)([ \t]*)$/.exec(parts[last]);
+  // Remove the opening line first. An immediate closing delimiter would
+  // otherwise consume the same line break twice and accept a missing body.
+  parts[0] = parts[0].replace(openingLine, '');
+  const indent = typeof parts[last] === 'string' &&
+    /(?:\r\n|[\r\n\u0085\u2028\u2029])([\p{Zs}\t\v\f]*)$/u.exec(parts[last]);
   if (!indent) invalid('Expected raw string closing delimiter on its own line', index);
   parts[last] = parts[last].slice(0, -indent[0].length);
-  parts[0] = parts[0].replace(/^[ \t]*(?:\r\n?|\n)/, '');
+  const margin = indent[1];
+  if (!margin) return;
   for (let i = 0; i <= last; i++) {
     if (typeof parts[i] !== 'string') continue;
-    parts[i] = parts[i].replace(/^[ \t]*/gm, (spaces, at) => {
-      if (i && at === 0) return spaces;
-      if (spaces.startsWith(indent[1])) return spaces.slice(indent[1].length);
-      if (/[\r\n]/.test(parts[i][at + spaces.length])) return '';
-      invalid('Mismatched raw string indentation', index);
-    });
+    // Interpolation boundaries may divide a line, so the first fragment
+    // after a hole has already had its leading indentation removed.
+    const lines = parts[i].split(/(\r\n|[\r\n\u0085\u2028\u2029])/);
+    for (let j = i ? 2 : 0; j < lines.length; j += 2) {
+      const line = lines[j];
+      const blank = j + 1 < lines.length || i === last;
+      if (line.startsWith(margin)) lines[j] = line.slice(margin.length);
+      else if (blank && margin.startsWith(line)) lines[j] = '';
+      else invalid('Mismatched raw string indentation', index);
+    }
+    parts[i] = lines.join('');
   }
 }
 
 // Skip quoted literals, comments and nested argument lists before looking for
 // the optional alignment, format and closing brace of an interpolation.
-function scanHole(source, start, width, depth) {
+function scanHole(source, start, width, depth, raw, verbatim) {
   const close = '}'.repeat(width);
-  let i = start, level = 0, formatAt;
+  const stack = [];
+  let i = start, formatAt, format = '';
   while (i < source.length) {
-    if (!level && source.startsWith(close, i)) {
+    if (!stack.length && source.startsWith(close, i)) {
       const content = source.slice(start, formatAt ?? i);
       const alignment = /,\s*([+-]?\d+)\s*$/.exec(content);
       const part = { source: content.slice(0, alignment?.index).trim() };
       if (!part.source) invalid('Empty interpolation', start);
       if (alignment) part.alignment = Number(alignment[1]);
-      if (formatAt !== undefined) part.format = source.slice(formatAt + 1, i);
+      if (formatAt !== undefined) part.format = format;
       return { end: i + width, part };
     }
-    if (formatAt !== undefined) { i++; continue; }
+    if (formatAt !== undefined) {
+      if (!raw && !verbatim && source[i] === '\\') {
+        const escape = readEscape(source, i, true);
+        format += escape.value;
+        i = escape.end;
+      } else if (verbatim && source.startsWith('""', i)) {
+        format += '"';
+        i += 2;
+      } else {
+        if (source[i] === '{' || (!raw && source[i] === '"') ||
+            (!raw && !verbatim && newline.test(source[i]))) invalid('Invalid format', i);
+        format += source[i++];
+      }
+      continue;
+    }
     const literal = scanString(source, i, depth);
     if (literal) { i = literal.end; continue; }
     if (source[i] === '$') invalid('Invalid string prefix', i);
@@ -240,11 +323,12 @@ function scanHole(source, start, width, depth) {
     if (ignored) { i += ignored.length; continue; }
     if (source.startsWith('/*', i)) invalid('Unterminated comment', i);
     if ('([{'.includes(source[i])) {
-      if (++level > 128) invalid('Nesting limit exceeded', i);
+      stack.push(')]}'['([{'.indexOf(source[i])]);
+      if (stack.length > 128) invalid('Nesting limit exceeded', i);
     } else if (')]}'.includes(source[i])) {
-      if (--level < 0) invalid('Unmatched delimiter in interpolation', i);
+      if (stack.pop() !== source[i]) invalid('Unmatched delimiter in interpolation', i);
     } else if (source.startsWith('::', i)) i++;
-    else if (!level && source[i] === ':') formatAt = i;
+    else if (!stack.length && source[i] === ':') formatAt = i;
     i++;
   }
   invalid('Unterminated interpolation', start);

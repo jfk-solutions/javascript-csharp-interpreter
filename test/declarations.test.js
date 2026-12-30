@@ -11,6 +11,71 @@ test('compilation units may contain only directives or assembly metadata', () =>
   assert.throws(() => parse('}'),SyntaxError);
 });
 
+test('namespace declarations retain lexical imports, global aliases and containing types', () => {
+  const {classes:[outer,inner,leaf,next],externAliases} = parse(`
+    extern alias Old;
+    global using static System.Math;
+    using unsafe Call = delegate* unmanaged[Cdecl]<int*, int>;
+    namespace App {
+      using Id = Old::Library.Identifier;
+      class Outer<T> { class Inner<U> { record Leaf<V, W>; } }
+    }
+    namespace App {
+      using Id = (int Index, string Name);
+      file class Next {}
+    }
+  `);
+  assert.deepEqual(externAliases,[{name:'Old',namespace:''}]);
+  assert.ok(outer.usings[0].global && outer.usings[0].static);
+  assert.ok(inner.usings[1].unsafe);
+  assert.equal(leaf.arity,2);
+  assert.equal(leaf.declaringType,'Outer.Inner');
+  assert.equal(leaf.usings[2].name,'Old.Library.Identifier');
+  assert.equal(next.usings[2].name,'(int,string)');
+  assert.equal(next.usings[2].namespace,'App');
+  assert.equal(next.usings.length,3);
+  assert.ok(next.modifiers.includes('file'));
+});
+
+test('attribute arguments are parsed as metadata on their respective declarations', () => {
+  const {assemblyAttributes,classes:[entry]} = parse(`
+    [assembly: Marker<int>(nameof(Entry), Kind = typeof(List<>))]
+    [module: Tag]
+    [type: Descriptor, Info<string>,]
+    public record Entry([property: Label("id")] string Key) {
+      [return: Tag] public int Get([param: From("x")] int x) => x;
+      [field: Tag] public int Count { get; [Tag] init; }
+    }
+  `);
+  assert.deepEqual(assemblyAttributes.map(a => a.target),['assembly','module']);
+  assert.equal(assemblyAttributes[0].args[1].kind,'assign');
+  assert.deepEqual(entry.attributes.map(a => a.name),['Descriptor','Info<string>']);
+  assert.equal(entry.fields[0].attributes[0].args[0].value,'id');
+  assert.equal(entry.methods[1].attributes[0].target,'return');
+  assert.equal(entry.methods[1].parameters[0].attributes[0].name,'From');
+  assert.equal(entry.fields[1].accessors.set.attributes[0].name,'Tag');
+  assert.throws(() => parse('[Invalid(,)] class Bad {}'),SyntaxError);
+});
+
+test('contextual keywords, escaped identifiers and parameter modifiers', () => {
+  const {classes:[api]} = parse(`
+    static class Api {
+      public static async async;
+      public static int @this;
+      public static extern safe void Trace(string fmt, __arglist);
+      public static void Set(ref this int x, int value) => x = value;
+      public static void Read(scoped x, scoped in int y, params ReadOnlySpan<int> rest) {}
+    }
+  `);
+  assert.equal(api.fields[0].type,'async');
+  assert.equal(api.fields[1].name,'this');
+  assert.equal(api.methods[0].parameters[1].name,'__arglist');
+  assert.ok(api.methods[1].parameters[0].extension);
+  assert.equal(api.methods[1].parameters[0].modifier,'ref');
+  assert.equal(api.methods[2].parameters[0].type,'scoped');
+  assert.ok(api.methods[2].parameters[1].scoped);
+});
+
 test('type declarations preserve signatures, imports and nested types', () => {
   const { classes, usings } = parse(`
     global using static System.Math;

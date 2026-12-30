@@ -1,4 +1,5 @@
 import { Thrown } from './errors.js';
+import { temporalBinary } from '../clr/system/dates.js';
 
 export function scalar(value) {
   if (value !== null && !['number','string','boolean'].includes(typeof value))
@@ -12,6 +13,7 @@ export function bounded(text) {
 }
 
 const invocations = new WeakMap();
+export const getInvocationList = fn => invocations.get(fn) ?? [fn];
 function delegate(op, a, b) {
   if (b == null) return a;
   if (a == null) return op === '+' ? b : null;
@@ -40,6 +42,8 @@ function delegate(op, a, b) {
 }
 
 export function binary(op,a,b,format,integral = false) {
+  const time = temporalBinary(op,a,b);
+  if (time !== undefined) return time;
   if (op === '==') return a === b;
   if (op === '!=') return a !== b;
   if (op === '+' && (typeof a === 'string' || typeof b === 'string'))
@@ -47,10 +51,6 @@ export function binary(op,a,b,format,integral = false) {
   if ((op === '+' || op === '-') && (typeof a === 'function' || typeof b === 'function') &&
       (a == null || typeof a === 'function') && (b == null || typeof b === 'function'))
     return delegate(op,a,b);
-  if (a instanceof Date && b instanceof Date) {
-    a = Date.prototype.getTime.call(a);
-    b = Date.prototype.getTime.call(b);
-  }
   scalar(a);
   scalar(b);
   if (integral && b === 0 && (op === '/' || op === '%'))
