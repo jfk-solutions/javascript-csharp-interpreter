@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { CSharpInterpreter } from '../src/index.js';
+
+const create = (members, options) => new CSharpInterpreter(options).createAsync(
+  'using System; using System.Threading.Tasks; class C {' + members + '}');
+
+test('async starts synchronously, preserves operand order, and resumes with host results', async () => {
+  const calls = [];
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const script = await create(`
+    async Task<int> Sum() {
+      var result = Mark(1) + await Wait() + Mark(3);
+      if (false && await Task.FromResult(true)) Mark(4);
+      return result;
+    }`,{globals:{Mark(x) { calls.push(x); return x; }, Wait:()=>wait}});
+  const task = script.invoke('Sum');
+  assert.deepEqual(calls,[1]);
+  release(2);
+  assert.equal(await task,6);
+  assert.deepEqual(calls,[1,3]);
+});
+
+test('async methods, closures, loops, exceptions and finally', async () => {
+  const script = await create(`
+    int count;
+    async Task<int> Add(int n) => await Task.Run(async () => n + await Task.FromResult(1));
+    async Task<int> Sum() {
+      try {
+        for (int i = 0; i < 3; i++) count += await Add(i);
+        await Task.Delay(TimeSpan.FromMilliseconds(1));
+        throw new Exception("done");
+      } catch (Exception ex) {
+        return count + await Task.FromResult(ex.Message.Length);
+      } finally { count++; }
+    }
+    int Count() => count;`);
+  assert.equal(await script.invoke('Sum'),10);
+  assert.equal(script.invoke('Count'),7);
+});
+
+test('step budget survives suspension and disposal cancels timers', async () => {
+  const script = await create(`
+    async Task Loop() { while (true) await Task.CompletedTask; }
+    async Task Pause() { await Task.Delay(30000); }`,{maxSteps:100});
+  await assert.rejects(script.invoke('Loop'),/Step limit/);
+  const pause = script.invoke('Pause');
+  script.dispose();
+  await assert.rejects(pause,/disposed/);
+});
+
+test('interleaved invocations have independent budgets and nested tasks share them', async () => {
+  const script = await create(`
+    async Task<int> Read() {
+      await Task.CompletedTask;
+      var n = 0;
+      while (n < 5) n++;
+      return n;
+    }
+    async Task<int> Nested() {
+      int total = 0;
+      for (int i = 0; i < 10; i++) total += await Task.Run(() => Read());
+      return total;
+    }`,{maxSteps:120});
+  const results = await Promise.all(Array.from({length:10},()=>script.invoke('Read')));
+  assert.deepEqual(results,Array(10).fill(5));
+  await assert.rejects(script.invoke('Nested'),/Step limit/);
+});
+
+test('Task.WhenAll, switch, and await using with a host resource', async () => {
+  const calls = [];
+  const script = await create(`
+    async Task<int> Read() {
+      await using var token = Acquire();
+      var values = await Task.WhenAll(Task.FromResult(4),Task.FromResult(5)).ConfigureAwait(false);
+      switch (await Task.FromResult(values.Length)) {
+        case 2: return await Task.FromResult(values[0]+values[1]);
+        default: return -1;
+      }
+    }`,{globals:{Acquire:()=>({async DisposeAsync() { calls.push('released'); }})}});
+  assert.equal(await script.invoke('Read'),9);
+  assert.deepEqual(calls,['released']);
+});
+
+test('await foreach disposes an async iterator on early break', async () => {
+  const script = await create(`
+    int count;
+    async IAsyncEnumerable<int> Sequence() {
+      try {
+        for (int i = 1; i < 10; i++) {
+          count++;
+          yield return await Task.FromResult(i);
+        }
+      } finally { count += 10; }
+    }
+    async Task<int> Read() {
+      await foreach (var n in Sequence()) {
+        if (n == 3) break;
+      }
+      return count;
+    }`);
+  assert.equal(await script.invoke('Read'),13);
+});
+
+test('awaits in initializers and index assignments preserve evaluation order', async () => {
+  const calls = [];
+  const script = await create(`
+    async Task<int> Read() {
+      var values = new int[] { await Mark(1), await Mark(2) };
+      values[await Mark(0)] += await Mark(3);
+      var pair = new { A = await Mark(4), B = values[0] };
+      return pair.A + pair.B;
+    }`,{globals:{async Mark(n) { calls.push(n); return n; }}});
+  assert.equal(await script.invoke('Read'),8);
+  assert.deepEqual(calls,[1,2,0,3,4]);
+});

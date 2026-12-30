@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { library, loadNamespaces } from '../src/clr/index.js';
+
+const tick = () => {};
+const imports = ['System.Collections.Generic', 'System.Linq', 'System.Text'];
+const modules = await loadNamespaces({usings: imports.map(name => ({ name }))}, '');
+const runtime = library({ tick, isType: (value, type) => typeof value === type }, modules);
+const get = (value, key) => runtime.member(value, key).get();
+const call = (value, key, ...args) => runtime.member(value, key, {call: true}).get()(...args);
+
+test('List, Dictionary and HashSet support instance methods and out parameters', () => {
+  const values = runtime.classes.List([2, 4]);
+  call(values, 'AddRange', values);
+  call(values, 'RemoveAt', 2);
+  assert.deepEqual(values, [2, 4, 4]);
+  assert.equal(get(values, 'Count'), 3);
+  assert.equal(call(values, 'Count', n => n === 4), 2);
+  const map = runtime.classes.Dictionary();
+  call(map, 'Add', 'key', 4);
+  assert.throws(() => call(map, 'Add', 'key', 1), /Duplicate/);
+  let result;
+  const output = { [Symbol.for('csharp.ref')]: true, set: v => result = v };
+  assert.equal(call(map, 'TryGetValue', 'key', output), true);
+  assert.equal(result, 4);
+  assert.equal(call(map, 'TryGetValue', 'absent', output), false);
+  assert.equal(result, null);
+  const set = runtime.classes.HashSet(values);
+  assert.equal(call(set, 'Add', 2), false);
+  assert.equal(call(set, 'Add', 9), true);
+  assert.equal(get(set, 'Count'), 3);
+});
+
+test('Array preserves row-major order, checks bounds and copies overlapping slices', () => {
+  const matrix = [[0, 1], [2, 3]];
+  Object.defineProperty(matrix, Symbol.for('csharp.dimensions'), {value: [2, 2]});
+  assert.equal(get(matrix, 'Rank'), 2);
+  assert.equal(get(matrix, 'Length'), 4);
+  assert.equal(call(matrix, 'GetLength', 1), 2);
+  call(matrix, 'SetValue', 10, [0, 1]);
+  assert.equal(call(matrix, 'GetValue', 0, 1), 10);
+  runtime.globals.Array.Copy(matrix, 0, matrix, 1, 3);
+  assert.deepEqual(matrix, [[0, 0], [10, 2]]);
+  assert.throws(() => call(matrix, 'SetValue', 2, 'constructor'), RangeError);
+  const bytes = new Uint8Array(2);
+  runtime.globals.Buffer.BlockCopy([1, 2, 3], 1, bytes, 0, 2);
+  assert.deepEqual([...bytes], [2, 3]);
+  assert.throws(() => runtime.globals.Array.Copy([1], [], 1), RangeError);
+});
+
+test('LINQ projects and groups sequences, with explicit method lookup', () => {
+  const input = runtime.globals.Enumerable.Range(1, 4);
+  const indexed = call(input, 'Select', (item, i) => item + i);
+  assert.deepEqual(indexed, [1, 3, 5, 7]);
+  const groups = call(indexed, 'GroupBy', i => i % 4);
+  assert.deepEqual(groups.map(g => g.Key), [1, 3]);
+  assert.deepEqual(call(groups, 'Select', g => call(g, 'Average')), [3, 5]);
+  assert.deepEqual(call(input, 'Except', [1, 4]), [2, 3]);
+  assert.deepEqual(call(input, 'Join', [4, 3], x => x, x => x, (x, y) => x + y), [6, 8]);
+  const sorted = call(input, 'OrderBy', i => i % 2);
+  assert.deepEqual(call(sorted, 'ThenByDescending', i => i), [4, 2, 3, 1]);
+  assert.deepEqual(runtime.member(['x', 2, null], 'OfType', {types: ['string']}).get()(), ['x']);
+  assert.equal(runtime.member(input, 'constructor'), undefined);
+  assert.equal(runtime.member(input, 'push'), undefined);
+  assert.equal(runtime.member({[Symbol.iterator]() { throw Error(); }}, 'Select'), undefined);
+});
+
+test('UTF8 and ASCII decoding and bounded StringBuilder', () => {
+  const { UTF8, ASCII } = runtime.globals.System.Text.Encoding;
+  const bytes = UTF8.GetBytes('XGrüße');
+  assert.equal(UTF8.GetString(bytes, 1, bytes.length - 1), 'Grüße');
+  assert.equal(ASCII.GetString([65, 200]), 'A?');
+  const buffer = runtime.classes.StringBuilder(16);
+  buffer.AppendFormat('{0}{1:X2}{0}', '"', 12).Append(';');
+  assert.equal(buffer.ToString(), '"0C";');
+  buffer.Length = 2;
+  assert.equal(buffer.ToString(), '"0');
+  assert.throws(() => { buffer.Length = 1048577; }, RangeError);
+});
+
+test('sequence methods share execution limits with the interpreter', () => {
+  let remaining = 20;
+  const limited = library({tick() { if (--remaining < 0) throw Error('Step limit'); }}, modules);
+  assert.throws(() => limited.globals.Enumerable.Repeat(1, 100000000), /Step limit/);
+});

@@ -1,0 +1,277 @@
+import { Thrown } from './errors.js';
+import { bind as bindParameters, select } from './bindings.js';
+
+// A statement returns undefined for ordinary fall-through. All other results
+// travel up the statement tree until consumed by their matching construct.
+export function statements(p) {
+  const {tick, evaluate, match, scope, invokeBody, declare, member, isType, defaultValue} = p;
+  const caught = [];
+
+  function alias(node, ref, locals) {
+    const type = node.type === 'var' ? ref.type : node.type;
+    const binding = declare(locals,node.name,undefined,type,true);
+    binding.get = ref.get;
+    if (node.modifier === 'ref') {
+      if (!ref.set) throw new Error('Expected writable reference');
+      binding.set = ref.set;
+    }
+  }
+
+  function bind(node, value, locals) {
+    if (!node.names) return declare(locals,node.name,value,node.type,node.constant);
+    if (!Array.isArray(value) || value.length !== node.names.length)
+      throw new TypeError('Expected tuple with ' + node.names.length + ' elements');
+    node.names.forEach(({type,name},i) => {
+      if (name !== '_') declare(locals,name,value[i],type);
+    });
+  }
+
+  function localFunction(node, locals) {
+    declare(locals,node.name,(...args) => {
+      const frame = scope(locals);
+      frame.result = node.result;
+      bindParameters(frame,select([node],args,undefined,isType),evaluate);
+      return invokeBody(node.body,frame);
+    });
+  }
+
+  function acquire(node, locals, resources) {
+    if (node.awaited) throw new Error('Async disposal is unavailable');
+    const {resource} = node;
+    for (const item of resource.items ?? [resource]) {
+      const value = evaluate(item.expr ?? item.init,locals,item.type);
+      if (value != null) resources.push(value);
+      if (item.kind === 'var') bind(item,value,locals);
+    }
+  }
+
+  function dispose(resources) {
+    let failure;
+    while (resources.length) {
+      try {
+        tick();
+        member(resources.pop(),'Dispose').get()();
+      } catch (error) {
+        if (!(error instanceof Thrown)) throw error;
+        failure = error;
+      }
+    }
+    if (failure) throw failure;
+  }
+
+  function block(items, locals) {
+    const resources = [];
+    const labels = new Map();
+    items.forEach((item,index) => {
+      if (item.kind === 'function') localFunction(item,locals);
+      if (item.kind === 'label') {
+        if (labels.has(item.name)) throw new Error('Duplicate label ' + item.name);
+        labels.set(item.name,{index});
+      }
+    });
+    try {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.kind === 'label') {
+          const label = labels.get(item.name);
+          label.bindings = locals.bindings.size;
+          label.resources = resources.length;
+        }
+        if (item.kind === 'using' && !item.body) {
+          acquire(item,locals,resources);
+          continue;
+        }
+        const result = statement(item,locals);
+        if (result?.flow === 'goto' && labels.has(result.name)) {
+          const label = labels.get(result.name);
+          if (label.index <= i && label.bindings < locals.bindings.size) {
+            // A backward jump re-enters declarations after the target label.
+            // Keep the cells already in scope there, including their writes.
+            let count = 0;
+            for (const name of locals.bindings.keys()) {
+              tick();
+              if (count++ >= label.bindings) locals.bindings.delete(name);
+            }
+            dispose(resources.splice(label.resources));
+          }
+          i = label.index - 1;
+        } else if (result) return result;
+      }
+    } finally { dispose(resources); }
+  }
+
+  function loop(node, locals) {
+    if (node.init) statement(node.init,locals);
+    let first = node.kind === 'do';
+    for (;;) {
+      const iteration = scope(locals);
+      if (!first && node.test && !evaluate(node.test,iteration)) break;
+      first = false;
+      const result = statement(node.body,iteration);
+      if (result?.label && result.label !== node.label) return result;
+      if (result?.flow === 'break') break;
+      if (result && result.flow !== 'continue') return result;
+      if (node.update) for (const expr of node.update) evaluate(expr,iteration);
+    }
+  }
+
+  function* iterable(source, rank = source?.[Symbol.for('csharp.dimensions')]?.length ?? 1) {
+    if (source instanceof Map) {
+      yield* Map.prototype.entries.call(source);
+    } else if (source instanceof Set) {
+      yield* Set.prototype.values.call(source);
+    } else if (Array.isArray(source) || typeof source === 'string'
+        || (ArrayBuffer.isView(source) && !(source instanceof DataView))) {
+      for (let i = 0; i < source.length; i++) {
+        tick();
+        if (!Object.hasOwn(source,i)) throw new RangeError('Missing array element');
+        if (rank > 1) yield* iterable(source[i],rank - 1);
+        else yield source[i];
+      }
+    } else {
+      // Respect the same member boundary for pattern-based enumerators as for
+      // ordinary calls. Never consult a host object's JS iteration protocol.
+      const iterator = member(source,'GetEnumerator').get()();
+      try {
+        while (member(iterator,'MoveNext').get()()) yield member(iterator,'Current').get();
+      } finally {
+        const cleanup = member(iterator,'Dispose',{optional:true});
+        if (cleanup) cleanup.get()();
+      }
+    }
+  }
+
+  function foreach(node, locals) {
+    if (node.awaited) throw new Error('Async enumeration is unavailable');
+    const source = evaluate(node.source,locals);
+    if (node.modifier && (!Array.isArray(source) || source[Symbol.for('csharp.dimensions')]))
+      throw new TypeError('Expected single-dimensional array for reference iteration');
+    for (let value of node.modifier ? Array.prototype.keys.call(source) : iterable(source)) {
+      const iteration = scope(locals);
+      if (source instanceof Map && !node.names) value = {Key:value[0],Value:value[1]};
+      if (node.modifier) alias(node,member(source,value,{index:true}),iteration);
+      else bind(node,value,iteration);
+      const result = statement(node.body,iteration);
+      if (result?.label && result.label !== node.label) return result;
+      if (result?.flow === 'break') break;
+      if (result && result.flow !== 'continue') return result;
+    }
+  }
+
+  function switchBody(node, locals) {
+    let value = evaluate(node.test,locals), defaultOnly = false;
+    for (;;) {
+      let selected, fallback;
+      search: for (const section of node.sections) {
+        for (const label of section.labels) {
+          tick();
+          if (label.fallback) fallback = section;
+          else if (!defaultOnly) {
+            const frame = scope(locals);
+            if (match(label.pattern,value,frame) && (!label.guard || evaluate(label.guard,frame))) {
+              selected = {body:section.body,frame};
+              break search;
+            }
+          }
+        }
+      }
+      if (!selected && !fallback) return;
+      const result = statement(selected?.body ?? fallback.body,selected?.frame ?? locals);
+      if (result?.label && result.label !== node.label) return result;
+      if (result?.flow === 'break') return;
+      if (result?.flow !== 'goto' || result.name) return result;
+      value = result.value;
+      defaultOnly = result.fallback;
+    }
+  }
+
+  function handle(node, locals) {
+    try {
+      return statement(node.body,locals);
+    } catch (error) {
+      if (!(error instanceof Thrown)) throw error;
+      for (const clause of node.catches) {
+        const frame = scope(locals);
+        if (clause.type && !isType(error.value,clause.type)) continue;
+        if (clause.name) declare(frame,clause.name,error.value,clause.type);
+        try {
+          if (clause.guard && !evaluate(clause.guard,frame)) continue;
+        } catch (filterError) {
+          if (filterError instanceof Thrown) continue;
+          throw filterError;
+        }
+        caught.push(error);
+        try { return statement(clause.body,frame); }
+        finally { caught.pop(); }
+      }
+      throw error;
+    } finally {
+      if (node.cleanup) statement(node.cleanup,locals);
+    }
+  }
+
+  function statement(node, locals) {
+    tick();
+    switch (node.kind) {
+      case 'empty': case 'function': break;
+      case 'block': return block(node.items,scope(locals));
+      case 'label': return statement(node.body,locals);
+      case 'goto': return {flow:'goto',name:node.name,fallback:node.fallback,
+        value:node.expr ? evaluate(node.expr,locals) : undefined};
+      case 'declarations':
+        for (const item of node.items) statement(item,locals);
+        break;
+      case 'var': {
+        if (node.type.endsWith('*') || node.type.startsWith('delegate*')) throw new Error('Unsupported unsafe pointer');
+        if (node.modifier) return alias(node,p.reference(node.init.arg,locals),locals);
+        const hint = {};
+        const value = node.init ? evaluate(node.init,locals,node.type,hint) : defaultValue(node.type);
+        bind(node.type === 'var' && hint.type ? {...node,type:hint.type} : node,value,locals);
+        break;
+      }
+      case 'expr': evaluate(node.expr,locals); break;
+      case 'expressions':
+        for (const item of node.items) evaluate(item,locals);
+        break;
+      case 'return':
+        return {value:node.expr ? evaluate(node.expr,locals,locals.result) : undefined};
+      case 'if': {
+        const branch = evaluate(node.test,locals) ? node.yes : node.no;
+        return branch ? statement(branch,locals) : undefined;
+      }
+      case 'break': case 'continue': return {flow:node.kind,label:node.label};
+      case 'while': case 'do': case 'for': return loop(node,scope(locals));
+      case 'foreach': return foreach(node,locals);
+      case 'switch': return switchBody(node,locals);
+      case 'try': return handle(node,locals);
+      case 'throw':
+        if (node.expr) throw new Thrown(evaluate(node.expr,locals));
+        if (caught.length) throw caught.at(-1);
+        throw new Error('Rethrow outside catch');
+      case 'using': {
+        const frame = scope(locals), resources = [];
+        try {
+          acquire(node,frame,resources);
+          return statement(node.body,frame);
+        } finally { dispose(resources); }
+      }
+      case 'lock':
+        if (evaluate(node.expr,locals) == null) throw new TypeError('Null lock target');
+        // One synchronous interpreter invocation holds the entire call stack.
+        return statement(node.body,locals);
+      case 'checked': case 'unchecked': {
+        const inner = scope(locals);
+        inner.checked = node.kind === 'checked';
+        return statement(node.body,inner);
+      }
+      case 'fixed': case 'unsafe': throw new Error('Unsupported unsafe statement');
+      case 'yield':
+        if (!node.expr) return {value:locals.yields};
+        locals.yields.push(evaluate(node.expr,locals));
+        break;
+      default: throw new Error('Unsupported statement: ' + node.kind);
+    }
+  }
+
+  return {statement, bind, localFunction, acquire, dispose, iterable};
+}

@@ -1,0 +1,193 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parse } from '../src/parser.js';
+
+test('classes, methods, casts and host references', () => {
+  const {classes} = parse(String.raw`
+    #region imports
+    using A.B;
+    using Alias = A.B;
+    #endregion
+    namespace A.B {
+      [Marker] public class C : Parent {
+        protected new Item Node => (Item)base.Node;
+        private Timer timer;
+        [Operation("test")] public override void Begin() {
+          /* comment */ var label = Owner as Label;
+          label.Text = Owner.Get<A.Folder>("a\nb").Name;
+          timer = new Timer(Begin, 2.5e2);
+          timer?.Dispose();
+        }
+      }
+    }`);
+  const [c] = classes;
+  assert.equal(c.base,'Parent');
+  assert.equal(c.fields[0].init.arg.target.name,'base');
+  assert.equal(c.fields[1].init,null);
+  const items = c.methods[0].body.items;
+  assert.equal(items[0].init.arg.name,'Owner');
+  assert.equal(items[1].expr.right.target.args[0].value,'a\nb');
+  assert.equal(items[2].expr.right.args[1].value,250);
+  assert.equal(items[3].expr.callee.optional,true);
+});
+
+test('operator precedence, comparisons and statement control flow', () => {
+  const [m] = parse('namespace X; class T { static int F(int a,int b) { while (a < b) a += 1; if (!ok) return 0; else return a > 0 ? 1 + b * a : -1; } }').classes[0].methods;
+  assert.ok(m.static);
+  assert.deepEqual(m.params,['a','b']);
+  const [loop,branch] = m.body.items;
+  assert.equal(loop.test.op,'<');
+  assert.equal(loop.body.expr.op,'+=');
+  assert.equal(branch.no.expr.yes.right.op,'*');
+  assert.equal(branch.no.expr.no.op,'-');
+});
+
+test('unsupported and malformed inputs fail before execution', () => {
+  for (const text of ['#if A','throw new Error(;','return "unterminated;','while (true) {','/*','return 1e500;', 'return ' + '!'.repeat(500) + 'true;']) {
+    assert.throws(() => parse('class C { void M() {' + text + '} }'),SyntaxError);
+  }
+  assert.throws(() => parse('class C {} garbage'),SyntaxError);
+});
+
+test('null coalescing binds right and only above the conditional operator', () => {
+  const code = 'class C { bool M() => a ?? b ?? c ? true : false; }';
+  const expr = parse(code).classes[0].methods[0].body.expr;
+  assert.equal(expr.kind,'conditional');
+  assert.equal(expr.test.op,'??');
+  assert.equal(expr.test.right.op,'??');
+  assert.throws(() => parse('class C { int M(int a, int a) => a; }'),SyntaxError);
+});
+
+test('typed lambdas, optional indexing, generic calls and named arguments', () => {
+  const [m] = parse(`class C {
+    object M() => F<List<int>>(source: rows?[^1], select: (int x) => x >>> 2, out var result);
+  }`).classes[0].methods;
+  const call = m.body.expr;
+  assert.deepEqual(call.callee.typeArgs,['List<int>']);
+  const [source, select, result] = call.args;
+  assert.equal(source.argName,'source');
+  assert.equal(source.optional,true);
+  assert.equal(source.args[0].op,'^');
+  assert.deepEqual(select.params,['x']);
+  assert.equal(select.body.expr.op,'>>>');
+  assert.equal(result.kind,'out');
+  assert.equal(result.name,'result');
+});
+
+test('list and property patterns, guards, spread, slice and throw expressions', () => {
+  const [m] = parse(`class C {
+    object M(int[] xs) => xs switch {
+      [> 0 and < 10, .. var tail] when tail.Length > 0 => [0, ..tail],
+      { Length: > 1 } => xs[1..^1],
+      _ => throw new Exception(nameof(xs)),
+    };
+  }`).classes[0].methods;
+  const [a,b,c] = m.body.expr.arms;
+  assert.equal(a.pattern.items[0].kind,'and');
+  assert.equal(a.pattern.items[1].binding,'tail');
+  assert.equal(a.guard.op,'>');
+  assert.equal(a.expr.items[1].op,'..');
+  assert.equal(b.pattern.properties[0].key,'Length');
+  assert.equal(b.expr.args[0].kind,'range');
+  assert.equal(c.expr.expr.args[0].value,'xs');
+});
+
+test('collection expressions can start either conditional branch', () => {
+  const [m] = parse('class C { int[] M(bool b) => b ? [1] : []; }').classes[0].methods;
+  assert.equal(m.body.expr.yes.items[0].value,1);
+  assert.deepEqual(m.body.expr.no.items,[]);
+});
+
+test('stack allocation and pointer operations stay distinct from safe member access', () => {
+  const [m] = parse(`class C {
+    void M() {
+      var buffer = stackalloc int[4];
+      var data = stackalloc[] { 1, 2, 3 };
+      var ptr = &data[0];
+      *ptr = 5;
+      var next = ((Node*)ptr)->Next;
+    }
+  }`).classes[0].methods;
+  const [buffer, data, ptr, set, next] = m.body.items;
+  assert.equal(buffer.init.kind,'stackalloc');
+  assert.equal(buffer.init.sizes[0].value,4);
+  assert.equal(data.init.init.length,3);
+  assert.equal(ptr.init.op,'&');
+  assert.equal(set.expr.left.op,'*');
+  assert.equal(next.init.kind,'pointer');
+  assert.equal(next.init.target.name,'Node*');
+  for (const bad of ['stackalloc int[]','stackalloc[2]','stackalloc int[1,2]','p->']) {
+    assert.throws(() => parse('class C { object M() => ' + bad + '; }'),SyntaxError);
+  }
+});
+
+test('attributes, explicit return types, optional and params lambda parameters', () => {
+  const [m] = parse(`class C {
+    void M() {
+      var f = [Marker] static int ([Parameter] int n = 2, params int[] values) => checked(n + values.Length);
+      var g = (ref x, in y) => ref (x > y ? ref x : ref y);
+      var h = (int x) => x > 0 ? unchecked(x + 1) : throw new Exception();
+    }
+  }`).classes[0].methods;
+  const [f,g,h] = m.body.items.map(item => item.init);
+  assert.equal(f.static,true);
+  assert.equal(f.result,'int');
+  assert.equal(f.defaults[0].value,2);
+  assert.equal(f.variadic,true);
+  assert.equal(f.body.expr.op,'checked');
+  assert.deepEqual(g.modifiers,['ref','in']);
+  assert.equal(g.body.expr.op,'ref');
+  assert.equal(g.body.expr.arg.yes.op,'ref');
+  assert.equal(h.body.expr.yes.op,'unchecked');
+  assert.equal(h.body.expr.no.kind,'throw');
+});
+
+test('open generics in nameof and typeof, collection constructor arguments', () => {
+  const [m] = parse(`class C {
+    void M() {
+      var name = nameof(System.Collections.Generic.Dictionary<,>);
+      var listType = typeof(List<>);
+      List<int> values = [with(capacity: 20), 1, ..other];
+    }
+  }`).classes[0].methods;
+  const [name,listType,values] = m.body.items.map(item => item.init);
+  assert.equal(name.value,'Dictionary');
+  assert.equal(listType.name,'List<>');
+  assert.equal(values.constructorArgs[0].argName,'capacity');
+  assert.equal(values.constructorArgs[0].value,20);
+  assert.equal(values.items[1].op,'..');
+  assert.throws(() => parse('class C { List<int> M() => [1, with(10)]; }'),SyntaxError);
+});
+
+test('named positional and recursive patterns and nested generic names', () => {
+  const [m] = parse(`class C {
+    object M(object value) => value switch {
+      Point(X: > 0, Y: 0) { Visible: true } p => nameof(Dictionary<string, System.Collections.Generic.List<int>>),
+      var (x, (_, y)) => x + y,
+      _ => null
+    };
+  }`).classes[0].methods;
+  const [point,tuple] = m.body.expr.arms;
+  assert.equal(point.pattern.left.items[0].label,'X');
+  assert.equal(point.pattern.right.binding,'p');
+  assert.equal(point.expr.value,'Dictionary');
+  assert.equal(tuple.pattern.items[1].items[1].binding,'y');
+});
+
+test('tuple types in arrays, collection initializers and contextual identifiers', () => {
+  const [m] = parse(`class C {
+    void M(object item) {
+      var pairs = new (string Name, int Value)[] { ("x", 1) };
+      var more = Array.Empty<(int,double)>();
+      int[][] rows = new int[][] { [1], [] };
+      if (item is Group group) group? .Run();
+      var match = code is (byte)'M' or (byte)'L';
+    }
+  }`).classes[0].methods;
+  const [pairs,more,rows,branch,match] = m.body.items;
+  assert.equal(pairs.init.name,'(string,int)[]');
+  assert.deepEqual(more.init.types,['(int,double)']);
+  assert.equal(rows.init.init[1].items.length,0);
+  assert.equal(branch.test.pattern.binding,'group');
+  assert.equal(match.init.pattern.left.expr.kind,'cast');
+});

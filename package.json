@@ -1,0 +1,32 @@
+{
+  "name": "@jfk-solutions/javascript-csharp-interpreter",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "site:dev": "vite --config vite.config.js",
+    "site:build": "vite build --config vite.config.js",
+    "audit:demos": "node scripts/audit.mjs && node scripts/instantiate.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^6.0.2",
+    "@fontsource-variable/jetbrains-mono": "^6.0.2",
+    "@fontsource-variable/space-grotesk": "^6.0.2",
+    "monaco-editor": "^0.55.1",
+    "vite": "^8.4.6"
+  },
+  "overrides": {
+    "dompurify": "^3.4.19"
+  }
+}

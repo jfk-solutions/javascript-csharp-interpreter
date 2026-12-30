@@ -1,0 +1,111 @@
+import { tokenize } from './language/lexer.js';
+import { expressions } from './language/expressions.js';
+import { statements } from './language/statements.js';
+import { declarations } from './language/declarations.js';
+
+const reserved = new Set(('return if else while for foreach do break continue goto switch case try catch finally throw lock unsafe using namespace class struct interface delegate new true false null as is out ref in default typeof sizeof stackalloc public private protected internal static abstract sealed override const enum operator params readonly this').split(' '));
+
+export function parse(source) {
+  let remaining = 100000;
+  function parser(text, initialDepth = 0) {
+    const tokens = tokenize(text);
+    remaining -= tokens.length - 1;
+    if (remaining < 0) throw new SyntaxError('Token limit exceeded');
+    let i = 0, depth = initialDepth;
+    const peek = (n = 0) => tokens[i + n]?.text ?? '';
+    const take = t => !!t && peek() === t && !!tokens[i++];
+    const mark = () => ({i,depth});
+    function reset(point) { ({i,depth} = point); }
+    function fail(reason) { throw new SyntaxError(reason + ' at offset ' + tokens[i].index); }
+    function expect(t) { if (!take(t)) fail('Expected ' + t); }
+    function next() { if (!peek()) fail('Unexpected end'); return tokens[i++].text; }
+    function enter() { if (++depth > 128) fail('Nesting limit exceeded'); }
+    function leave() { depth--; }
+    function identifier(t = peek()) {
+      return /^@?[_\p{L}][\p{L}\p{N}\p{M}_]*$/u.test(t) && !reserved.has(t);
+    }
+    function id() {
+      if (!identifier()) fail('Expected identifier');
+      return next().replace(/^@/,'');
+    }
+    function typeArgs() {
+      expect('<');
+      const names = [];
+      do { names.push(type()); } while (take(','));
+      expect('>');
+      return names;
+    }
+    function type({nullable = true, array = true, pointer = true, unbound = false} = {}) {
+      enter();
+      let name = '';
+      if (take('delegate')) {
+        expect('*');
+        name = 'delegate*';
+        if (peek() === 'managed' || peek() === 'unmanaged') name += ' ' + next();
+        if (take('[')) {
+          name += '[' + id();
+          while (take(',')) name += ',' + id();
+          expect(']');
+          name += ']';
+        }
+        expect('<');
+        const parts = [];
+        do {
+          let modifier = '';
+          if (['ref','in','out'].includes(peek())) modifier = next() + ' ';
+          if (take('readonly')) modifier += 'readonly ';
+          parts.push(modifier + type());
+        } while (take(','));
+        expect('>');
+        name += '<' + parts.join(',') + '>';
+      } else if (take('(')) {
+        const parts = [];
+        do {
+          parts.push(type());
+          if (identifier()) id();
+        } while (take(','));
+        expect(')');
+        if (parts.length < 2) fail('Expected tuple type');
+        name = '(' + parts.join(',') + ')';
+      } else {
+        if (peek() === 'global' && peek(1) === '::') { next(); next(); }
+        do {
+          if (name) name += '.';
+          name += id();
+          if (unbound && peek() === '<' && [',','>'].includes(peek(1))) {
+            next();
+            name += '<';
+            while (take(',')) name += ',';
+            expect('>');
+            name += '>';
+          } else if (peek() === '<') name += '<' + typeArgs().join(',') + '>';
+        } while (take('.') || take('::'));
+      }
+      if (nullable && take('?')) name += '?';
+      while (pointer && take('*')) name += '*';
+      while (array && peek() === '[' && [']',','].includes(peek(1))) {
+        next();
+        name += '[';
+        while (take(',')) name += ',';
+        expect(']');
+        name += ']';
+        if (nullable && take('?')) name += '?';
+      }
+      leave();
+      return name;
+    }
+    function parseExpression(fragment) {
+      const nested = parser(fragment,depth + 1);
+      const expr = nested.expression();
+      if (nested.peek()) nested.fail('Unexpected token');
+      return expr;
+    }
+    // Late binding keeps mutually recursive grammar productions in separate modules.
+    const p = {peek,take,expect,fail,enter,leave,id,identifier,type,typeArgs,mark,reset,next,parseExpression};
+    for (const key of ['statement','parameters','methodBody','expression','args','pattern'])
+      p[key] = (...args) => p[key](...args);
+    for (const build of [expressions, statements, declarations]) Object.assign(p,build(p));
+    return p;
+  }
+  return parser(source).unit();
+}

@@ -1,0 +1,46 @@
+import { system, format } from './system.js';
+import { array } from './array.js';
+
+// Literal imports allow browser bundlers to split these namespaces. A script
+// cannot supply a URL or module specifier.
+const loaders = new Map([
+  ['System.Text.RegularExpressions', async () => (await import('./regex.js')).regex],
+  ['System.Threading.Tasks', async () => (await import('./tasks.js')).tasks],
+  ['System.Collections.Generic', async () => (await import('./collections.js')).collections],
+  ['System.Linq', async () => (await import('./linq.js')).linq],
+  ['System.Text', async () => (await import('./text.js')).text],
+  ['System.Text.Json', async () => (await import('./json.js')).json],
+  ['System.Globalization', async () => (await import('./globalization.js')).globalization],
+  ['System.Xml.Linq', async () => (await import('./xml.js')).xml],
+]);
+
+export async function loadNamespaces(unit, source) {
+  const selected = [...loaders].filter(([name]) =>
+    unit.usings.some(u => u.name === name || u.name.startsWith(name + '.')) ||
+    source.includes(name + '.'));
+  return Promise.all(selected.map(async ([name,load]) => [name,await load()]));
+}
+
+export function library(context, extra) {
+  const globals = Object.create(null), classes = Object.create(null);
+  const modules = [];
+  for (const [path, factory] of [['System',system],['System',array],...extra]) {
+    const module = factory(context);
+    modules.push(module);
+    let namespace = globals;
+    for (const key of path.split('.')) namespace = namespace[key] ??= Object.create(null);
+    Object.assign(namespace,module.globals);
+    Object.assign(globals,module.globals);
+    Object.assign(classes,module.classes);
+  }
+  return {
+    globals, classes, format,
+    dispose() { for (const module of modules) module.dispose?.(); },
+    member(target,key,context) {
+      for (const module of modules) {
+        const ref = module.member?.(target,key,context);
+        if (ref) return ref;
+      }
+    }
+  };
+}

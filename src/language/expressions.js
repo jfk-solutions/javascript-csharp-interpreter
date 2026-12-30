@@ -1,0 +1,426 @@
+import { stringParts } from './lexer.js';
+import { query } from './query.js';
+
+const operators = new Map([
+  '', '= += -= *= /= %= &= ^= |= <<= >>= >>>= ??=', '?', '??', '||', '&&',
+  '|', '^', '&', '== !=', '< > <= >= is as', '<< >> >>>', '+ -', '* / %',
+  'switch with', '..',
+].flatMap((ops, rank) => ops.split(' ').map(op => [op, rank])));
+const primitive = /^(?:bool|byte|sbyte|char|short|ushort|int|uint|long|ulong|nint|nuint|float|double|decimal|object|string)$/;
+const literal = value => ({kind:'literal', value});
+
+export function expressions(p) {
+  const {peek, take, expect, fail, enter, leave, id, identifier, type, typeArgs, mark, reset, next} = p;
+
+  // Commit ambiguous prefixes only after seeing the distinguishing token.
+  function attempt(read) {
+    const start = mark();
+    try {
+      const result = read();
+      if (result != null) return result;
+    } catch (error) {
+      if (!(error instanceof SyntaxError) || /limit exceeded/.test(error.message)) throw error;
+    }
+    reset(start);
+    return null;
+  }
+
+  function list(close, read, trailing = false) {
+    const items = [];
+    if (!take(close)) {
+      do {
+        items.push(read());
+        if (trailing && peek() === ',' && peek(1) === close) next();
+      } while (take(','));
+      expect(close);
+    }
+    return items;
+  }
+  function argument() {
+    const argName = identifier() && peek(1) === ':' ? id() : null;
+    if (argName) expect(':');
+    const modifier = ['ref','out','in'].includes(peek()) ? next() : null;
+    let arg;
+    if (modifier === 'out') arg = attempt(() => ({kind:'out', type:type(), name:id()}));
+    arg ??= expression();
+    if (modifier) arg.modifier = modifier;
+    if (argName) arg.argName = argName;
+    return arg;
+  }
+  function args() {
+    expect('(');
+    return list(')', argument);
+  }
+  function initializer() {
+    expect('{');
+    return list('}', () => {
+      if (peek() === '[' && afterBracket() === '=') {
+        next();
+        const left = {kind:'index', target:null, args:list(']', argument)};
+        expect('=');
+        return {kind:'assign', op:'=', left, right:expression()};
+      }
+      return expression();
+    }, true);
+  }
+  function construct() {
+    const anonymous = peek() === '{';
+    let name = peek() === '(' ? attempt(() => {
+      const tuple = type({array:false});
+      return peek() === '[' ? tuple : null;
+    }) ?? '' : ['{', '['].includes(peek()) ? '' : type({array:false, pointer:true});
+    let sizes;
+    if (take('[')) {
+      sizes = [];
+      let rank = 1;
+      if ([',',']'].includes(peek())) {
+        while (take(',')) rank++;
+        expect(']');
+      } else {
+        sizes = list(']', () => expression());
+        rank = sizes.length;
+      }
+      name += '[' + ','.repeat(rank - 1) + ']';
+      while (take('[')) { expect(']'); name += '[]'; }
+    }
+    const hasArgs = peek() === '(';
+    const values = hasArgs ? args() : [];
+    const init = peek() === '{' ? initializer() : undefined;
+    if (!hasArgs && !sizes?.length && !init) fail('Expected constructor arguments or initializer');
+    return {kind:'new', name, args:values, init, sizes, anonymous};
+  }
+  function stackAllocation() {
+    const element = peek() === '[' ? '' : type({array:false, pointer:true});
+    expect('[');
+    const sizes = peek() === ']' ? [] : [expression()];
+    expect(']');
+    const init = peek() === '{' ? initializer() : undefined;
+    if (!init && !sizes.length) fail('Expected stackalloc size or initializer');
+    if (!element && sizes.length) fail('Expected stackalloc element type');
+    return {kind:'stackalloc', name:element + '[]', sizes, init};
+  }
+  function attributes() {
+    while (take('[')) {
+      let level = 1;
+      while (level) {
+        if (take('[')) level++;
+        else if (take(']')) level--;
+        else next();
+      }
+    }
+  }
+  function lambdaHead() {
+    attributes();
+    let isStatic = take('static');
+    const async = peek(1) !== '=>' && take('async');
+    if (async && !isStatic) isStatic = take('static');
+    const anonymous = take('delegate');
+    let result, variadic = false;
+    const defaults = [], modifiers = [], types = [];
+    if (!anonymous && peek(1) !== '=>') {
+      // Explicit return type, including tuple and ref readonly returns.
+      result = attempt(() => {
+        const byRef = take('ref') ? (take('readonly') ? 'ref readonly ' : 'ref ') : '';
+        const name = type({pointer:true});
+        return peek() === '(' ? byRef + name : null;
+      });
+    }
+    let params = [];
+    if (take('(')) {
+      // Avoid recursively parsing defaults during speculation on ordinary
+      // parenthesized assignments. A lambda needs a closing parenthesis
+      // immediately followed by an arrow.
+      if (!anonymous) {
+        let level = 1, n = 0;
+        while (level && peek(n)) {
+          if (peek(n) === '(') level++;
+          if (peek(n) === ')') level--;
+          n++;
+        }
+        if (peek(n) !== '=>') return null;
+      }
+      params = list(')', () => {
+        if (variadic) fail('Expected params parameter last');
+        attributes();
+        if (peek() === 'scoped' && (identifier(peek(1)) || ['in','ref','out'].includes(peek(1)))) next();
+        const modifier = ['ref', 'in', 'out', 'params'].includes(peek()) ? next() : null;
+        if (modifier === 'ref') take('readonly');
+        modifiers.push(modifier);
+        variadic = modifier === 'params';
+        types.push(![',',')','='].includes(peek(1)) ? type({pointer:true}) : null);
+        const key = id();
+        defaults.push(take('=') ? expression() : null);
+        return key;
+      });
+    } else if (!anonymous) params = [id()];
+    if (!anonymous && !take('=>')) return null;
+    return {kind:'lambda', params, async, static:isStatic, result, defaults, variadic, types, modifiers};
+  }
+  function parens() {
+    const cast = attempt(() => {
+      const name = type({pointer:true});
+      expect(')');
+      const t = peek();
+      if (identifier() || /^(?:[0-9"'@$]|\.\d)/.test(t) ||
+          ['(', '!', '~', 'this', 'new', 'default', 'true', 'false', 'null', 'stackalloc'].includes(t) ||
+          (['&','*'].includes(t) && (name.endsWith('*') || name.startsWith('delegate*'))) ||
+          (t === '[' && name.endsWith('[]')) ||
+          (['-', '+'].includes(t) && primitive.test(name))) return name;
+      return null;
+    });
+    if (cast) return {kind:'cast', name:cast, arg:expression(16)};
+    const items = list(')', argument);
+    if (!items.length) fail('Expected expression');
+    return items.length === 1 ? items[0] : {kind:'tuple', items};
+  }
+  function number(text) {
+    const raw = text.replaceAll('_','');
+    const integer = /^0[xb]/i.test(raw);
+    const value = Number(raw.replace(integer ? /[ul]+$/i : /(?:[fdm]|[ul]+)$/i, ''));
+    if (!Number.isFinite(value)) fail('Numeric literal out of range');
+    const result = literal(value);
+    if (!integer && /[.efdm]/i.test(raw))
+      result.numericType = /f$/i.test(raw) ? 'float' : /m$/i.test(raw) ? 'decimal' : 'double';
+    return result;
+  }
+
+  function primary(min) {
+    const t = peek();
+    if (t === 'from') {
+      const result = query(p);
+      if (result) return result;
+    }
+    if (min === 1 && (['(', '[', 'ref', 'async', 'static', 'delegate'].includes(t) ||
+        peek(1) === '=>' || identifier() && ['(', '<', '[', '.', '?'].includes(peek(1)))) {
+      const head = attempt(lambdaHead);
+      if (head) {
+        head.body = peek() === '{' ? p.statement() : {kind:'return', expr:expression()};
+        if (head.async) head.body.async = true;
+        return head;
+      }
+    }
+    if (take('new')) return construct();
+    if (take('stackalloc')) return stackAllocation();
+    if (take('true') || take('false') || take('null')) return literal(t === 'null' ? null : t === 'true');
+    if (/^(?:\d|\.\d)/.test(t)) return number(next());
+    if (/^(?:[$@]*"|')/.test(t)) {
+      const parts = stringParts(next());
+      const utf8 = take('u8');
+      if (!utf8 && parts.length === 1 && typeof parts[0] === 'string') return literal(parts[0]);
+      return {kind:'interpolate', utf8, parts:parts.map(part => typeof part === 'string' ? part :
+        {expr:p.parseExpression(part.source), format:part.format, alignment:part.alignment})};
+    }
+    if (take('(')) return parens();
+    if (take('[')) {
+      const result = {kind:'array', items:[]};
+      if (peek() === 'with' && peek(1) === '(') {
+        next();
+        result.constructorArgs = args();
+        if (take(']')) return result;
+        expect(',');
+      }
+      result.items = list(']', () => {
+        if (peek() === 'with' && peek(1) === '(') fail('Collection arguments must come first');
+        return take('..') ? {kind:'unary', op:'..', arg:expression()} : expression();
+      }, true);
+      return result;
+    }
+    if (peek() === '{') return {kind:'array', items:initializer()};
+    if (take('throw')) return {kind:'throw', expr:expression(3)};
+    if (take('default') || take('typeof') || take('sizeof')) {
+      if (t === 'default' && peek() !== '(') return {kind:t, name:''};
+      expect('(');
+      const name = type({pointer:true, unbound:t === 'typeof'});
+      expect(')');
+      return {kind:t, name};
+    }
+    if (take('nameof')) {
+      expect('(');
+      const unbound = attempt(() => {
+        const name = type({unbound:true});
+        if (!take(')')) return null;
+        let depth = 0, start = 0, end = name.length;
+        for (let i = 0; i < name.length; i++) {
+          if (name[i] === '<' && depth++ === 0) end = i;
+          if (name[i] === '>') depth--;
+          if (!depth && name[i] === '.') { start = i + 1; end = name.length; }
+        }
+        return name.slice(start,end);
+      });
+      if (unbound) return literal(unbound);
+      const arg = expression();
+      expect(')');
+      if (!arg.name) fail('Expected named expression');
+      return literal(arg.name);
+    }
+    if (take('checked') || take('unchecked')) {
+      expect('(');
+      const arg = expression();
+      expect(')');
+      return {kind:'unary', op:t, arg};
+    }
+    if (['!', '~', '+', '-', '++', '--', '^', 'await', 'ref', '&', '*'].includes(t))
+      return {kind:'unary', op:next(), arg:expression(16)};
+    if (t === '..') return range(null);
+    if (t === 'global' && peek(1) === '::') { next(); next(); }
+    return {kind:'name', name:take('this') || take('base') ? t : id()};
+  }
+
+  function range(left) {
+    expect('..');
+    const right = [']',')',',',';','}'].includes(peek()) ? null : expression(16);
+    return {kind:'range', left, right};
+  }
+  function switchArm() {
+    const test = pattern();
+    const guard = take('when') ? expression(2) : null;
+    expect('=>');
+    return {pattern:test, guard, expr:expression()};
+  }
+
+  function afterBracket(start = 0) {
+    let level = 1, n = start + 1;
+    while (level && peek(n)) {
+      if (peek(n) === '[') level++;
+      if (peek(n) === ']') level--;
+      n++;
+    }
+    return peek(n);
+  }
+
+  function expression(min = 1, beforeColon = false) {
+    enter();
+    let left = primary(min);
+    for (let chain = 0; ; chain++) {
+      if (chain > 256) fail('Expression length limit exceeded');
+      const spaced = peek() === '?' && peek(1) === '.';
+      if (spaced || peek() === '.' || peek() === '?.' || peek() === '->') {
+        const op = next();
+        if (spaced) next();
+        left = {kind:op === '->' ? 'pointer' : 'member', target:left, name:id(), optional:spaced || op === '?.'};
+        continue;
+      }
+      if (peek() === '<' && ['name','member','pointer'].includes(left.kind) && (identifier(peek(1)) || peek(1) === '(')) {
+        const types = attempt(() => {
+          const values = typeArgs();
+          return ['(', '.', '?.', ')', ',', ';'].includes(peek()) ? values : null;
+        });
+        if (types) { left.typeArgs = types; continue; }
+      }
+      if (peek() === '(') { left = {kind:'call', callee:left, args:args(), types:left.typeArgs}; continue; }
+      const optional = peek() === '?' && peek(1) === '[' && (beforeColon || afterBracket(1) !== ':');
+      if (optional) next();
+      if (take('[')) {
+        const indices = list(']', argument);
+        if (!indices.length) fail('Expected index');
+        left = {kind:'index', target:left, args:indices, optional};
+        continue;
+      }
+      if (take('!')) continue;
+      if (peek() === '++' || peek() === '--') {
+        left = {kind:'unary', op:next(), arg:left, postfix:true};
+        continue;
+      }
+      let op = peek();
+      if ((op === '>' || op === '<') && peek(1) === op)
+        op = op === '>' && peek(2) === '>' ? '>>>' : op + op;
+      const rank = operators.get(op);
+      if (!rank || rank < min) break;
+      if (op === '..') { left = range(left); continue; }
+      next();
+      if (rank === 11) for (let n = 1; n < op.length; n++) next();
+      if (op === '?') {
+        const yes = expression(1, true);
+        expect(':');
+        left = {kind:'conditional', test:left, yes, no:expression(1, beforeColon)};
+      } else if (op === 'as') {
+        left = {kind:'cast', arg:left, name:type({nullable:false}), soft:true};
+      } else if (op === 'is') {
+        left = {kind:'is', arg:left, pattern:pattern(1, true)};
+      } else if (op === 'switch') {
+        expect('{');
+        left = {kind:'switch', arg:left, arms:list('}', switchArm, true)};
+      } else if (op === 'with') {
+        left = {kind:'with', arg:left, init:initializer()};
+      } else {
+        if (rank === 1 && !['name','member','index','tuple','pointer'].includes(left.kind) &&
+            !(left.kind === 'unary' && left.op === '*')) fail('Invalid assignment target');
+        const right = expression(rank === 1 || op === '??' ? rank : rank + 1, beforeColon);
+        left = {kind:rank === 1 ? 'assign' : 'binary', op, left, right};
+      }
+    }
+    leave();
+    return left;
+  }
+
+  function binding() {
+    if (!identifier() || ['and','or','when'].includes(peek())) return;
+    if (['select','where','orderby','join','group','let','from','into','by'].includes(peek()) &&
+        ![')',']','}',',',':','=>','&&','||','?','when',';'].includes(peek(1))) return;
+    return id();
+  }
+  function simplePattern(isTest) {
+    if (take('_')) return {kind:'discard'};
+    if (peek() === '(' && primitive.test(peek(1)) && peek(2) === ')' && !['and','or','when','=>',':',')'].includes(peek(3)))
+      return {kind:'constant',expr:expression(11)};
+    if (take('not')) return {kind:'not', pattern:pattern(3, isTest)};
+    if (take('var')) return designation();
+    if (['<', '>', '<=', '>='].includes(peek())) return {kind:'relational', op:next(), expr:expression(11)};
+    if (take('[')) {
+      const items = list(']', () => take('..') ? {kind:'slice', binding:take('var') ? id() : undefined} : pattern(), true);
+      return {kind:'list', items, binding:binding()};
+    }
+    const prefix = mark();
+    const name = identifier() ? attempt(() => type({nullable:false})) : null;
+    if (take('{')) {
+      const properties = list('}', () => {
+        let key = id();
+        while (take('.')) key += '.' + id();
+        expect(':');
+        return {key, pattern:pattern()};
+      }, true);
+      return {kind:'property', name, properties, binding:binding()};
+    }
+    if (take('(')) {
+      const items = list(')', () => {
+        const label = identifier() && peek(1) === ':' ? id() : null;
+        if (label) expect(':');
+        const item = pattern(1, isTest);
+        if (label) item.label = label;
+        return item;
+      });
+      if (!name && items.length === 1) return items[0];
+      if (peek() === '{')
+        return {kind:'and', left:{kind:'positional', name, items}, right:pattern(3, isTest)};
+      return {kind:'positional', name, items, binding:binding()};
+    }
+    if (name) {
+      const key = binding();
+      if (key || isTest || primitive.test(name)) return {kind:'type', name, binding:key};
+    }
+    reset(prefix);
+    return {kind:'constant', expr:expression(11)};
+  }
+  function designation() {
+    if (take('_')) return {kind:'discard'};
+    if (!take('(')) return {kind:'var',binding:id()};
+    enter();
+    const items = list(')',designation);
+    if (items.length < 2) fail('Expected deconstruction pattern');
+    leave();
+    return {kind:'positional',items};
+  }
+  function pattern(min = 1, isTest = false) {
+    enter();
+    let left = simplePattern(isTest);
+    for (let chain = 0; ; chain++) {
+      if (chain > 256) fail('Pattern length limit exceeded');
+      const rank = peek() === 'and' ? 2 : peek() === 'or' ? 1 : 0;
+      if (rank < min) break;
+      left = {kind:next(), left, right:pattern(rank + 1, isTest)};
+    }
+    leave();
+    return left;
+  }
+  return {expression, args, pattern, initializer};
+}

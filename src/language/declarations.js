@@ -1,0 +1,434 @@
+const modifiers = new Set(('public private protected internal file abstract sealed static virtual override ' +
+  'extern unsafe partial async new readonly volatile const required ref closed fixed').split(' '));
+const kinds = new Set(['class', 'struct', 'record', 'interface', 'enum', 'delegate', 'union']);
+const overloadable = new Set(('! ~ ++ -- true false + - * / % & | ^ << >> >>> == != > < >= <= ' +
+  '+= -= *= /= %= &= |= ^= <<= >>= >>>=').split(' '));
+
+export function declarations(p) {
+  const {peek, take, next, expect, fail, enter, leave, id, type, mark, reset} = p;
+  const classes = [], usings = [], topLevel = [];
+
+  function startsType() {
+    return kinds.has(peek()) && !(peek() === 'delegate' && peek(1) === '*');
+  }
+
+  // Attributes are metadata only. Balance delimiters without evaluating attribute arguments.
+  function attributes() {
+    while (take('[')) {
+      const stack = [']'];
+      while (stack.length) {
+        if (!peek() || peek() === ';') fail('Invalid attribute');
+        const token = next();
+        if (token === '[') stack.push(']');
+        else if (token === '(') stack.push(')');
+        else if (token === '{') stack.push('}');
+        else if ([')', ']', '}'].includes(token) && token !== stack.pop()) fail('Invalid attribute');
+        if (stack.length > 128) fail('Nesting limit exceeded');
+      }
+    }
+  }
+
+  function prefix() {
+    attributes();
+    const flags = new Set();
+    while (modifiers.has(peek())) flags.add(next());
+    return flags;
+  }
+
+  function typeParameters() {
+    const names = [];
+    if (take('<')) {
+      do {
+        attributes();
+        take('in') || take('out');
+        names.push(id());
+      } while (take(','));
+      expect('>');
+    }
+    return names;
+  }
+
+  function constraints() {
+    while (take('where')) {
+      id();
+      expect(':');
+      do {
+        if (take('new')) { expect('('); expect(')'); }
+        else if (take('class')) take('?');
+        else if (take('allows')) { expect('ref'); expect('struct'); }
+        else if (!take('struct') && !take('default')) type();
+      } while (take(','));
+    }
+  }
+
+  function parameters(open = '(', close = ')') {
+    expect(open);
+    const params = [], parameters = [], seen = new Set();
+    if (!take(close)) {
+      do {
+        attributes();
+        const extension = take('this');
+        const scoped = take('scoped');
+        const modifier = ['in', 'out', 'ref', 'params'].includes(peek()) ? next() : null;
+        const readonly = modifier === 'ref' && take('readonly');
+        const paramType = type(), name = id();
+        if (seen.has(name)) fail('Duplicate parameter');
+        seen.add(name);
+        params.push(name);
+        parameters.push({name,type:paramType,modifier,extension,scoped,readonly,init:take('=') ? p.expression() : null});
+      } while (take(','));
+      expect(close);
+    }
+    return {params, parameters};
+  }
+
+  function methodBody(resultType) {
+    if (take('=>')) {
+      const expr = p.expression();
+      expect(';');
+      return {kind:resultType === 'void' ? 'expr' : 'return', expr};
+    }
+    if (peek() !== '{') fail('Expected method body');
+    return p.statement();
+  }
+
+  function property(field) {
+    field.property = true;
+    if (peek() === '=>') {
+      field.get = methodBody(field.type);
+      field.init = field.get.expr; // Legacy parser AST. Only evaluate through the getter.
+      field.readonly = true;
+      return;
+    }
+    expect('{');
+    const seen = new Set();
+    while (!take('}')) {
+      prefix();
+      const accessor = peek() === 'init' ? 'set' : peek();
+      if (!(field.event ? ['add','remove'] : ['get','set']).includes(accessor) || seen.has(accessor))
+        fail('Invalid accessor');
+      seen.add(accessor);
+      if (next() === 'init') field.initOnly = true;
+      if (take(';')) field.auto = true;
+      else field[accessor] = methodBody(accessor === 'get' ? field.type : 'void');
+    }
+    if (!seen.size) fail('Expected accessor');
+    if (!field.event) field.readonly = !seen.has('set');
+    if (take('=')) {
+      field.init = p.expression();
+      expect(';');
+    }
+  }
+
+  function enumBody(cls) {
+    expect('{');
+    while (!take('}')) {
+      attributes();
+      const name = id(), previous = cls.fields.at(-1);
+      const init = take('=') ? p.expression() : previous
+        ? {kind:'binary',op:'+',left:{kind:'name',name:previous.name},right:{kind:'literal',value:1}}
+        : {kind:'literal',value:0};
+      cls.fields.push({name,type:'int',init,static:true,readonly:true});
+      if (!take(',')) { expect('}'); break; }
+    }
+  }
+
+  function primaryConstructor(cls, signature, initializer) {
+    const items = [];
+    for (const {name,type} of signature.parameters) {
+      cls.fields.push({name,type,init:null,property:cls.kind === 'record',public:cls.kind === 'record',auto:true,static:false});
+      items.push({kind:'expr',expr:{kind:'assign',op:'=',
+        left:{kind:'member',target:{kind:'name',name:'this'},name},right:{kind:'name',name}}});
+    }
+    cls.methods.push({name:cls.name,result:'void',...signature,initializer,primary:true,static:false,body:{kind:'block',items}});
+  }
+
+  function unionCases(cls) {
+    expect('(');
+    cls.caseTypes = [];
+    cls.fields.push({name:'Value',type:'object',init:null,property:true,public:true,auto:true,static:false});
+    do {
+      const caseType = type();
+      cls.caseTypes.push(caseType);
+      cls.methods.push({
+        name:cls.name,result:'void',static:false,params:['value'],parameters:[{name:'value',type:caseType}],
+        body:{kind:'expr',expr:{kind:'assign',op:'=',left:{kind:'name',name:'Value'},right:{kind:'name',name:'value'}}}
+      });
+    } while (take(','));
+    expect(')');
+  }
+
+  // Use the ordinary static extension method calling convention for C# 14
+  // extension blocks. Keep the receiver even for static-only (unnamed) blocks.
+  function extensionBlock(cls) {
+    enter();
+    expect('extension');
+    const generic = typeParameters();
+    expect('(');
+    attributes();
+    take('scoped');
+    const modifier = ['in','ref'].includes(peek()) ? next() : null;
+    if (modifier === 'ref') take('readonly');
+    const receiver = {type:type(),name:peek() === ')' ? null : id(),modifier,extension:true};
+    expect(')');
+    constraints();
+    expect('{');
+    const block = {namespace:cls.namespace, name:cls.name, generic, receiver, fields:[], methods:[]};
+    while (!take('}')) member(block);
+    (cls.extensions ??= []).push(block);
+    function addMethod(method) {
+      if (!method.static && !receiver.name) fail('Instance extension requires a receiver name');
+      const signature = method.static ? method.parameters : [receiver,...method.parameters];
+      cls.methods.push({...method,static:true,extensionType:receiver.type,
+        generic:[...generic,...method.generic],parameters:signature,params:signature.map(x => x.name)});
+    }
+    for (const method of block.methods) addMethod(method);
+    for (const field of block.fields) {
+      if (field.static) cls.fields.push({...field,extensionType:receiver.type});
+      else {
+        if (!field.get && !field.set) fail('Expected extension property');
+        const indices = field.parameters ?? [];
+        if (field.get) addMethod({name:'get_' + field.name,result:field.type,body:field.get,generic:[],parameters:indices});
+        if (field.set) addMethod({name:'set_' + field.name,result:'void',body:field.set,generic:[],
+          parameters:[...indices,{name:'value',type:field.type}]});
+      }
+    }
+    leave();
+  }
+
+  function operatorSymbol() {
+    let symbol = next();
+    if (['<','>'].includes(symbol) && take(symbol)) {
+      symbol += symbol;
+      if (symbol === '>>' && take('>')) symbol += '>';
+    }
+    if (!overloadable.has(symbol)) fail('Invalid operator');
+    return symbol;
+  }
+
+  // The final type parameter list is a declaration. Earlier ones are type
+  // arguments on an explicitly implemented interface or a containing type.
+  function memberName() {
+    const qualifier = [];
+    while (true) {
+      const explicitInterface = qualifier.length ? qualifier.join('.') : undefined;
+      if (take('operator')) {
+        const checked = take('checked');
+        return {name:'operator ' + operatorSymbol(),checked,generic:[],explicitInterface};
+      }
+      if (take('this')) return {name:'this',generic:[],explicitInterface};
+      const name = id();
+      if (peek() === '<') {
+        const start = mark();
+        if (peek(1) !== '[') {
+          const args = p.typeArgs();
+          if (take('.')) {
+            qualifier.push(name + '<' + args.join(',') + '>');
+            continue;
+          }
+          reset(start);
+        }
+        return {name,generic:typeParameters(),explicitInterface};
+      }
+      if (!take('.') && !take('::')) return {name,generic:[],explicitInterface};
+      qualifier.push(name);
+    }
+  }
+
+  function member(cls) {
+    const flags = prefix();
+    if (startsType()) return declaration(cls.namespace, flags, cls.name);
+    if (peek() === 'extension' && ['(', '<'].includes(peek(1))) return extensionBlock(cls);
+    const event = take('event');
+    const isStatic = flags.has('static') || flags.has('const');
+    const ctor = peek() === cls.name && peek(1) === '(';
+    const refReturn = flags.has('ref'), readonlyReturn = refReturn && flags.has('readonly');
+    let result, name, generic = [], checked = false, explicitInterface;
+    if (ctor || take('~')) {
+      result = 'void';
+      name = (ctor ? '' : '~') + id();
+    } else if (peek() === 'implicit' || peek() === 'explicit') {
+      name = next() + ' operator ';
+      if (peek() !== 'operator') {
+        const parts = [];
+        do {
+          let part = id();
+          if (peek() === '<') part += '<' + p.typeArgs().join(',') + '>';
+          parts.push(part);
+          expect('.');
+        } while (peek() !== 'operator');
+        explicitInterface = parts.join('.');
+      }
+      expect('operator');
+      checked = take('checked');
+      result = type();
+      name += result;
+    } else {
+      result = type();
+      ({name,generic,checked = false,explicitInterface} = memberName());
+    }
+    if (peek() === '(') {
+      const method = {name,result,static:isStatic,generic,checked,explicitInterface,refReturn,readonlyReturn,
+        partial:flags.has('partial'),...parameters()};
+      if (ctor && take(':')) {
+        if (!['this','base'].includes(peek())) fail('Expected constructor initializer');
+        method.initializer = {target:next(),args:p.args()};
+      }
+      constraints();
+      if ((cls.kind === 'interface' || flags.has('abstract') || flags.has('extern') || flags.has('partial')) && take(';'))
+        method.body = null;
+      else method.body = methodBody(result);
+      if (method.body && flags.has('async')) method.body.async = true;
+      cls.methods.push(method);
+      return;
+    }
+    const indexer = name === 'this' ? parameters('[',']') : null;
+    do {
+      const field = {name,type:result,static:isStatic,init:null,event,public:flags.has('public'),explicitInterface,
+        refReturn,readonlyReturn,required:flags.has('required'),partial:flags.has('partial'),
+        readonly:flags.has('readonly') || flags.has('const')};
+      cls.fields.push(field);
+      if (flags.has('fixed')) {
+        expect('[');
+        field.bufferSize = p.expression();
+        expect(']');
+      }
+      if (indexer) Object.assign(field,indexer);
+      if (peek() === '{' || peek() === '=>') return property(field);
+      if (take('=')) field.init = p.expression();
+      if (!take(',')) break;
+      name = id();
+    } while (true);
+    expect(';');
+  }
+
+  function declaration(namespace, flags, declaringType) {
+    enter();
+    const kind = next();
+    const recordStruct = kind === 'record' && take('struct');
+    if (kind === 'record' && !recordStruct) take('class');
+    const refReturn = kind === 'delegate' && take('ref');
+    const readonlyReturn = refReturn && take('readonly');
+    const result = kind === 'delegate' ? type() : null;
+    const name = id(), generic = typeParameters(), bases = [];
+    const cls = {kind,name,namespace,declaringType,generic,bases,base:null,fields:[],methods:[],
+      static:flags.has('static'),partial:flags.has('partial'),closed:flags.has('closed'),recordStruct};
+    classes.push(cls);
+    if (kind === 'union') unionCases(cls);
+    const signature = kind !== 'union' && peek() === '(' ? parameters() : null;
+    let initializer;
+    if (take(':')) {
+      do {
+        bases.push(type());
+        if (peek() === '(') initializer = {target:'base',args:p.args()};
+      } while (take(','));
+      cls.base = bases[0];
+    }
+    constraints();
+    if (kind === 'delegate') {
+      if (!signature) fail('Expected delegate signature');
+      cls.methods.push({name:'Invoke',result,...signature,refReturn,readonlyReturn,body:null});
+      expect(';');
+    } else if (kind === 'enum') {
+      enumBody(cls);
+      take(';');
+    } else {
+      if (signature) primaryConstructor(cls,signature,initializer);
+      if (!['record','union'].includes(kind) || !take(';')) {
+        expect('{');
+        while (!take('}')) member(cls);
+        take(';');
+      }
+    }
+    leave();
+  }
+
+  function contents(namespace, root) {
+    enter();
+    while (peek() && peek() !== '}') {
+      if (peek() === 'global' && peek(1) === 'using') next();
+      if (peek() === 'extern' && peek(1) === 'alias') {
+        next(); next(); id(); expect(';');
+        continue;
+      }
+      if (peek() === 'using' && !['(', 'var'].includes(peek(1)) &&
+          !(p.identifier(peek(1)) && p.identifier(peek(2)) && peek(3) === '=')) {
+        next();
+        const isStatic = take('static');
+        take('unsafe');
+        let alias;
+        if (peek(1) === '=') { alias = id(); expect('='); }
+        usings.push({name:type(),alias,static:isStatic});
+        expect(';');
+      } else if (take('namespace')) {
+        const child = (namespace ? namespace + '.' : '') + type();
+        if (take(';')) namespace = child;
+        else { expect('{'); contents(child,false); expect('}'); take(';'); }
+      } else if (peek() === '[' && ['assembly','module'].includes(peek(1)) && peek(2) === ':') {
+        attributes();
+      } else {
+        const start = mark(), flags = prefix();
+        if (startsType()) declaration(namespace,flags);
+        else if (root && !namespace && !classes.length) {
+          reset(start);
+          topLevel.push(p.statement());
+        } else fail('Expected type declaration');
+      }
+    }
+    leave();
+  }
+
+  function unit() {
+    contents('',true);
+    if (topLevel.length) classes.push({
+      name:'Program',kind:'class',namespace:'',fields:[],base:null,bases:[],
+      methods:[{name:'Main',result:'object',static:true,params:[],parameters:[],
+        body:{kind:'block',items:topLevel,async:containsAwait(topLevel)}}],
+    });
+    // A compilation unit can consist solely of imports, module attributes or
+    // disabled conditional code. Class selection belongs to instantiation.
+    if (peek()) fail('Expected type declaration');
+    return {classes:mergePartials(classes),usings};
+  }
+
+  return {unit,parameters,methodBody,constraints,attributes};
+}
+
+function containsAwait(items) {
+  const pending = [...items];
+  while (pending.length) {
+    const node = pending.pop();
+    if (node.kind === 'lambda' || node.kind === 'function') continue;
+    if (node.op === 'await' || node.awaited) return true;
+    for (const child of Object.values(node)) if (child && typeof child === 'object') pending.push(child);
+  }
+  return false;
+}
+
+function mergePartials(classes) {
+  const partials = new Map();
+  const merged = classes.filter(cls => {
+    if (!cls.partial) return true;
+    const key = [cls.namespace,cls.declaringType,cls.name,cls.generic.length].join(':');
+    const first = partials.get(key);
+    if (!first) { partials.set(key,cls); return true; }
+    if (first.kind !== cls.kind) throw new SyntaxError('Conflicting partial declarations of ' + cls.name);
+    first.base ??= cls.base;
+    first.bases.push(...cls.bases);
+    first.fields.push(...cls.fields);
+    first.methods.push(...cls.methods);
+    if (cls.extensions) (first.extensions ??= []).push(...cls.extensions);
+    return false;
+  });
+  for (const cls of partials.values()) {
+    cls.fields = combineMembers(cls.fields, field => field.get || field.set || field.add || field.remove);
+    cls.methods = combineMembers(cls.methods, method => method.body);
+  }
+  return merged;
+}
+
+function combineMembers(members, implemented) {
+  const signature = m => JSON.stringify([m.name,m.generic?.length,m.parameters?.map(p => [p.type,p.modifier])]);
+  const definitions = new Set(members.filter(m => m.partial && implemented(m)).map(signature));
+  return members.filter(m => !m.partial || implemented(m) || !definitions.has(signature(m)));
+}
