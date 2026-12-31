@@ -274,6 +274,27 @@ foreach (var batch in parcels.Chunk(2))
     date = date.AddDays(1);
     Thread.Sleep(150);
 }`
+  },
+  {
+    title: 'Log histogram',
+    file: 'Histogram.cs',
+    source: `using System;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+string[] lines = [
+    "09:15 INFO   Started", "09:17 WARN   Late reply",
+    "09:18 INFO   Retrying", "09:20 ERROR  Timeout",
+    "09:21 WARN   Reconnecting", "09:22 INFO   Connected"
+];
+
+var levels = from line in lines
+             let match = Regex.Match(line, "(?<level>[A-Z]+) ")
+             where match.Success
+             select match.Groups["level"].Value;
+
+foreach (var (level, count) in levels.CountBy(s => s))
+    Console.WriteLine($"{level,-6} {new string('█', count)} {count}");`
   }
 ];
 

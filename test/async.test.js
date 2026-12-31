@@ -500,6 +500,74 @@ test('async control flow, pattern guards and exception filters honor implicit bo
   assert.equal(await script.invoke('And'),false);
 });
 
+test('TaskCompletionSource publishes a single result and WhenAny records the first completion synchronously', async () => {
+  const script = await create(`
+    async Task<int> Read() {
+      var first = new TaskCompletionSource<int>();
+      var second = new TaskCompletionSource<int>("job", TaskCreationOptions.RunContinuationsAsynchronously);
+      var race = Task.WhenAny(first.Task, second.Task, second.Task);
+      if (race.IsCompleted || second.Task.AsyncState != "job") return -1;
+      if (!second.TrySetResult(13) || !race.IsCompletedSuccessfully) return -2;
+      first.SetResult(5);
+      if (race.Result != second.Task || second.TrySetResult(8) || second.TrySetCanceled()) return -3;
+      try { second.SetResult(7); return -4; } catch (InvalidOperationException) {}
+      return (await await race) / 2;
+    }
+    async Task<int> Nested() {
+      var source = new TaskCompletionSource<Task<int>>();
+      var result = Task.FromResult(11);
+      source.SetResult(result);
+      if (await source.Task != result) return -1;
+      return await await source.Task;
+    }`);
+  assert.equal(await script.invoke('Read'),6);
+  assert.equal(await script.invoke('Nested'),11);
+});
+
+test('TaskCompletionSource exposes faults and cancellation through generic and non-generic tasks', async () => {
+  const script = await threaded(`
+    async Task<int> Read() {
+      var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      done.SetResult();
+      await done.Task;
+      if (done.TrySetResult() || done.Task.CreationOptions != TaskCreationOptions.RunContinuationsAsynchronously) return -1;
+      var failed = new TaskCompletionSource<int>();
+      var canceled = new TaskCompletionSource();
+      var token = new CancellationToken(true);
+      var race = Task.WhenAny(failed.Task, canceled.Task);
+      canceled.SetCanceled(token);
+      if (race.Result != canceled.Task || !canceled.Task.IsCanceled) return -2;
+      if (!failed.TrySetException(new FormatException("bad")) || !failed.Task.IsFaulted) return -3;
+      int n = 0;
+      try { await failed.Task; } catch (FormatException e) { if (e.Message == "bad") n++; }
+      try { await canceled.Task; } catch (OperationCanceledException e) { if (e.CancellationToken == token) n += 2; }
+      try { done.SetException(new Exception()); } catch (InvalidOperationException) { n += 4; }
+      var plain = new TaskCompletionSource();
+      if (!plain.TrySetCanceled()) return -4;
+      try { await plain.Task; } catch (OperationCanceledException e) { if (e.CancellationToken == CancellationToken.None) n += 8; }
+      return n;
+    }`);
+  assert.equal(await script.invoke('Read'),15);
+});
+
+test('pending completion sources are bounded and disposed, completed sources free capacity', async () => {
+  const script = await create(`
+    Task Wait() => new TaskCompletionSource().Task;
+    void CompleteMany() {
+      for (int i=0; i<300; i++) new TaskCompletionSource().SetResult();
+    }
+    void Many() {
+      for (int i=0; i<300; i++) new TaskCompletionSource();
+    }`);
+  const waiting = script.invoke('Wait');
+  try {
+    script.invoke('CompleteMany');
+    assert.throws(()=>script.invoke('Many'),/continuation limit/);
+  }
+  finally { script.dispose(); }
+  await assert.rejects(waiting,/disposed/i);
+});
+
 test('WhenAny preserves the winning task identity and does not flatten nested results', async () => {
   const script = await create(`
     async Task<int> Read() {

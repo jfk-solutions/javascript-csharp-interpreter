@@ -397,6 +397,56 @@ test('slice patterns match nested lists, empty arrays and string segments',()=>{
   assert.equal(run('return "hello" is [\'h\',.. "ell",\'o\'];'),true);
 });
 
+test('patterns share reads across alternatives and skip discarded properties, elements and slices',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class Probe {
+      public int Reads;
+      public Probe Child { get { Reads++; return this; } }
+      public int Count => 4;
+      public int this[int index] { get { Reads++; return index; } }
+      public int[] Slice(int start, int count) { Reads++; return [1,2]; }
+      public void Deconstruct(out int a, out int b) { Reads++; a = 1; b = 2; }
+    }
+    class Demo {
+      int Run() {
+        var p = new Probe();
+        if (p is not ({ Child.Count: 1 } or { Child.Count: 4, Child.Child: _ })) return -1;
+        if (p is not ([_, 2, .. _] or [_, 1, .. _])) return -2;
+        if (p is not (Probe(0, _) or Probe(1, _))) return -3;
+        return p.Reads;
+      }
+    }
+  `,'Demo');
+  assert.equal(instance.invoke('Run'),3);
+});
+
+test('slice captures copy array structs and retain shared storage for managed spans',()=>{
+  assert.equal(counters(`
+    Counter[] values = [s, s];
+    if (values is [_, ..var copy]) copy[0].Increment();
+    Span<int> buffer = stackalloc[] { 1, 2, 3 };
+    if (buffer is [1, .. { Length: 2 } rest]) rest[0] = 9;
+    return $"{values[1].N} {buffer[1]}";
+  `),'1 9');
+});
+
+test('recursive tuple patterns preserve declared element types through renamed labels',()=>{
+  assert.equal(run(`
+    (long A,(ulong B,int C) Pair) p = (1L,(2UL,3));
+    (long X,(ulong Y,int Z) Nested) q = p;
+    return q is (X: var x, Nested: (var y, 3)) &&
+      x.GetType() == typeof(long) && y.GetType() == typeof(ulong);
+  `),true);
+});
+
+test('boxed string and character constants stay distinct in patterns',()=>{
+  assert.equal(run(`
+    object c = 'a';
+    object s = "a";
+    return c is 'a' && c is not "a" && s is "a" && s is not 'a';
+  `),true);
+});
+
 test('named positional patterns compose with property subpatterns',()=>{
   const instance = new CSharpInterpreter().create(`
     record Sample(int Id, int[] Values);

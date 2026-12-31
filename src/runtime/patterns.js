@@ -3,6 +3,8 @@ import { deconstruction } from './deconstruction.js';
 import { simple, typeArguments } from './types.js';
 import { scalarType } from './generics.js';
 import { decimalOp, isDecimal } from '../decimal.js';
+import { spanAccess } from './spans.js';
+import { isTuple } from './tuples.js';
 
 const sequences = new Set([
   'List','IList','IReadOnlyList','Span','ReadOnlySpan','IEnumerable','ICollection',
@@ -33,9 +35,9 @@ export function patterns(p,evaluate) {
   // Keep bindings provisional until the whole pattern succeeds. A failed
   // alternative must leave no names behind for the following alternative.
   const patternCells = new WeakSet();
-  function match(pattern,value,locals,sourceType,declaredType = sourceType) {
+  function match(pattern,value,locals,sourceType,declaredType = sourceType,cache = {}) {
     const staged = scope(locals);
-    if (!matches(pattern,value,staged,sourceType,declaredType)) return false;
+    if (!matches(pattern,value,staged,sourceType,declaredType,cache)) return false;
     for (const [name,cell] of staged.bindings) {
       if (locals.bindings.has(name) && !patternCells.has(locals.bindings.get(name)))
         throw new Error('Duplicate local ' + name);
@@ -45,28 +47,46 @@ export function patterns(p,evaluate) {
     return true;
   }
 
-  function deconstruct(value,items) {
+  // Share each path's reads across alternatives of one match. Distinct
+  // paths to the same object may still have different side effects.
+  function cached(parent,key,read) {
+    const children = parent.children ??= new Map();
+    if (!children.has(key)) children.set(key,read());
+    return children.get(key);
+  }
+  function readField(field,element) {
+    return {value:field.get(),type:field.boxedType ?? field.type ?? element,declared:field.type ?? element};
+  }
+  function deconstruct(value,items,sourceType) {
     const declared = fields(value,items.length,items);
     if (declared) return declared;
     const pair = p.deconstruct(value);
     if (pair) return pair.values.length===items.length ?
       pair.values.map((v,i)=>({get:()=>v,type:pair.types[i]})) : undefined;
     if (Array.isArray(value) && value.length !== items.length) return;
-    return items.map((sub,i)=>member(value,sub.label ?? 'Item'+(i+1),{optional:true}));
+    return items.map((sub,i)=>member(value,(!isTuple(value) && sub.label) || 'Item'+(i+1),
+      {optional:true,receiverType:sourceType}));
   }
 
-  function sliceOf(value,index,count) {
-    if (typeof value === 'string') return value.slice(index,index+count);
+  function sliceOf(value,index,count,type,span) {
+    if (span) return {value:span.slice(index,count),type:span.type};
+    if (typeof value === 'string') return {value:value.slice(index,index+count),type:'string'};
     if (!Array.isArray(value)) {
-      const slice = member(value,'Slice',{call:true,optional:true});
-      if (slice) return slice.get()(index,count);
+      const slice = member(value,'Slice',{call:true,optional:true,receiverType:type});
+      if (slice) {
+        const hint = {};
+        const result = p.call(slice.get(),[index,count],[],hint);
+        return {value:result,type:hint.type ?? scalarType(result) ?? type};
+      }
     }
     const items = [];
+    const element = itemType(type);
     for (let j=0; j<count; j++) {
       tick();
-      items.push(member(value,index+j,{index:true}).get());
+      items.push(p.copyValue(member(value,index+j,{index:true}).get(),element));
     }
-    return items;
+    if (element) Object.defineProperty(items,Symbol.for('csharp.arrayType'),{value:element+'[]'});
+    return {value:items,type};
   }
   function compare(pattern,value,locals,sourceType,declaredType) {
     const op = pattern.kind === 'constant' ? '==' : pattern.op;
@@ -87,13 +107,13 @@ export function patterns(p,evaluate) {
       )) return false;
       return decimalOp(op,value,constant);
     }
-    if (boxed && (typeof value === 'number' || typeof value === 'bigint') &&
+    if (boxed && ['number','bigint','string'].includes(typeof value) &&
         simple(sourceType) !== simple(hint.type ?? scalarType(constant))) return false;
     if (op === '==' && Number.isNaN(value) && Number.isNaN(constant)) return true;
     return binary(op,value,constant,format);
   }
 
-  function matches(pattern,value,locals,sourceType,declaredType = sourceType) {
+  function matches(pattern,value,locals,sourceType,declaredType = sourceType,cache = {}) {
     tick();
     // Test a union's payload for case patterns, retaining the wrapper when
     // the pattern explicitly requests the union itself or its Value property.
@@ -111,61 +131,70 @@ export function patterns(p,evaluate) {
     if (isDecimal(value)) sourceType = 'decimal';
     else if (!sourceType || ['object','dynamic','var'].includes(simple(sourceType)))
       sourceType = scalarType(value) ?? sourceType;
-    const test = node=>matches(node,value,locals,sourceType,declaredType);
+    const test = node=>matches(node,value,locals,sourceType,declaredType,cache);
     switch (pattern.kind) {
       case 'discard': return true;
       case 'constant': case 'relational': return compare(pattern,value,locals,sourceType,declaredType);
       case 'and':
         // The right side sees the type narrowed by the left pattern.
-        return test(pattern.left) && matches(pattern.right,value,locals,sourceType,narrowedType(pattern.left) ?? declaredType);
-      case 'or': return match(pattern.left,value,locals,sourceType,declaredType) || test(pattern.right);
-      case 'not': return !matches(pattern.pattern,value,scope(locals),sourceType,declaredType);
+        return test(pattern.left) && matches(pattern.right,value,locals,sourceType,narrowedType(pattern.left) ?? declaredType,cache);
+      case 'or': return match(pattern.left,value,locals,sourceType,declaredType,cache) || test(pattern.right);
+      case 'not': return !matches(pattern.pattern,value,scope(locals),sourceType,declaredType,cache);
       case 'list': {
         if (value == null) return false;
-        const length = (member(value,'Length',{optional:true}) ?? member(value,'Count',{optional:true}))?.get();
+        const span = spanAccess(value,sourceType);
+        const length = span?.length ?? cached(cache,'#length',()=>
+          (member(value,'Length',{optional:true}) ?? member(value,'Count',{optional:true}))?.get());
         if (!Number.isSafeInteger(length) || length < 0) return false;
         const rest = pattern.items.findIndex(n=>n.kind === 'slice');
         const element = itemType(sourceType);
         const extra = length - pattern.items.length;
         if (rest < 0 ? extra !== 0 : extra < -1) return false;
         for (const [i,sub] of pattern.items.entries()) {
+          if (sub.kind==='discard') continue;
           if (sub.kind === 'slice') {
             if (i !== rest) throw new Error('More than one slice pattern');
+            if (sub.pattern?.kind==='discard') continue;
             if (sub.pattern || sub.binding && sub.binding !== '_') {
-              const slice = sliceOf(value,i,extra+1);
-              if (sub.pattern && !matches(sub.pattern,slice,locals,sourceType)) return false;
-              if (sub.binding && sub.binding !== '_') declare(locals,sub.binding,slice,sourceType);
+              const slice = cached(cache,'#slice'+i+':'+extra,()=>sliceOf(value,i,extra+1,sourceType,span));
+              if (sub.pattern && !matches(sub.pattern,slice.value,locals,slice.type,slice.type,slice)) return false;
+              if (sub.binding && sub.binding !== '_') declare(locals,sub.binding,slice.value,slice.type);
             }
           } else {
             const pos = rest >= 0 && i > rest ? i+extra : i;
-            const field = member(value,pos,{index:true});
-            if (!matches(sub,field.get(),locals,field.boxedType ?? field.type ?? element,field.type ?? element)) return false;
+            const field = cached(cache,pos,()=>readField(span ? span.at(pos) :
+              member(value,pos,{index:true,receiverType:sourceType}),element));
+            if (!matches(sub,field.value,locals,field.type,field.declared,field)) return false;
           }
         }
         break;
       }
       case 'positional': {
         if (value == null || pattern.name && !isType(value,pattern.name,sourceType)) return false;
-        const fields = deconstruct(value,pattern.items);
+        const fields = cached(cache,'#tuple'+pattern.items.length,()=>deconstruct(value,pattern.items,sourceType));
         if (!fields) return false;
         for (const [i,sub] of pattern.items.entries()) {
-          const field = fields[i];
-          if (!field || !matches(sub,field.get(),locals,field.boxedType ?? field.type,field.type)) return false;
+          if (sub.kind==='discard') continue;
+          if (!fields[i]) return false;
+          const field = cached(fields,i,()=>readField(fields[i]));
+          if (!matches(sub,field.value,locals,field.type,field.declared,field)) return false;
         }
         break;
       }
       case 'property': case 'type':
         if (value == null || pattern.name && !isType(value,pattern.name,sourceType)) return false;
         for (const {key,pattern:sub} of pattern.properties ?? []) {
-          let current = value, currentType = sourceType, fieldType = declaredType;
-          for (const part of key.split('.')) {
+          let current = value, currentType = pattern.name ?? sourceType, entry = cache;
+          const parts = key.split('.');
+          for (const [i,part] of parts.entries()) {
             if (current == null) return false;
-            const field = member(current,part,{receiverType:currentType});
-            current = field.get();
-            currentType = field.boxedType ?? field.type;
-            fieldType = field.type;
+            if (i===parts.length-1 && sub.kind==='discard') break;
+            entry = cached(entry,part,()=>readField(spanAccess(current,currentType)?.member(part) ??
+              member(current,part,{receiverType:currentType})));
+            current = entry.value;
+            currentType = entry.type;
           }
-          if (!matches(sub,current,locals,currentType,fieldType)) return false;
+          if (sub.kind!=='discard' && !matches(sub,current,locals,currentType,entry.declared,entry)) return false;
         }
         break;
       case 'var': break;

@@ -98,6 +98,65 @@ test('collection expressions can start either conditional branch', () => {
   assert.deepEqual(m.body.expr.no.items,[]);
 });
 
+test('switch, list and slice patterns retain undesignated array and generic types', () => {
+  const [values, lists] = parse(`class C {
+    public object Payload;
+    int Values(object x) => x switch {
+      int?[] => 1,
+      System.Collections.Generic.List<int> => 2,
+      C { Payload: (int[] or string[]) } => 3,
+      _ => 0
+    };
+    bool Lists(object[] xs) => xs is [int[], .. object[]] or [.. [string[], _]];
+  }`).classes[0].methods.map(m => m.body.expr);
+  assert.equal(values.arms[0].pattern.name, 'int?[]');
+  assert.equal(values.arms[1].pattern.kind, 'type');
+  assert.equal(values.arms[1].pattern.name, 'System.Collections.Generic.List<int>');
+  const alternatives = values.arms[2].pattern.properties[0].pattern;
+  assert.equal(alternatives.left.name, 'int[]');
+  assert.equal(alternatives.right.name, 'string[]');
+  assert.equal(lists.pattern.left.items[0].name, 'int[]');
+  assert.equal(lists.pattern.left.items[1].pattern.name, 'object[]');
+  assert.equal(lists.pattern.right.items[0].pattern.items[0].name, 'string[]');
+});
+
+test('constant patterns keep arithmetic after names, casts and grouped operands', () => {
+  const [product, shift, checked, choices] = parse(`class C {
+    const int Mask = 4;
+    bool Product(int x) => x is Mask * 2 + 1;
+    bool Shift(int x) => x is (C.Mask + 1) >> 1;
+    bool Checked(int x) => x is checked(Mask * 2) + 1;
+    int Choices(int x) => x switch {
+      ((1 + 2) * 3) - 1 => 1,
+      unchecked((byte)300) => 2,
+      _ => 0
+    };
+  }`).classes[0].methods.map(m => m.body.expr);
+  assert.equal(product.pattern.expr.left.op, '*');
+  assert.equal(product.pattern.expr.op, '+');
+  assert.equal(shift.pattern.expr.op, '>>');
+  assert.equal(shift.pattern.expr.left.op, '+');
+  assert.equal(checked.pattern.expr.left.op, 'checked');
+  assert.equal(choices.arms[0].pattern.expr.left.op, '*');
+  assert.equal(choices.arms[1].pattern.expr.op, 'unchecked');
+});
+
+test('bitwise constants in nested patterns stop at combinators and outer boolean operators', () => {
+  const [grouped, list, arms] = parse(`class C {
+    const int A = 1, B = 2;
+    bool Grouped(int x, bool flag) => x is (A | B) && flag;
+    bool List(int[] xs) => xs is [A | B or 0, .. [A & B]];
+    int Arms(int x) => x switch { A | B => 3, (B ^ A) + 1 => 4, _ => 0 };
+  }`).classes[0].methods.map(m => m.body.expr);
+  assert.equal(grouped.op, '&&');
+  assert.equal(grouped.left.pattern.expr.op, '|');
+  assert.equal(list.pattern.items[0].kind, 'or');
+  assert.equal(list.pattern.items[0].left.expr.op, '|');
+  assert.equal(list.pattern.items[1].pattern.items[0].expr.op, '&');
+  assert.equal(arms.arms[0].pattern.expr.op, '|');
+  assert.equal(arms.arms[1].pattern.expr.left.op, '^');
+});
+
 test('stack allocation and pointer operations stay distinct from safe member access', () => {
   const [m] = parse(`class C {
     void M() {

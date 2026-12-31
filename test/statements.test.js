@@ -424,3 +424,100 @@ test('switch guards and exception filters invoke implicit bool conversions in th
   `);
   assert.equal(instance.invoke('Run'),'4 4');
 });
+
+test('async enumerators own their parameters and share only the receiver', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Threading.Tasks;
+    class App {
+      int reads;
+      async IAsyncEnumerable<int> Stream(int n) {
+        reads++;
+        yield return await Task.FromResult(++n);
+        yield return ++n;
+      }
+      int Reads() => reads;
+    }`);
+  const sequence = instance.invoke('Stream',10);
+  const a = sequence.GetAsyncEnumerator(), b = sequence.GetAsyncEnumerator();
+  assert.equal(instance.invoke('Reads'),0);
+  assert.deepEqual(await Promise.all([a.MoveNextAsync(),b.MoveNextAsync()]),[true,true]);
+  assert.deepEqual([a.Current,b.Current],[11,11]);
+  await a.DisposeAsync();
+  assert.equal(await b.MoveNextAsync(),true);
+  assert.equal(b.Current,12);
+  assert.equal(instance.invoke('Reads'),2);
+});
+
+test('async iterator methods returning an enumerator honor the host budget across calls', async () => {
+  const instance = script(`
+    async IAsyncEnumerator<int> Stream() { while (true) yield return 7; }
+    int Reset() => 0;
+  `,{maxSteps:80});
+  const it = instance.invoke('Stream');
+  assert.equal(await it.MoveNextAsync(),true);
+  assert.equal(it.Current,7);
+  await assert.rejects(async () => {
+    for (let n=0;n<100;n++) {
+      instance.invoke('Reset');
+      await it.MoveNextAsync();
+    }
+  },/Step limit/);
+});
+
+test('yield return uses the element target type, copies structs and preserves lexical dispatch', () => {
+  const instance = new CSharpInterpreter().create(`
+    struct Point { public int X; }
+    class Base {
+      protected int Read() => 3;
+      IEnumerable<Point> Points(Point point) {
+        yield return new() { X = Read() };
+        yield return point;
+        point.X++;
+        yield return point;
+      }
+      public int Run() {
+        var source = Points(new Point { X = 5 });
+        var total = 0;
+        for (int i=0;i<2;i++) {
+          var e = source.GetEnumerator();
+          e.MoveNext();
+          total += e.Current.X;
+          e.MoveNext();
+          e.MoveNext();
+          total += e.Current.X;
+        }
+        return total;
+      }
+    }
+    class Child : Base { new int Read() => 12; }
+  `,'Child');
+  assert.equal(instance.invoke('Run'),18);
+});
+
+test('list mutation invalidates the next foreach step, including after await', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Threading.Tasks;
+    class App {
+      int Sync(bool stop) {
+        var items = new List<int> { 1 };
+        try {
+          foreach (var i in items.AsReadOnly()) {
+            items.Clear();
+            if (stop) break;
+          }
+        } catch (InvalidOperationException) { return 1; }
+        return 2;
+      }
+      async Task<int> Async() {
+        var items = new List<int> { 1 };
+        try {
+          foreach (var i in items) items[0] = await Task.FromResult(i);
+        } catch (InvalidOperationException) { return 3; }
+        return 4;
+      }
+    }`);
+  assert.equal(instance.invoke('Sync',false),1);
+  assert.equal(instance.invoke('Sync',true),2);
+  assert.equal(await instance.invoke('Async'),3);
+});

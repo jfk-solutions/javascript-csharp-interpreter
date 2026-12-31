@@ -518,7 +518,13 @@ export function expressions(p) {
   function expression(min = 1, beforeColon = 0) {
     const location = p.location?.();
     enter();
-    let left = primary(min,beforeColon);
+    const result = expressionTail(primary(min,beforeColon),min,beforeColon);
+    leave();
+    if (location) result.location ??= location;
+    return result;
+  }
+
+  function expressionTail(left, min, beforeColon) {
     for (let chain = 0; ; chain++) {
       if (chain > 256) fail('Expression length limit exceeded');
       const spaced = peek() === '?' && peek(1) === '.';
@@ -576,8 +582,6 @@ export function expressions(p) {
         left = {kind:rank === 1 ? 'assign' : 'binary', op, left, right};
       }
     }
-    leave();
-    if (location) left.location ??= location;
     return left;
   }
 
@@ -599,9 +603,15 @@ export function expressions(p) {
     }, true);
     return {kind:'list', items, binding:binding()};
   }
-  function simplePattern(isTest, beforeColon) {
+  function continuesConstant(min) {
+    const op = peek();
+    if (op === 'with' && peek(1) !== '{') return false;
+    return operators.get(op) >= min || (op === '<' || op === '>') && peek(1) === op;
+  }
+  function simplePattern(isTest, beforeColon, constantMin) {
     if (take('_')) return {kind:'discard'};
-    if (peek() === 'nameof' && peek(1) === '(') return {kind:'constant',expr:expression(11)};
+    if (['nameof','checked','unchecked'].includes(peek()) && peek(1) === '(')
+      return {kind:'constant',expr:expression(constantMin)};
     if (peek() === '(') {
       // Parentheses can also enclose a cast in a constant pattern, or
       // introduce the element type of an array of tuples.
@@ -609,19 +619,21 @@ export function expressions(p) {
       next();
       const cast = attempt(() => castType(true));
       reset(start);
-      if (cast) return {kind:'constant',expr:expression(11)};
+      if (cast) return {kind:'constant',expr:expression(constantMin)};
       const tuple = attempt(() => {
         const name = arraySuffix(type({nullable:false}),true,beforeColon);
         return name.endsWith(']') ? name : null;
       });
       if (tuple) return {kind:'type',name:tuple,binding:binding()};
     }
-    if (take('not')) return {kind:'not', pattern:pattern(3, isTest, beforeColon)};
+    if (take('not')) return {kind:'not', pattern:pattern(3, isTest, beforeColon, constantMin)};
     if (peek() === 'var' && (identifier(peek(1)) || peek(1) === '(')) { next(); return designation(); }
     if (['<', '>', '<=', '>='].includes(peek())) return {kind:'relational', op:next(), expr:expression(11)};
     if (take('[')) return listPattern();
     const prefix = mark();
-    const name = identifier() ? attempt(() => arraySuffix(type({nullable:false}),true,beforeColon)) : null;
+    // Multiplication can follow a constant name. A pointer is not a pattern
+    // type, so do not consume its '*' while speculating here.
+    const name = identifier() ? attempt(() => arraySuffix(type({nullable:false,pointer:false}),true,beforeColon)) : null;
     if (take('{')) {
       const properties = list('}', () => {
         let key = id();
@@ -635,22 +647,36 @@ export function expressions(p) {
       const items = list(')', () => {
         const label = identifier() && peek(1) === ':' ? id() : null;
         if (label) expect(':');
-        const item = pattern(1, isTest);
+        const item = pattern(1, isTest, undefined, 2);
         if (label) item.label = label;
         return item;
       });
-      if (!name && items.length === 1) return items[0];
+      if (!name && items.length === 1) {
+        const item = items[0];
+        // A grouped constant may be only the left operand, e.g. (A+1)*2.
+        // Continue from its parsed tree to avoid reparsing nested groups.
+        if (continuesConstant(constantMin)) {
+          if (item.kind === 'constant')
+            return {kind:'constant',expr:expressionTail(item.expr,constantMin,0)};
+          if (item.kind === 'type' && !item.binding) {
+            reset(prefix);
+            return {kind:'constant',expr:expression(constantMin)};
+          }
+        }
+        return item;
+      }
       if (peek() === '{')
         return {kind:'and', left:{kind:'positional', name, items}, right:pattern(3, isTest)};
       return {kind:'positional', name, items, binding:binding()};
     }
-    if (name) {
+    if (name && !continuesConstant(constantMin)) {
       const key = binding();
-      if (key || isTest || primitive.test(name) || name === 'nint' || name === 'nuint')
+      if (key || isTest || primitive.test(name) || name === 'nint' || name === 'nuint' ||
+          name.endsWith(']') || name.endsWith('>'))
         return {kind:'type', name, binding:key};
     }
     reset(prefix);
-    return {kind:'constant', expr:expression(11)};
+    return {kind:'constant', expr:expression(constantMin)};
   }
   function designation() {
     if (take('_')) return {kind:'discard'};
@@ -661,14 +687,16 @@ export function expressions(p) {
     leave();
     return {kind:'positional',items};
   }
-  function pattern(min = 1, isTest = false, beforeColon) {
+  // An ungrouped 'is' operand ends before equality and bitwise operators.
+  // Switch arms, grouped patterns and subpatterns admit them in constants.
+  function pattern(min = 1, isTest = false, beforeColon, constantMin = isTest ? 11 : 2) {
     enter();
-    let left = simplePattern(isTest, beforeColon);
+    let left = simplePattern(isTest, beforeColon, constantMin);
     for (let chain = 0; ; chain++) {
       if (chain > 256) fail('Pattern length limit exceeded');
       const rank = peek() === 'and' ? 2 : peek() === 'or' ? 1 : 0;
       if (rank < min) break;
-      left = {kind:next(), left, right:pattern(rank + 1, isTest, beforeColon)};
+      left = {kind:next(), left, right:pattern(rank + 1, isTest, beforeColon, constantMin)};
     }
     leave();
     return left;

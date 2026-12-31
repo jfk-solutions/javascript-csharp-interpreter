@@ -6,6 +6,73 @@ import { CSharpInterpreter } from '../src/index.js';
 const { globals, classes, member } = system();
 const method = (value, name) => member(value, name).get();
 
+test('String.CopyTo and TryCopyTo respect UTF-16 offsets and check bounds before writing', () => {
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Probe {
+      string Copy() {
+        var buffer = "----".ToCharArray();
+        if (!(buffer is char[]) || buffer is string[] || "abcde".TryCopyTo(buffer)) return "invalid";
+        "A😀Z".CopyTo(1,buffer,1,2);
+        var first = new string(buffer);
+        "xy".CopyTo(buffer);
+        if (!"a".TryCopyTo(buffer)) return "short";
+        return first + new string(buffer,0,2);
+      }
+      bool Invalid() {
+        var buffer = "abc".ToCharArray();
+        try { "xy".CopyTo(0,buffer,2,2); }
+        catch (ArgumentOutOfRangeException) { return new string(buffer) == "abc"; }
+        return false;
+      }
+    }`, 'Probe');
+  assert.equal(instance.invoke('Copy'),'-😀-ay');
+  assert.equal(instance.invoke('Invalid'),true);
+});
+
+test('String enumerators clone and reset independently with invalid Current outside traversal', () => {
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Probe {
+      string Read() {
+        var it = "abc".GetEnumerator();
+        it.MoveNext();
+        var clone = (CharEnumerator)it.Clone();
+        it.MoveNext();
+        string text = "" + it.Current + clone.Current;
+        it.Reset();
+        while (it.MoveNext()) text += it.Current;
+        try { return text + it.Current; }
+        catch (InvalidOperationException) { return text; }
+      }
+    }`, 'Probe');
+  assert.equal(instance.invoke('Read'),'baabc');
+});
+
+test('String casing, hash comparisons and Unicode normalization', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Text;
+    using System.Globalization;
+    class Probe {
+      string[] Names() {
+        var tr = CultureInfo.GetCultureInfo("tr-TR");
+        return new[] { "İıiIßﬀΣΣ".ToLowerInvariant(), "İıiIßﬀΣΣ".ToUpperInvariant(),
+            "İıiI".ToLower(tr), "İıiI".ToUpper(tr), "ﬀ".Normalize(NormalizationForm.FormKC),
+            "é".Normalize(NormalizationForm.FormD) };
+      }
+      bool Hash() => "ab".GetHashCode(StringComparison.OrdinalIgnoreCase) == StringComparer.OrdinalIgnoreCase.GetHashCode("AB")
+          && "ab".GetHashCode() == string.GetHashCode("ab".AsSpan()) && "ab".GetTypeCode() == TypeCode.String;
+    }`, 'Probe');
+  assert.deepEqual(instance.invoke('Names'),['İıiißﬀσσ','İıIIßﬀΣΣ','iıiı','İIİI','ff','e\u0301']);
+  assert.equal(instance.invoke('Hash'),true);
+  assert.equal(method('e\u0301','Normalize')(),'é');
+  assert.equal(method('é','IsNormalized')(2),false);
+  assert.equal(method('😀','IsNormalized')(),true);
+  assert.throws(() => method('\ud800','Normalize')(), e => e.value.Name === 'ArgumentException');
+  assert.throws(() => method('x','Normalize')(3), e => e.value.Name === 'ArgumentException');
+});
+
 test('Guid parses all standard formats and preserves canonical strings at the host boundary', () => {
   const instance = new CSharpInterpreter().create(`
     using System;
@@ -121,6 +188,8 @@ test('String.Split handles count, overlapping separators and trimmed empty field
           StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
       string[] Overlap() => "a::b".Split(new string[]{":","::"}, StringSplitOptions.None);
       string[] Chars() => "a,b;c".Split(',', ';');
+      string[] NullText() => "a b".Split((string)null, StringSplitOptions.None);
+      string[] NullChars() => "a b".Split((char[])null, StringSplitOptions.None);
     }`);
   assert.deepEqual(script.invoke('Keep',0), []);
   assert.deepEqual(script.invoke('Keep',1), ['a;;b;c']);
@@ -128,6 +197,8 @@ test('String.Split handles count, overlapping separators and trimmed empty field
   assert.deepEqual(script.invoke('Trim'), ['a','b::c']);
   assert.deepEqual(script.invoke('Overlap'), ['a','','b']);
   assert.deepEqual(script.invoke('Chars'), ['a','b','c']);
+  assert.deepEqual(script.invoke('NullText'), ['a b']);
+  assert.deepEqual(script.invoke('NullChars'), ['a','b']);
 });
 
 test('String slicing, comparison, line endings and composite formatting support CLR overloads', () => {

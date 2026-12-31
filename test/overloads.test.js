@@ -7,6 +7,72 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('equivalent generic signatures prefer nested array and constructed parameters', t=>{
+  const script = create(`
+    class Box<T> {}
+    string Pick<T>(T arg) => "outer";
+    string Pick<T>(T[] arg) => "array";
+    string Pick<T>(T[][] arg) => typeof(T).Name;
+    string Read<T>(Box<Box<T>> arg) => typeof(T).Name;
+    string Read<T>(Box<T> arg) => "box";
+    string Read<T>(T arg) => "outer";
+    string Run() => Pick(new int[0][]) + Read(new Box<Box<bool>>());
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int32Boolean');
+});
+
+test('generic specificity follows inherited interfaces and named argument order', t=>{
+  const script = create(`
+    interface ISource<T> {}
+    class Box<T> {}
+    class Base<T> : ISource<Box<T[]>> {}
+    class Values : Base<long> {}
+    string Read<T>(ISource<T> arg, int id) => "source";
+    string Read<T>(ISource<Box<T>> arg, int id) => "box";
+    string Read<T>(ISource<Box<T[]>> arg, int id) => typeof(T).Name;
+    string Run() => Read(id: 1, arg: new Values());
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int64');
+});
+
+test('generic specificity cannot offset a less specific parameter elsewhere', t=>{
+  const script = create(`
+    int Pick<T,U>(T[] a, U b) => 1;
+    int Pick<T,U>(U a, T[] b) => 2;
+    int Run() => Pick(new int[0], new int[0]);
+  `);
+  t.after(()=>script.dispose());
+  assert.throws(()=>script.invoke('Run'),/Ambiguous method invocation/);
+});
+
+test('generic collection candidates require compatible element types and allow covariance', t=>{
+  const script = create(`
+    class Parent {}
+    class Child : Parent {}
+    string Read(IEnumerable<string> arg) => "string";
+    string Read<T>(IEnumerable<T> arg) => typeof(T).Name;
+    string Pick(IEnumerable<Parent> arg) => "parent";
+    string Pick(object arg) => "object";
+    string Run() => Read(new int[0]) + Pick(new Child[0]) + Pick(new bool[0]);
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int32parentobject');
+});
+
+test('extension overloads compare the original generic receiver shapes',t=>{
+  const script = new CSharpInterpreter().create(`
+    static class Extensions {
+      public static string Describe<T>(this IEnumerable<T> values) => "flat";
+      public static string Describe<T>(this IEnumerable<T[]> values) => typeof(T).Name;
+    }
+    class Sample { string Run() => (new int[0][]).Describe(); }
+  `, 'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int32');
+});
+
 test('null selects the most specific reference target without running initializers', t=>{
   const script = create(`
     class Base { static Base() { Missing(); } }

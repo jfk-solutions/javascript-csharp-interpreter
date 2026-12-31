@@ -1,5 +1,5 @@
 import { locatedGenerator } from './locations.js';
-import { isDeferred, iterate } from '../clr/sequence.js';
+import { isDeferred, iterate, listStates } from '../clr/sequence.js';
 import { Thrown } from './errors.js';
 import { aliasCell, bind as bindParameters, select } from './bindings.js';
 import { simple } from './types.js';
@@ -134,7 +134,7 @@ export function statements(p) {
   }
 
   function* iterable(source, rank = source?.[Symbol.for('csharp.dimensions')]?.length ?? 1) {
-    if (isDeferred(source)) {
+    if (isDeferred(source) || listStates.has(source)) {
       yield* iterate(source,tick);
     } else if (source instanceof Map) {
       yield* Map.prototype.entries.call(source);
@@ -169,7 +169,7 @@ export function statements(p) {
       const element = itemType(hint.type) ?? itemType(source?.[Symbol.for('csharp.arrayType')]);
       if (element) node = {...node,type:element};
     }
-    if (node.modifier && (!Array.isArray(source) || source[Symbol.for('csharp.dimensions')]))
+    if (node.modifier && (!Array.isArray(source) || listStates.has(source) || source[Symbol.for('csharp.dimensions')]))
       throw new TypeError('Expected single-dimensional array for reference iteration');
     for (let value of node.modifier ? Array.prototype.keys.call(source) : iterable(source)) {
       const iteration = scope(locals);
@@ -305,10 +305,13 @@ export function statements(p) {
         return yield* execute(node.body,inner);
       }
       case 'fixed': case 'unsafe': throw new Error('Unsupported unsafe statement');
-      case 'yield':
+      case 'yield': {
         if (!node.expr) return {flow:'yieldBreak'};
-        yield evaluate(node.expr,locals);
+        const hint = {};
+        const value = evaluate(node.expr,locals,locals.yields,hint);
+        yield p.implicit(value,locals.yields,hint.type,false);
         break;
+      }
       default: throw new Error('Unsupported statement: ' + node.kind);
     }
   }

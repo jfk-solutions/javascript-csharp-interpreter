@@ -17,6 +17,27 @@ test('Unicode names, number boundaries, operators and UTF-16 offsets', () => {
   assert.throws(() => tokenize('\\u0020'), SyntaxError);
 });
 
+test('a conditional before a fractional literal or open range keeps the dot with its operand', () => {
+  assert.deepEqual(tokenize('ok?.5e+2f:.25m'), [
+    {text:'ok',index:0}, {text:'?',index:2}, {text:'.5e+2f',index:3},
+    {text:':',index:9}, {text:'.25m',index:10}, {text:'',index:14},
+  ]);
+  assert.deepEqual(words('ok?..^2:1..'), ['ok','?','..','^','2',':','1','..']);
+  assert.deepEqual(words('obj?._2 ?? obj?.@class'), ['obj','?.','_2','??','obj','?.','@class']);
+  const [fraction, range, text] = parse([
+    'class C {',
+    '  decimal A(bool ok) => ok?.5m:.2m;',
+    '  System.Range B(bool ok) => ok?..^2:1..;',
+    '  string D(bool ok) => $"{(ok?.5:.2):F2}";',
+    '}',
+  ].join('\n')).classes[0].methods.map(method => method.body.expr);
+  assert.equal(fraction.yes.decimalText, '.5');
+  assert.equal(range.yes.left, null);
+  assert.equal(range.yes.right.op, '^');
+  assert.equal(text.parts[0].expr.yes.value, .5);
+  assert.equal(text.parts[0].format, 'F2');
+});
+
 test('escaped keywords stay identifiers and format controls do not change their value', () => {
   assert.deepEqual(words('\\u0069f \\u0061sync @\\u0063lass a\u200cb'),
     ['@if', '@async', '@class', '@ab']);

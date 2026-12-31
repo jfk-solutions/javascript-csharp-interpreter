@@ -1,4 +1,4 @@
-import {convert, simple, typeArguments} from './types.js';
+import {convert, simple, typeArguments, typePath} from './types.js';
 import {canonical,nullableSyntax,projection,scalarType,widening} from './generics.js';
 import {scriptAssignable} from './assignability.js';
 import {isReference} from './references.js';
@@ -80,10 +80,32 @@ function betterNumericTarget(a,b) {
     : widening.get(a.type)?.has(b.type) || signedPreference.get(a.type)?.includes(b.type);
 }
 
-function collectionTarget(source,target) {
-  if (!source || !target.includes('<')) return false;
+function referenceElement(source,target,isType,depth = 0) {
+  if (source === target) return true;
+  if (depth >= 64) throw new RangeError('Collection conversion depth limit');
+  if (valueType(source,isType) || valueType(target,isType)) return false;
+  if (target === 'object') return true;
+  if (source.endsWith('[]') && target.endsWith('[]'))
+    return referenceElement(source.slice(0,-2),target.slice(0,-2),isType,depth+1);
+  const nested = collectionTarget(source,target,isType,depth+1);
+  if (nested !== undefined) return nested;
+  const lookup = isType.lookupType;
+  return !!lookup && scriptAssignable(lookup(source),lookup(target),lookup);
+}
+
+// Undefined means no known projection. False means a known interface
+// with incompatible arguments, even if the underlying JS array matches.
+function collectionTarget(source,target,isType,depth = 0) {
+  if (!source || !target.endsWith('>')) return;
   const parts = projection(simple(target),source);
-  return parts && parts.join(',') === typeArguments(target).join(',');
+  if (!parts) return;
+  const args = typeArguments(target);
+  if (parts.length !== args.length) return false;
+  if (parts.every((type,i)=>type === args[i])) return true;
+  if (parts.length === 1 && (source.endsWith('[]') ||
+      ['IEnumerable','IReadOnlyList','IReadOnlyCollection'].includes(simple(target))))
+    return referenceElement(parts[0],args[0],isType,depth);
+  return false;
 }
 
 // For two applicable reference conversions C# prefers the target convertible
@@ -92,13 +114,9 @@ function referenceTarget(x,y,isType) {
   if (x.definition || y.definition)
     return scriptAssignable(x.definition,y.definition,isType.lookupType);
   if (x.type.endsWith('[]') && y.type.endsWith('[]')) {
-    const a = x.target.slice(0,-2), b = y.target.slice(0,-2);
-    if (valueType(a,isType)) return false;
-    if (simple(b) === 'object') return true;
-    const lookup = isType.lookupType;
-    return lookup && scriptAssignable(lookup(a),lookup(b),lookup);
+    return referenceElement(x.target.slice(0,-2),y.target.slice(0,-2),isType);
   }
-  return collectionTarget(x.type,y.type);
+  return collectionTarget(x.type,y.type,isType);
 }
 
 // simple() deliberately returns the open type name for CLR dispatch. Binding
@@ -161,7 +179,9 @@ function conversion(value,source,target,isType,hint,nullableSource,nullableTarge
   }
   // Distinct closed instantiations of the same generic type are not
   // interchangeable. In particular, both may be backed by JS arrays.
-  if (source?.includes('<') && type.includes('<') && simple(source) === simple(type) &&
+  const projected = !definition ? collectionTarget(source,type,isType) : undefined;
+  if (projected === false) return;
+  if (!projected && source?.includes('<') && type.includes('<') && simple(source) === simple(type) &&
       source !== type) return;
   if (value != null && typeof value === 'object' && type !== 'object' && type !== 'dynamic' &&
       !isType(value,target) && !source) {
@@ -192,7 +212,7 @@ function conversion(value,source,target,isType,hint,nullableSource,nullableTarge
     return;
   }
   if (type === 'string' && source === 'char') return;
-  if (!definition && collectionTarget(source,type)) return 1;
+  if (projected) return 1;
   if (isType(value,target)) return 1;
   if (type === 'string' || type === 'bool' || type === 'DateTime' || type.endsWith('[]')) return;
   // A concrete script conversion target must not fall through as an erased
@@ -266,7 +286,7 @@ export function candidate(method,args,names,isType,scriptType) {
       else sourceTypes[index] = sourceType;
     }
     const type = bindingType(target);
-    conversions.push({rank,type,target,definition,nullable:nullableTarget,implicitIn:readOnly && !mode});
+    conversions.push({rank,type,target,definition,index,nullable:nullableTarget,implicitIn:readOnly && !mode});
     let bound = value;
     if (readOnly && !mode && source === type && nullableSource === nullableTarget && isReference(hint?.location))
       bound = hint.location;
@@ -288,6 +308,35 @@ export function candidate(method,args,names,isType,scriptType) {
   }
   if (params.some((p,i)=>!supplied.has(i) && !p.init)) return;
   return {method,values,supplied,conversions,expanded,sourceTypes,isType,defaults:supplied.size < params.length};
+}
+
+// When inference produced equivalent parameter lists, compare their original
+// declarations. Box<T[]> is more specific than Box<U> even when U = int[].
+// Match by argument position so named calls and expanded params work too.
+function moreSpecific(a,b) {
+  const left = a.template, right = b.template;
+  if (!left || !right) return false;
+  function formal(method,selection,index) {
+    const p = method.parameters[selection.conversions[index].index];
+    return nullableSyntax(selection.expanded && p.modifier === 'params' ? elementType(p.type) : p.type);
+  }
+  const pending = a.conversions.map((_,i)=>[formal(left,a,i),formal(right,b,i)]);
+  let wins = false;
+  while (pending.length) {
+    const [x,y] = pending.pop();
+    const xParam = left.generic.includes(x), yParam = right.generic.includes(y);
+    if (xParam && !yParam) return false;
+    if (yParam && !xParam) wins = true;
+    if (xParam || yParam) continue;
+    const suffix = x.match(/(?:\[,*\]|\?)$/)?.[0];
+    if (suffix && y.endsWith(suffix)) {
+      pending.push([x.slice(0,-suffix.length),y.slice(0,-suffix.length)]);
+    } else if (x.includes('<') && y.includes('<')) {
+      const xs = typePath(x).flatMap(p=>p.args), ys = typePath(y).flatMap(p=>p.args);
+      if (xs.length === ys.length) xs.forEach((part,i)=>pending.push([part,ys[i]]));
+    }
+  }
+  return wins;
 }
 
 // Compare each argument independently. A better conversion on one argument
@@ -316,6 +365,7 @@ function better(a,b) {
   if (a.expanded && a.method.parameters.length !== b.method.parameters.length)
     return a.method.parameters.length > b.method.parameters.length;
   if (a.defaults !== b.defaults) return !a.defaults;
+  if (genericA && moreSpecific(a,b)) return true;
   return betterMode && !worseMode;
 }
 

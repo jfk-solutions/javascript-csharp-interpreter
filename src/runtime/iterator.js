@@ -1,34 +1,48 @@
 import { deferred } from '../clr/sequence.js';
 import { cell } from './bindings.js';
+import { typeArguments } from './types.js';
 
 // Parameters are captured on invocation, then copied for each enumeration.
 // The receiver and the enclosing scope of a local function remain shared.
-export function iteratorBody(p, body, locals) {
-  const parameters = Array.from(locals.bindings, ([name,ref]) => [name,ref.type,ref.get()]);
-  const sequence = deferred(function* enumerate() {
-    const frame = p.scope(locals.parent,locals.receiver);
-    frame.result = locals.result;
-    frame.checked = locals.checked;
-    for (const [name,type,value] of parameters) frame.bindings.set(name,cell(value,type));
-
-    // Inside a script, charge each step to the active caller. A host starting
-    // an enumeration gets one budget shared across all next/return calls.
-    let resumeHost;
-    function advance(fn) {
-      if (p.running()) return p.resume(fn);
-      if (resumeHost) return resumeHost(fn);
-      return p.run(() => {
-        resumeHost = p.capture();
-        return fn();
-      });
+export function iteratorFrames(p, locals) {
+  const parameters = Array.from(locals.bindings, ([name,ref]) => [name,ref.type,ref.get(),ref.boxedType]);
+  const yields = typeArguments(locals.result ?? '')[0] ?? 'object';
+  return () => {
+    const frame = {...locals,bindings:new Map(),yields};
+    for (const [name,type,value,boxedType] of parameters) {
+      const binding = cell(p.copyValue(value,type),type,p.convert);
+      binding.boxedType = boxedType;
+      frame.bindings.set(name,binding);
     }
+    return frame;
+  };
+}
 
-    const iterator = p.execute(body,frame);
+export function iteratorRunner(p) {
+  // Inside a script, charge each step to the active caller. A host starting
+  // an enumeration gets one budget shared across all next/return calls.
+  let resumeHost;
+  return function advance(fn) {
+    if (p.running()) return p.resume(fn);
+    if (resumeHost) return resumeHost(fn);
+    return p.run(() => {
+      resumeHost = p.capture();
+      return fn();
+    });
+  };
+}
+
+export function iteratorBody(p, body, locals) {
+  const createFrame = iteratorFrames(p,locals);
+  const sequence = deferred(function* enumerate() {
+
+    const advance = iteratorRunner(p);
+    let iterator;
     let suspended = false;
     try {
       for (;;) {
         suspended = false;
-        const step = advance(() => iterator.next());
+        const step = advance(() => (iterator ??= p.execute(body,createFrame())).next());
         if (step.done) return;
         suspended = true;
         yield step.value;

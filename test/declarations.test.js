@@ -556,6 +556,37 @@ test('ref field rebinding and referent writability are independent', () => {
   assert.deepEqual(type.methods.map(m=>m.readonlyReturn),[false,true,true]);
 });
 
+test('required partial properties can have nested tuple and tuple-array types', () => {
+  const [settings] = parse(`
+    public partial class Settings {
+      public required partial (int X, int Y) Origin { get; set; }
+      public required partial (string Key, (int Low, int High) Range)[] Limits { get; init; }
+    }
+    public partial class Settings {
+      public required partial (int X, int Y) Origin { get => field; set => field = value; }
+      public required partial (string Key, (int Low, int High) Range)[] Limits {
+        get => field;
+        init => field = value;
+      }
+    }
+  `).classes;
+  assert.deepEqual(settings.fields.map(f=>f.type),['(int,int)','(string,(int,int))[]']);
+  assert.ok(settings.fields.every(f=>f.required && f.partial && f.get && f.set));
+  assert.ok(settings.fields[1].initOnly);
+  assert.equal(settings.methods.length,0);
+});
+
+test('contextual modifier pairs can still be an alias and a method name', () => {
+  const [type] = parse(`
+    using async = System.Int32;
+    class Example {
+      public async partial(int x, int y) => x + y;
+      public async safe((int X, int Y) value) { return value.X; }
+    }
+  `).classes;
+  assert.deepEqual(type.methods.map(m=>[m.result,m.name]),[['async','partial'],['async','safe']]);
+});
+
 test('extension blocks allow semicolon bodies, trailing semicolons and extern accessor declarations', () => {
   const [type] = parse(`
     static class Extensions {

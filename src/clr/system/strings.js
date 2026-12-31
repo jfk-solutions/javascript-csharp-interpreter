@@ -330,6 +330,40 @@ function equals(a, b, mode) {
   return a === b || (typeof a === 'string' && typeof b === 'string' && normalize(a, mode) === normalize(b, mode));
 }
 
+// Exact numeric hash codes are runtime-specific. Use the same UTF-16 key
+// as Equals so every comparer gives equal strings the same hash.
+function stringHash(value,mode) {
+  if (value == null) throw new Thrown({Name:'ArgumentNullException', Message:'Missing string'});
+  const key = normalize(value,mode);
+  let hash = 2166136261;
+  for (let i=0;i<key.length;i++) hash = Math.imul(hash ^ key.charCodeAt(i),16777619);
+  return hash;
+}
+
+function unicodeNormalized(s,form = 1) {
+  const name = form === 1 ? 'NFC' : form === 2 ? 'NFD' : form === 5 ? 'NFKC' : form === 6 ? 'NFKD' : null;
+  if (!name || /[\uD800-\uDFFF]/u.test(s))
+    throw new Thrown({Name:'ArgumentException', Message:'Invalid normalization form or Unicode sequence'});
+  return checked(s.normalize(name));
+}
+
+// .NET applies simple case mappings, retaining the number of UTF-16 units.
+// Full-string JS casing can expand ligatures and contextually map final sigma.
+function changeCase(s,upper,culture) {
+  if (culture === null) throw new Thrown({Name:'ArgumentNullException',Message:'Missing culture'});
+  const name = culture && Object.getOwnPropertyDescriptor(culture,'Name')?.value;
+  const turkic = typeof name === 'string' && /^(tr|az)(-|$)/i.test(name);
+  if (!turkic && /^[\x00-\x7f]*$/.test(s)) return upper ? s.toUpperCase() : s.toLowerCase();
+  return s.replace(/./gsu, ch => {
+    if (ch === 'i' && upper && turkic) return 'İ';
+    if (ch === 'I' && !upper && turkic) return 'ı';
+    if (ch === 'İ' && !upper) return name ? 'i' : ch;
+    if (ch === 'ı' && upper && !name) return ch;
+    const mapped = upper ? ch.toUpperCase() : ch.toLowerCase();
+    return mapped.length === ch.length ? mapped : ch;
+  });
+}
+
 function compare(a, b, mode) {
   if (a == null || b == null) return a == null ? (b == null ? 0 : -1) : 1;
   const left = normalize(a, mode), right = normalize(b, mode);
@@ -360,6 +394,7 @@ export const StringComparer = Object.freeze(Object.fromEntries(
     const comparer = Object.freeze({
       Equals: (a, b) => equals(a, b, mode),
       Compare: (a, b) => compare(a, b, mode),
+      GetHashCode: value => stringHash(value,mode),
     });
     comparerKeys.set(comparer, value => value == null ? null : normalize(value, mode));
     return [name, comparer];
@@ -396,7 +431,7 @@ export function strings(tick) {
     IsNullOrWhiteSpace: s => s == null || (typeof s === 'string' && /^\p{White_Space}*$/u.test(s)),
     Equals: equals, CompareOrdinal: (...args) => compareStrings(true, ...args),
     Compare: (...args) => compareStrings(false, ...args),
-    Copy: value => normalize(value),
+    Copy: value => normalize(value), GetHashCode:stringHash,
     Join: (...args) => args.length === 4 && isArray(args[1]) ? joinRange(tick, ...args) : join(tick, ...args),
     Concat: (...args) => join(tick, '', ...args), Format: composite,
   });
@@ -429,6 +464,8 @@ function trim(text, chars, left, right, tick) {
 }
 
 function split(s, tick, types, separator, ...args) {
+  // A null string separator matches nothing. A null array selects whitespace.
+  if (separator == null && /^(?:System\.)?[sS]tring\??$/.test(types[0])) separator = '';
   if (args.length && typeof separator === 'string' && args.every(x => typeof x === 'string')) {
     separator = [separator, ...args];
     args = [];
@@ -519,13 +556,57 @@ function search(s, tick, reverse, any, types, value, ...args) {
   return index < 0 ? -1 : lo + index;
 }
 
+function typedArray(items,type) {
+  Object.defineProperty(items,Symbol.for('csharp.arrayType'),{value:type});
+  return items;
+}
+
+function copyCharacters(s,tick,tryCopy,...args) {
+  const span = args.length === 1;
+  const [start,target,offset,count] = span ? [0,args[0] ?? [],0,s.length] : args;
+  if (target == null) throw new Thrown({Name:'ArgumentNullException',Message:'Missing destination array'});
+  if (!Array.isArray(target)) throw new TypeError('Expected a character array');
+  if (![start,offset,count].every(n => Number.isInteger(n) && n >= 0) || start + count > s.length ||
+      offset + count > target.length) {
+    if (tryCopy) return false;
+    throw new Thrown({Name:span ? 'ArgumentException' : 'ArgumentOutOfRangeException', Message:'Invalid copy range'});
+  }
+  for (let i=0;i<count;i++) {
+    tick();
+    if (!Object.hasOwn(target,offset+i)) throw new RangeError('Missing array element');
+    target[offset+i] = s[start+i];
+  }
+  if (tryCopy) return true;
+}
+
+function charEnumerator(s,tick,index = -1) {
+  return Object.freeze({
+    get Current() {
+      if (index < 0 || index >= s.length)
+        throw new Thrown({Name:'InvalidOperationException',Message:'Enumerator is outside the sequence'});
+      return s[index];
+    },
+    MoveNext() {
+      tick();
+      if (index < s.length) index++;
+      return index < s.length;
+    },
+    Reset() { index = -1; },
+    Clone:() => charEnumerator(s,tick,index),
+    Dispose() { index = s.length; s = ''; },
+  });
+}
+
 export function stringMember(s, key, tick, newLine = '\n') {
   checked(s);
   if (key === 'IndexOf' || key === 'LastIndexOf' || key === 'IndexOfAny' || key === 'LastIndexOfAny') {
     const find = search.bind(null, s, tick, key.startsWith('Last'), key.endsWith('Any'));
     return withArgumentTypes(find.bind(null, []), find);
   }
-  if (key === 'Split') return withArgumentTypes(split.bind(null, s, tick, []), split.bind(null, s, tick));
+  if (key === 'Split') {
+    const parts = (types,...args) => typedArray(split(s,tick,types,...args),'string[]');
+    return withArgumentTypes(parts.bind(null,[]),parts);
+  }
   const substring = (start, count) => MemoryExtensions.AsSpan(s, start, count);
   function padding(c = ' ') {
     if (typeof c !== 'string' || c.length !== 1) throw new TypeError('Expected a character');
@@ -534,17 +615,25 @@ export function stringMember(s, key, tick, newLine = '\n') {
   const members = {
     Length: s.length,
     Clone: () => s,
+    GetTypeCode: () => 18,
+    GetHashCode: mode => stringHash(s,mode),
+    GetEnumerator: () => charEnumerator(s,tick),
+    Normalize: form => unicodeNormalized(s,form),
+    IsNormalized: form => unicodeNormalized(s,form) === s,
+    CopyTo: (...args) => copyCharacters(s,tick,false,...args),
+    TryCopyTo: target => copyCharacters(s,tick,true,target),
     Equals: withArgumentTypes((other, mode) => equals(s, other, mode),
       ([type],other,mode) => !guidType(type) && equals(s, other, mode)),
     CompareTo: other => compare(s, other),
     Contains: (value, mode) => normalize(s, mode).includes(normalize(value, mode)),
     StartsWith: (value, mode) => normalize(s, mode).startsWith(normalize(value, mode)),
     EndsWith: (value, mode) => normalize(s, mode).endsWith(normalize(value, mode)),
-    Substring: substring, AsSpan: substring, ToCharArray: (...args) => substring(...args).split(''),
+    Substring: substring, AsSpan: substring, ToCharArray: (...args) => typedArray(substring(...args).split(''),'char[]'),
     Trim: (...chars) => trim(s, chars, true, true, tick),
     TrimStart: (...chars) => trim(s, chars, true, false, tick),
     TrimEnd: (...chars) => trim(s, chars, false, true, tick),
-    ToLower: () => checked(s.toLowerCase()), ToUpper: () => checked(s.toUpperCase()),
+    ToLower: culture => changeCase(s,false,culture), ToUpper: culture => changeCase(s,true,culture),
+    ToLowerInvariant: () => changeCase(s,false), ToUpperInvariant: () => changeCase(s,true),
     PadLeft: (width, c) => s.padStart(size(width), padding(c)),
     PadRight: (width, c) => s.padEnd(size(width), padding(c)),
     Remove(start, count) {
@@ -581,7 +670,5 @@ export function stringMember(s, key, tick, newLine = '\n') {
       });
     },
   };
-  members.ToLowerInvariant = members.ToLower;
-  members.ToUpperInvariant = members.ToUpper;
   if (Object.hasOwn(members, key)) return members[key];
 }

@@ -171,7 +171,7 @@ export function text(context = {}) {
   const Encoding = encodings(tick);
   const { Join } = strings(tick);
   return {
-    globals: { Encoding },
+    globals: { Encoding, NormalizationForm: Object.freeze({FormC:1,FormD:2,FormKC:5,FormKD:6}) },
     classes: { StringBuilder: (...args) => {
       const builder = StringBuilder(args,tick,Join,environment?.newLine);
       owners.set(builder,context);

@@ -73,3 +73,69 @@ test('script overloads use typed arrays and round-trip slices into caller buffer
     '} }', 'T');
   assert.equal(instance.invoke('Run'), '😀:4:2:Byte[]:Char[]');
 });
+
+function fixture(t,body,options) {
+  const instance = new CSharpInterpreter(options).create('using System; class Sample {'+body+'}','Sample');
+  t.after(()=>instance.dispose());
+  return instance;
+}
+
+test('Base64 offset, CRLF formatting, character arrays and typed decoded bytes',t=>{
+  const sample = fixture(t,`
+    string Lines(byte[] source) => Convert.ToBase64String(source, 1, 58, Base64FormattingOptions.InsertLineBreaks);
+    string Slice() {
+      char[] destination = new char[6];
+      int count = Convert.ToBase64CharArray(new byte[] {4,65,66,2},1,2,destination,1);
+      var decoded = Convert.FromBase64CharArray(destination,1,count);
+      return count + ":" + Convert.ToHexString(decoded) + ":" + Convert.ToBase64String(decoded);
+    }
+    bool Valid() => Convert.FromBase64String(" YQ== ").GetType() == typeof(byte[]);
+  `);
+  assert.equal(sample.invoke('Lines',Array(59).fill(0)),'A'.repeat(76)+'\r\nAA==');
+  assert.equal(sample.invoke('Slice'),'4:4142:QUI=');
+  assert.equal(sample.invoke('Valid'),true);
+});
+
+test('Try codecs support managed span slices and reset out counts on failure',t=>{
+  const sample = fixture(t,`
+    bool Check() {
+      Span<byte> data = stackalloc byte[5];
+      Span<char> text = stackalloc char[6];
+      if (!Convert.TryFromBase64String("AP8B",data.Slice(1),out int length) || length != 3) return false;
+      if (!Convert.TryToBase64Chars(data.Slice(1,3),text,out int n) || n != 4) return false;
+      if (!Convert.TryFromBase64Chars(text.Slice(0,n),data,out int count) || count != 3) return false;
+      if (Convert.TryFromBase64String("bad",data,out count) || count != 0) return false;
+      if (Convert.TryToHexString(data,text,out n) || n != 0) return false;
+      return Convert.TryToHexStringLower(data.Slice(0,3),text,out n)
+        && n == 6 && text[2] == 'f' && Convert.FromHexString(text)[1] == 255;
+    }
+  `);
+  assert.equal(sample.invoke('Check'),true);
+});
+
+test('BitConverter spans, character codes, byte ranges and floating-point bit patterns',t=>{
+  const sample = fixture(t,`
+    string Render() {
+      Span<byte> bytes = stackalloc byte[5];
+      if (!BitConverter.TryWriteBytes(bytes.Slice(1),0x1234ABCD)) return "";
+      if (BitConverter.TryWriteBytes(bytes,1L)) return "";
+      return BitConverter.ToString(bytes.ToArray(),1,4);
+    }
+    bool Check() => BitConverter.ToChar(BitConverter.GetBytes('Ω'),0) == 'Ω'
+      && BitConverter.SingleToUInt32Bits(-1f) == 0xBF800000U
+      && BitConverter.Int32BitsToSingle(1065353216) == 1f
+      && BitConverter.DoubleToUInt64Bits(-1.0) == 0xBFF0000000000000UL
+      && BitConverter.Int64BitsToDouble(4607182418800017408L) == 1.0;
+  `);
+  assert.equal(sample.invoke('Render'),'CD-AB-34-12');
+  assert.equal(sample.invoke('Check'),true);
+});
+
+test('byte encoders reject accessors and charge work against the step budget',t=>{
+  const sample = fixture(t,'string Encode(byte[] b) => BitConverter.ToString(b);',{maxSteps:50});
+  let touched = false;
+  const data = Object.defineProperty([],0,{get(){ touched=true; return 42; }});
+  assert.throws(()=>sample.invoke('Encode',data),/Expected a byte/);
+  assert.equal(touched,false);
+  assert.throws(()=>sample.invoke('Encode',Array(100).fill(1)),/limit/i);
+});

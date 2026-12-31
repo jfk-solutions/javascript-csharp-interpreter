@@ -6,6 +6,8 @@ import { compact, fit64 } from '../integer.js';
 import { decimal, decimalOp, isDecimal } from '../decimal.js';
 import { equality } from './linq-equality.js';
 import { linqOperators } from './linq-operators.js';
+import { keyedAggregates } from './linq-keyed.js';
+import { pairTypes } from './key-value-pair.js';
 
 const identity = item => item;
 const ordering = new WeakMap();
@@ -203,12 +205,13 @@ export function linq(runtime) {
         return {...read(staticMethod(key,call)),result(hints) {
           call.receiverType = hints[0]?.type;
           call.innerType = hints[1]?.type;
+          call.seedType = hints[2]?.type;
           return resultOf(key,call.types?.[0] ?? sequenceElement(null,call.receiverType),hints[1]);
         }};
       }
       return;
     }
-    if (!isSequence(value)) return;
+    if (!isSequence(value)) return pairTypes(value) && generic.member(value,key,context);
     const lookup = lookups.get(value);
     if (lookup) {
       if (key === 'Count' && !context.call) return read(lookup.groups.size);
@@ -218,6 +221,7 @@ export function linq(runtime) {
     const ref = generic.member(value,key,context) ?? method(methods(value,call),key);
     if (ref && extensions.has(key)) ref.result = hints => {
       call.innerType = hints[0]?.type;
+      call.seedType = hints[1]?.type;
       return resultOf(key,context.types?.[0] ?? elementTypes.get(value) ??
         sequenceElement(value,context.receiverType),hints[0]);
     };
@@ -380,30 +384,48 @@ export function linq(runtime) {
       }),element);
     }
 
-    function join(inner, outerKey, innerKey, project, grouped, comparer) {
+    function join(inner, outerKey, innerKey, project, mode, comparer) {
       if (inner == null) throw error('ArgumentNullException','Missing inner sequence');
+      if (!isSequence(inner)) throw new TypeError('Expected inner sequence');
+      for (const selector of [outerKey,innerKey,project]) {
+        if (selector == null) throw error('ArgumentNullException','Missing join selector');
+        if (typeof selector !== 'function') throw new TypeError('Expected join selector');
+      }
       const comparison = equality(comparer,runtime);
       const innerType = context.types?.[1] ?? elementTypes.get(inner) ?? sequenceElement(inner,context.innerType);
-      outerKey = typedLambda(outerKey,element);
+      const grouped = mode === 'group', reversed = mode === 'right';
+      // A right join enumerates the right sequence first, buffering the left.
+      // The result selector still receives the original argument order.
+      const innerItems = () => values(inner,innerType);
+      const [drive,buffer,key,bufferKey,driveType,bufferType] = reversed
+        ? [innerItems,items,innerKey,outerKey,innerType,element]
+        : [items,innerItems,outerKey,innerKey,element,innerType];
+      const select = typedLambda(key,driveType);
+      const output = context.types?.[3] ?? selectorType(project,element);
       project = typedLambda(project,element,grouped && innerType ? 'IEnumerable<'+innerType+'>' : innerType);
-      return query(function* () {
+      return typed(query(function* () {
         let groups;
         const canonical = comparison.keys();
-        const empty = typed([],innerType);
-        for (const item of items()) {
+        const empty = Object.freeze(typed([],bufferType));
+        for (const item of drive()) {
           // Don't start the inner iterator until an outer item exists. An
           // ordinary join can stop immediately when there are no usable keys.
-          groups ??= group(values(inner,innerType),innerKey,canonical,innerType,identity,true);
-          if (!grouped && !groups.size) return;
-          const key = canonical(normalized(outerKey(item)),false);
-          const matches = groups.get(key) ?? empty;
+          groups ??= group(buffer(),bufferKey,canonical,bufferType,identity,true,context.types?.[2]);
+          if (mode === 'inner' && !groups.size) return;
+          const matches = groups.get(canonical(normalized(select(item)),false)) ?? empty;
           if (grouped) yield project(item, matches);
-          else for (const match of values(matches,innerType)) yield project(item, match);
+          else if (!matches.length && mode !== 'inner') {
+            const missing = bufferType ? defaultValue(bufferType) : null;
+            yield reversed ? project(missing,item) : project(item,missing);
+          } else for (const match of values(matches,bufferType))
+            yield reversed ? project(match,item) : project(item,match);
         }
-      });
+      }),output);
     }
 
     return {
+      ...keyedAggregates({runtime,context,items,element,query,typed,selectorType,normalized,
+        pair:generic.classes.KeyValuePair}),
       ...linqOperators({items,values,query,typed,element,fallbackValue,callTypes:context.types,
         seedType:()=>context.innerType,copyValue,typedLambda,keySet,orderingComparer,orderingKey,compareOrdered}),
       Any(predicate) {
@@ -459,8 +481,10 @@ export function linq(runtime) {
           }
         });
       },
-      Join: (inner, left, right, project, comparer) => join(inner, left, right, project, false, comparer),
-      GroupJoin: (inner, left, right, project, comparer) => join(inner, left, right, project, true, comparer),
+      Join: (inner, left, right, project, comparer) => join(inner, left, right, project, 'inner', comparer),
+      GroupJoin: (inner, left, right, project, comparer) => join(inner, left, right, project, 'group', comparer),
+      LeftJoin: (inner, left, right, project, comparer) => join(inner, left, right, project, 'left', comparer),
+      RightJoin: (inner, left, right, project, comparer) => join(inner, left, right, project, 'right', comparer),
       Order: comparer => order(identity, false, comparer),
       OrderDescending: comparer => order(identity, true, comparer),
       OrderBy: (selector, comparer) => order(selector, false, comparer),
@@ -566,5 +590,5 @@ export function linq(runtime) {
   }
   const extensions = new Set(Object.keys(methods([],{})));
   for (const key of extensions) Enumerable[key] = staticMethod(key,{});
-  return { globals: { Enumerable: Object.freeze(Enumerable) }, member, index };
+  return { globals: { Enumerable: Object.freeze(Enumerable) }, member, index, deconstruct:generic.deconstruct };
 }

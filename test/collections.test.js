@@ -106,6 +106,76 @@ test('LinkedList traversal observes step limits and copies structs without expos
   assert.throws(() => instance.invoke('Inject'), /does not belong/);
 });
 
+test('List capacity grows independently of count and survives removals until trimmed', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Example {
+      int[] Run() {
+        var a = new List<int>(2) { 1, 2 };
+        int initial = a.Capacity;
+        a.Insert(1, 5);
+        int grown = a.Capacity;
+        int reserved = a.EnsureCapacity(13);
+        a.RemoveRange(1, 2);
+        int afterRemove = a.Capacity;
+        a.TrimExcess();
+        int trimmed = a.Capacity;
+        a.Capacity = 2;
+        a.AddRange(new[] { 2, 3, 4, 5, 6 });
+        var matches = a.FindAll(x => x % 2 == 0);
+        return new[] { initial, grown, reserved, afterRemove, trimmed, a.Count, a.Capacity,
+          a.GetRange(0, 3).Capacity, matches.Capacity, matches.Find(x => x < 0) };
+      }
+    }`);
+  assert.deepEqual(instance.invoke('Run'), [2, 4, 13, 13, 1, 6, 6, 3, 4, 0]);
+});
+
+test('List logical capacity validates inputs without reserving host memory', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Example {
+      int Run() {
+        var a = new List<int>();
+        int failures = 0;
+        try { new List<int>(-1); } catch (ArgumentOutOfRangeException) { failures++; }
+        try { a.EnsureCapacity(-1); } catch (ArgumentOutOfRangeException) { failures++; }
+        try { a.FindAll(null); } catch (ArgumentNullException) { failures++; }
+        try { a.ForEach(null); } catch (ArgumentNullException) { failures++; }
+        a.EnsureCapacity(100000000);
+        a.Add(2);
+        try { a.Capacity = 0; } catch (ArgumentOutOfRangeException) { failures++; }
+        if (a.Capacity != 100000000) return -1;
+        a.Clear();
+        a.TrimExcess();
+        return failures * 10 + a.Capacity;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 50);
+});
+
+test('List enumerators detect mutations and allow independent capacity changes', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Example {
+      int Run() {
+        var items = new List<int> { 2, 3 };
+        var it = items.GetEnumerator();
+        items.EnsureCapacity(12);
+        int total = 0;
+        while (it.MoveNext()) total += it.Current;
+        it.Dispose();
+        var another = items.AsReadOnly().GetEnumerator();
+        items[0] = 4;
+        try { another.MoveNext(); } catch (InvalidOperationException) { total += 10; }
+        try { items.ForEach(i => items.Remove(i)); } catch (InvalidOperationException) { total += 20; }
+        return total;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 35);
+});
+
 test('List range insertion snapshots its own source and copies sliced storage', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;

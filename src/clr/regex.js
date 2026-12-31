@@ -3,12 +3,14 @@ import { registerFormatter } from './system/strings.js';
 
 const RegexOptions = Object.freeze({ None:0, IgnoreCase:1, Compiled:8 });
 const word = ch => ch !== undefined && /[\p{L}\p{Mn}\p{Nd}\p{Pc}]/u.test(ch);
+const groupCollections = new WeakMap();
 
 // Compile a limited pattern into a Thompson NFA. Each state is visited at most
 // once per input position, even for nested repetitions or ambiguous alternatives.
 function compile(pattern, tick, options) {
   if (pattern.length > 1024) throw new RangeError('Regex pattern limit');
-  let i = 0, states = 0, groups = 0, ignoreCase = Boolean(options & RegexOptions.IgnoreCase);
+  let i = 0, states = 0, unnamed = 0, captures = 0, ignoreCase = Boolean(options & RegexOptions.IgnoreCase);
+  const named = new Map();
   function take(c) {
     if (pattern[i] !== c) return false;
     i++;
@@ -61,22 +63,37 @@ function compile(pattern, tick, options) {
   function atom(depth) {
     if (take('(')) {
       const outer = ignoreCase;
-      let index;
+      let number, name;
       if (take('?')) {
-        if (take('i')) {
-          ignoreCase = true;
-          if (take(')')) return next => next;
+        if (take('<') || take("'")) {
+          const end = pattern[i-1] === '<' ? '>' : "'";
+          const start = i;
+          if (!word(pattern[i]) || /\p{Nd}/u.test(pattern[i])) invalid();
+          while (word(pattern[i])) { tick(); i++; }
+          name = pattern.slice(start,i);
+          if (!take(end)) invalid();
+          if (!named.has(name)) named.set(name,undefined);
+        } else {
+          if (take('i')) {
+            ignoreCase = true;
+            if (take(')')) return next => next;
+          }
+          if (!take(':')) invalid();
         }
-        if (!take(':')) invalid();
-      } else {
-        if (++groups > 64) throw new RangeError('Regex group limit');
-        index = 2 * groups;
-      }
+      } else number = ++unnamed;
+      if ((number || name) && ++captures > 64) throw new RangeError('Regex group limit');
+      const declaration = captures;
       const group = alternatives(depth + 1);
       if (!take(')')) invalid();
       ignoreCase = outer;
-      if (!index) return group;
-      return next => state({ save:index, next:group(state({ save:index+1, next })) });
+      if (!number && !name) return group;
+      return next => {
+        const index = 2 * (number ?? named.get(name));
+        // Nested declarations with the same name share a public group but
+        // must not overwrite each other's pending start position.
+        const open = name ? 2 * captures + 1 + declaration : index;
+        return state({save:open,next:group(state({save:index+1,open,next}))});
+      };
     }
     if (pattern.startsWith('\\b', i) || pattern.startsWith('\\B', i)) {
       const boundary = pattern[i+1] === 'b';
@@ -136,9 +153,17 @@ function compile(pattern, tick, options) {
     } while (take('|'));
     return branches.length === 1 ? branches[0] : next => state({ edges: branches.map(build => build(next)) });
   }
-  const start = pattern ? alternatives(0)({ accept: true }) : { accept:true };
+  const build = pattern ? alternatives(0) : next=>next;
   if (i !== pattern.length) invalid();
-  return {start,groups};
+  // .NET assigns numbers to unnamed groups before named groups, regardless
+  // of declaration order. Resolve names before emitting any NFA states.
+  const names = Array.from({length:unnamed+1},(_,n)=>String(n));
+  for (const name of named.keys()) {
+    named.set(name,names.length);
+    names.push(name);
+  }
+  const numbers = new Map(names.map((name,index)=>[name,index]));
+  return {start:build({accept:true}),groups:names.length-1,names,numbers};
 }
 
 // Priority is leftmost first. On acceptance discard lower-priority paths,
@@ -170,7 +195,8 @@ function search({ start }, input, offset, check, capture) {
           saved[node.save] = i;
           // Paths share immutable tails. Repeating a group must not copy all
           // previous captures every time, or retain captures of losing paths.
-          if (capture === 'history') saved.history = node.save % 2
+          if (node.open !== undefined) saved[node.save-1] = saved[node.open];
+          if (capture === 'history') saved.history = node.open !== undefined
             ? {group:node.save >> 1,start:saved[node.save-1],end:i,previous:slots.history}
             : slots.history;
         }
@@ -206,7 +232,7 @@ const captureTypes = ['Capture','System.Text.RegularExpressions.Capture'];
 const groupTypes = ['Group','System.Text.RegularExpressions.Group',...captureTypes];
 const matchTypes = ['Match','System.Text.RegularExpressions.Match',...groupTypes];
 
-function result(input, slots, count, check, tag) {
+function result(input, slots, program, check, tag) {
   const Groups = [];
   const history = [];
   for (let item = slots?.history; item; item = item.previous) {
@@ -214,17 +240,18 @@ function result(input, slots, count, check, tag) {
     (history[item.group] ??= []).push(captureValue(input,item.start,item.end));
   }
   if (slots) history[0] = [captureValue(input,slots[0],slots[1])];
-  for (let i = 0; i <= (slots ? count : 0); i++) {
+  for (let i = 0; i <= (slots ? program.groups : 0); i++) {
     check();
     const start = slots?.[2*i], end = slots?.[2*i+1];
     const Captures = collection((history[i] ?? []).reverse());
     for (const capture of Captures) tag?.(capture,...captureTypes);
     tag?.(Captures,'CaptureCollection','System.Text.RegularExpressions.CaptureCollection');
-    const group = captureValue(input,start,end,{Success:end !== undefined, Name:String(i), Captures});
+    const group = captureValue(input,start,end,{Success:end !== undefined, Name:program.names[i], Captures});
     tag?.(group,...groupTypes);
     Groups.push(group);
   }
   tag?.(Groups,'GroupCollection','System.Text.RegularExpressions.GroupCollection');
+  groupCollections.set(Groups,program.numbers);
   const match = Object.freeze({...Groups[0],Groups:collection(Groups)});
   tag?.(match,...matchTypes);
   registerFormatter(match,()=>match.Value);
@@ -264,7 +291,7 @@ function split(program,input,check,count = 0,start = 0) {
   // Captured delimiters are returned but do not consume the split count.
   for (const slots of scan(program,input,check,start,count-1,true)) {
     add(copied,slots[0]);
-    for (let i = 2; i < slots.length; i += 2)
+    for (let i = 2; i <= 2*program.groups; i += 2)
       if (slots[i+1] !== undefined) add(slots[i],slots[i+1]);
     copied = slots[1];
   }
@@ -287,7 +314,7 @@ function replace(program,input,replacement,check,tag,count = -1,startAt = 0) {
     append(input.slice(copied,start));
     copied = end;
     if (evaluator) {
-      append(replacement(result(input,slots,program.groups,check,tag)) ?? '');
+      append(replacement(result(input,slots,program,check,tag)) ?? '');
       continue;
     }
     for (let i = 0; i < replacement.length; i++) {
@@ -298,6 +325,17 @@ function replace(program,input,replacement,check,tag,count = -1,startAt = 0) {
       if (token === '$') { append('$'); i++; continue; }
       let group;
       if (token === '&') { group = 0; i++; }
+      else if (token === '{') {
+        let end = i+2;
+        while (word(replacement[end])) { check(); end++; }
+        if (replacement[end] !== '}') { append('$'); continue; }
+        const key = replacement.slice(i+2,end);
+        group = /^[0-9]+$/.test(key) ? Number(key) : program.numbers.get(key);
+        if (group > program.groups) group = undefined;
+        if (group === undefined) append(replacement.slice(i,end+1));
+        i = end;
+        if (group === undefined) continue;
+      }
       else if (token && /[0-9]/.test(token)) {
         const from = i;
         while (i+1 < replacement.length && /[0-9]/.test(replacement[i+1])) { check(); i++; }
@@ -337,17 +375,22 @@ export function regex({ tick, tag }) {
       },
       Match(input,start = 0) {
         const check = budget(input);
-        return result(input,search(program,input,position(input,start),check,'history'),program.groups,check,tag);
+        return result(input,search(program,input,position(input,start),check,'history'),program,check,tag);
       },
       Matches(input,start = 0) {
         const check = budget(input);
         const matches = collection(Array.from(scan(program,input,check,start,-1,'history'),
-          slots=>result(input,slots,program.groups,check,tag)));
+          slots=>result(input,slots,program,check,tag)));
         tag?.(matches,'MatchCollection','System.Text.RegularExpressions.MatchCollection');
         return matches;
       },
       Split:(input,count,start) => split(program,input,budget(input),count,start),
       Replace:(input,replacement,count,start) => replace(program,input,replacement,budget(input),tag,count,start),
+      GetGroupNames:()=>program.names.slice(),
+      GetGroupNumbers:()=>Array.from(program.numbers.values()),
+      GroupNumberFromName:name=>program.numbers.get(name) ?? -1,
+      GroupNameFromNumber:number=>Number.isInteger(number) && number >= 0 && number <= program.groups
+        ? program.names[number] : '',
     });
   }
   const methods = Object.freeze({
@@ -357,5 +400,18 @@ export function regex({ tick, tag }) {
     Split:(input,pattern,options,timeout) => Regex(pattern,options,timeout).Split(input),
     Replace:(input,pattern,replacement,options,timeout) => Regex(pattern,options,timeout).Replace(input,replacement),
   });
-  return { globals:{ Regex:methods, RegexOptions }, classes:{ Regex } };
+  const missing = captureValue('',undefined,undefined,{Success:false,Name:'',Captures:collection([])});
+  tag?.(missing,...groupTypes);
+  return {
+    globals:{ Regex:methods, RegexOptions }, classes:{ Regex },
+    index(target,key) {
+      const numbers = groupCollections.get(target);
+      if (!numbers) return;
+      // Group names are data, including names such as Count and __proto__.
+      // Never use a supplied name as a JavaScript property key.
+      const number = typeof key === 'string' ? numbers.get(key) : key;
+      const value = Number.isInteger(number) && number >= 0 && number < target.length ? target[number] : missing;
+      return {type:'Group',get:()=>value};
+    }
+  };
 }

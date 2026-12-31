@@ -1,4 +1,4 @@
-import { deferred, integer, isArray, iterate, method, read } from './sequence.js';
+import { deferred, integer, isArray, iterate, method, read, listStates as lists } from './sequence.js';
 import { makeKeySelector } from '../runtime/keys.js';
 import { isReference } from '../runtime/references.js';
 import { Thrown } from '../runtime/errors.js';
@@ -10,7 +10,6 @@ import { linkedLists } from './linked-list.js';
 import { keyValuePairs } from './key-value-pair.js';
 import { equality } from './linq-equality.js';
 
-const lists = new WeakSet();
 const setSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
 const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
 const stacks = new WeakMap();
@@ -119,9 +118,23 @@ class KeyedSet extends Set {
   clear() { this.#lookup.clear(); super.clear(); }
 }
 
-export function list(values, legacy = false, copy = identity) {
+// Capacity is logical. Reserving space must never allocate a host array
+// proportional to an untrusted script argument.
+function checkCapacity(size, minimum = 0) {
+  if (!Number.isSafeInteger(size) || size < minimum || size > 0x7fffffff)
+    fail('ArgumentOutOfRangeException', 'Invalid list capacity');
+  return size;
+}
+
+function grow(state, minimum) {
+  if (state.capacity < minimum)
+    state.capacity = Math.max(minimum, Math.min(0x7fffffc7, state.capacity * 2 || 4));
+  return state.capacity;
+}
+
+export function list(values, legacy = false, copy = identity, capacity) {
   const result = Array.from(values, item => copy(item));
-  lists.add(result);
+  lists.set(result, {capacity:capacity ?? result.length, version:0});
   if (legacy) legacyLists.add(result);
   return result;
 }
@@ -361,6 +374,13 @@ export function collections(runtime) {
     }
     if (!lists.has(value) && !views.has(value)) return queues.member(value, key, context);
     if (key === 'Count' && !context.call) return read(value.length);
+    if (legacyLists.has(value) && ['Capacity','EnsureCapacity','TrimExcess'].includes(key)) return;
+    const state = lists.get(value);
+    if (key === 'Capacity' && state && !views.has(value)) return {
+      type:'int', property:true,
+      get:() => state.capacity,
+      set:size => { state.capacity = checkCapacity(size, value.length); }
+    };
     const element = value[Symbol.for('csharp.elementType')] ??
       typeArguments(isType?.hostTypes?.get(value)?.[0] ?? context.receiverType ?? '')[0];
     const copy = item => copyValue(item, element);
@@ -369,14 +389,38 @@ export function collections(runtime) {
       return {
         type: element,
         get: () => copy(value[key]),
-        set: views.has(value) ? undefined : item => { value[key] = copyValue(item); }
+        set: views.has(value) ? undefined : item => { value[key] = copyValue(item); state.version++; }
       };
+    }
+    function verify(version) {
+      if (state.version !== version) fail('InvalidOperationException', 'List changed during enumeration');
+    }
+    if (key === 'GetEnumerator' && state) return read(() => {
+      const version = state.version;
+      let index = 0, current = defaultValue(element);
+      return Object.freeze({
+        get Current() { return copy(current); },
+        MoveNext() {
+          tick();
+          verify(version);
+          if (index < value.length) {
+            current = copy(value[index++]);
+            return true;
+          }
+          current = defaultValue(element);
+          return false;
+        },
+        Dispose() {}
+      });
+    });
+    function callback(fn) {
+      if (fn == null) fail('ArgumentNullException', 'Missing callback');
+      if (typeof fn !== 'function') throw new TypeError('Expected callback');
+      return runtime.typedLambda?.(fn, element) ?? fn;
     }
     function find(predicate, reverse = false, ...bounds) {
       const {start, count} = searchRange(value.length, reverse, ...bounds);
-      if (predicate == null) fail('ArgumentNullException', 'Missing predicate');
-      if (typeof predicate !== 'function') throw new TypeError('Expected predicate');
-      const test = runtime.typedLambda?.(predicate, element) ?? predicate;
+      const test = callback(predicate);
       for (let n = 0; n < count; n++) {
         tick();
         const index = reverse ? start - n : start + n;
@@ -400,16 +444,20 @@ export function collections(runtime) {
         reverse, start, count);
     }
     const indexOf = (item, start, count) => position(false, item, start, count);
-    function getRange(index, count) {
-      const end = range(value.length, index, count);
-      const result = list([], legacyLists.has(value));
-      for (let i = index; i < end; i++) {
-        tick();
-        result.push(copy(value[i]));
-      }
+    function typedList(capacity) {
+      const result = list([], legacyLists.has(value), identity, capacity);
       if (element) {
         Object.defineProperty(result, Symbol.for('csharp.elementType'), {value: element});
         runtime.tag?.(result, 'List<' + element + '>', 'List');
+      }
+      return result;
+    }
+    function getRange(index, count) {
+      const end = range(value.length, index, count);
+      const result = typedList(count);
+      for (let i = index; i < end; i++) {
+        tick();
+        result.push(copy(value[i]));
       }
       return result;
     }
@@ -426,6 +474,8 @@ export function collections(runtime) {
         tick();
         tail.push(value[i]);
       }
+      grow(state, value.length + items.length);
+      state.version++;
       value.length = index;
       for (const item of items) value.push(item);
       for (const item of tail) value.push(item);
@@ -454,8 +504,14 @@ export function collections(runtime) {
       }, key);
     }
     return method({
+      EnsureCapacity: size => grow(state, checkCapacity(size)),
+      TrimExcess() {
+        if (value.length < Math.floor(state.capacity * 0.9)) state.capacity = value.length;
+      },
       Add(item) {
         const index = value.push(copyValue(item)) - 1;
+        grow(state, value.length);
+        state.version++;
         if (legacyLists.has(value)) return index;
       },
       AddRange: source => insertRange(value.length, source),
@@ -476,7 +532,7 @@ export function collections(runtime) {
         }
         return ~low;
       },
-      Clear() { value.length = 0; },
+      Clear() { value.length = 0; state.version++; },
       CopyTo(...args) {
         if (args.length === 4) {
           const [index, target, offset, count] = args;
@@ -484,15 +540,23 @@ export function collections(runtime) {
         }
         return copyTo(value, args[0], args[1] ?? 0);
       },
-      ConvertAll: converter => list(iterate(value, tick), false, item => copyValue(converter(copy(item)))),
+      ConvertAll(converter) {
+        const convert = callback(converter);
+        return list(iterate(value, tick), false, item => copyValue(convert(copy(item))));
+      },
       AsReadOnly() {
         const view = new Proxy(value, {set: () => false, deleteProperty: () => false});
         views.add(view);
+        lists.set(view, state);
         return view;
       },
       Contains: contains(value, item => indexOf(item) >= 0),
       Exists: predicate => find(predicate) >= 0,
-      TrueForAll: predicate => find(item => !predicate(item)) < 0,
+      TrueForAll(predicate) {
+        const test = callback(predicate);
+        for (const item of iterate(value, tick)) if (!test(copy(item))) return false;
+        return true;
+      },
       IndexOf: indexOf,
       LastIndexOf: (item, start, count) => position(true, item, start, count),
       FindIndex: (...args) => findIndex(false, args),
@@ -500,34 +564,46 @@ export function collections(runtime) {
       Find: predicate => match(predicate, false),
       FindLast: predicate => match(predicate, true),
       FindAll(predicate) {
-        const matches = list([]);
-        for (const item of iterate(value, tick)) if (predicate(copy(item))) matches.push(copy(item));
+        const matches = typedList(0), test = callback(predicate);
+        for (const item of iterate(value, tick)) if (test(copy(item))) {
+          matches.push(copy(item));
+          grow(lists.get(matches), matches.length);
+        }
         return matches;
       },
-      Insert(index, item) { value.splice(integer(index, value.length), 0, copyValue(item)); },
+      Insert(index, item) {
+        value.splice(integer(index, value.length), 0, copyValue(item));
+        grow(state, value.length);
+        state.version++;
+      },
       Remove(item) {
         const index = indexOf(item);
         if (index < 0) return false;
         value.splice(index, 1);
+        state.version++;
         return true;
       },
-      RemoveAt(index) { value.splice(integer(index, value.length - 1), 1); },
+      RemoveAt(index) { value.splice(integer(index, value.length - 1), 1); state.version++; },
       RemoveRange(index, count) {
         range(value.length, index, count);
         if (!count) return;
         for (let i = index; i < value.length; i++) tick();
         value.splice(index, count);
+        state.version++;
       },
       RemoveAll(predicate) {
-        const kept = [];
-        for (const item of iterate(value, tick)) if (!predicate(copy(item))) kept.push(item);
+        const kept = [], test = callback(predicate);
+        for (const item of iterate(value, tick)) if (!test(copy(item))) kept.push(item);
         const removed = value.length - kept.length;
+        if (!removed) return 0;
+        state.version++;
         value.length = 0;
         for (const item of kept) value.push(item);
         return removed;
       },
       Reverse(index = 0, count = value.length) {
         const end = range(value.length, index, count);
+        state.version++;
         for (let i = index, j = end - 1; i < j; i++, j--) {
           tick();
           [value[i], value[j]] = [value[j], value[i]];
@@ -543,10 +619,15 @@ export function collections(runtime) {
           sorted.push(value[i]);
         }
         sorted.sort(comparison(comparer));
+        state.version++;
         for (let i = 0; i < sorted.length; i++) value[index + i] = sorted[i];
       },
       ForEach(action) {
-        for (const item of iterate(value, tick)) action(copy(item));
+        const invoke = callback(action), version = state.version;
+        for (const item of iterate(value, tick)) {
+          invoke(copy(item));
+          verify(version);
+        }
       },
       ToArray() {
         const result = Array.from(iterate(value, tick), copy);
@@ -568,7 +649,11 @@ export function collections(runtime) {
     },
     classes: {
       ...linked.classes,
-      List: input => list(contents(input), false, copyValue),
+      List(input) {
+        if (input === null) fail('ArgumentNullException', 'Missing collection');
+        if (typeof input === 'number') return list([], false, copyValue, checkCapacity(input));
+        return list(contents(input), false, copyValue);
+      },
       Dictionary,
       HashSet,
       KeyValuePair: pairs.construct,

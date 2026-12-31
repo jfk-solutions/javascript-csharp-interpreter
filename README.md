@@ -317,12 +317,12 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | Namespace | Available examples |
 | --- | --- |
 | Core `System` | Strings, numeric parsing and conversions, `Math`, `Random`, `DateTime`, `TimeSpan`, `Guid`, `Console`, exceptions, `Array` and `BitConverter` |
-| `System.Collections.Generic`, `System.Linq` | `List<T>`, `LinkedList<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`, `GroupBy`, `ToLookup`, sequence operators and aggregates |
+| `System.Collections.Generic`, `System.Linq` | `List<T>`, `LinkedList<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`, `GroupBy`, `ToLookup`, `CountBy`, `AggregateBy`, `LeftJoin` and `RightJoin` |
 | `System.Text`, `System.Globalization` | `StringBuilder`, UTF-8, ASCII and `CultureInfo.InvariantCulture` |
 | `System.Text.Json`, `System.Text.RegularExpressions`, `System.Xml.Linq` | Selected `JsonSerializer` operations, bounded regex matching, splitting and replacement, in-memory `XDocument.Parse` and attribute updates |
 | `System.IO`, `System.Xml.Serialization` | `StringWriter`, `IOException`, `InvalidDataException` and writing script objects with `XmlSerializer.Serialize`. No file access or XML deserialization |
 | `System.Net.Http`, `System.Net.NetworkInformation` | Text requests through a host callback and read-only interface snapshots supplied by the host |
-| `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult` and `WhenAll` |
+| `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult`, `WhenAll`, `WhenAny` and `TaskCompletionSource<T>` |
 | `System.Timers` | `Timer` with `Elapsed`, `Start`, `Stop`, `AutoReset` and instance cleanup. The `onError` option receives uncaught timer errors. |
 | `System.Reflection` | In-memory descriptions of script types, fields and properties |
 | `System.Threading` | Cooperative cancellation, immediate event polling and single-threaded `Interlocked.Increment` |
@@ -404,7 +404,8 @@ For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ 
 - Signed and unsigned 64-bit integer operations use exact integer arithmetic. Values inside the JavaScript safe integer range use `number`. Wider integers use `bigint`, including in host callbacks and literal syntax nodes. Supply a `bigint` for wide inputs because rounding that has already occurred in a JavaScript number cannot be undone. Native `JSON.stringify` requires a replacer for `bigint`. The interpreter's JSON module can write these values directly. Binary floating-point arithmetic uses JavaScript numbers.
 - The declared receiver type selects hidden methods and virtual calls follow overrides. Type checks, generic binding and overload resolution remain incomplete. `GetMethods` and `GetMethod` expose script metadata for inspection. Reflection cannot invoke methods or inspect arbitrary host objects.
 - Managed `stackalloc` supports explicit `Span<T>` and `ReadOnlySpan<T>` targets with primitive elements. Lifetime analysis is incomplete. Unsafe pointer operations are rejected at execution.
-- LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
+- LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. Each enumeration of a script iterator gets its own parameters, including async iterators. Captured variables and the receiver remain shared. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
+- Regex supports named captures and replacement strings such as `${name}`. Lookarounds, balancing groups and pattern backreferences are unavailable.
 - The package supplies no filesystem, `System.IO.Path`, socket or process access. An application must explicitly register any external service it wants to expose.
 
 ## Limits and host responsibilities

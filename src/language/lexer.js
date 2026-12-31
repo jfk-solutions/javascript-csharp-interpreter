@@ -4,7 +4,8 @@ const horizontal = /[\p{Zs}\t\v\f\u001a\ufeff]/u;
 const word = /@?(?:[_\p{L}\p{Nl}]|\\(?:u[\da-fA-F]{4}|U[\da-fA-F]{8}))(?:[_\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]|\\(?:u[\da-fA-F]{4}|U[\da-fA-F]{8}))*/uy;
 const number = /(?:0[xX](?:_*[\da-fA-F])+|0[bB](?:_*[01])+)(?:[uU][lL]?|[lL][uU]?)?|(?:\d(?:_*\d)*\.\d(?:_*\d)*|\.\d(?:_*\d)*)(?:[Ee][+-]?\d(?:_*\d)*)?[fFdDmM]?|\d(?:_*\d)*(?:[Ee][+-]?\d(?:_*\d)*[fFdDmM]?|[fFdDmM]|[uU][lL]?|[lL][uU]?)?/y;
 // Leave right-angle brackets separate so that nested generic arguments work.
-const operator = />>>=|>>=|<<=|\?\?=|=>|->|::|\.\.|\?\?|\?\.|&&|\|\||\+\+|--|[+*/%!=<>&|^-]=|[{}()[\].;,?:+*/%!=<>&|^~-]/y;
+// In flag?.5:0 and flag?..end:other, the dot begins the next operand.
+const operator = />>>=|>>=|<<=|\?\?=|=>|->|::|\.\.|\?\?|\?\.(?![.\d])|&&|\|\||\+\+|--|[+*/%!=<>&|^-]=|[{}()[\].;,?:+*/%!=<>&|^~-]/y;
 const directive = /#[\p{Zs}\t\v\f\u001a\ufeff]*([a-z]+)(?![_\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]|\\[uU])([^\r\n\u0085\u2028\u2029]*)/uy;
 
 function match(pattern, source, index) {

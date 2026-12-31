@@ -634,5 +634,25 @@
     "VirtualFromBaseBody": "5",
     "VirtualProperty": "3",
     "VirtualSetter": "6"
+  },
+  "Patterns": {
+    "BoxedCharacter": "False",
+    "BoxedConstant": "False",
+    "BoxedString": "False",
+    "CustomSlice": "bc",
+    "DiscardIndex": "1",
+    "DiscardNestedProperty": "1",
+    "DiscardProperty": "0",
+    "EmptySlice": "0",
+    "IndexAlternatives": "1",
+    "NestedList": "3",
+    "NestedTuple": "2",
+    "NullIntermediate": "False",
+    "PositionalAndProperty": "10",
+    "PropertyAlternatives": "1",
+    "RecursiveSwitch": "4",
+    "RelationalNarrowing": "True",
+    "SharedPropertyPrefix": "1",
+    "StringSlice": "12"
   }
 }

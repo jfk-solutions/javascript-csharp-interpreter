@@ -41,7 +41,10 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
     const closed = p.resolveMethod(method,args,names,types,owner,seed);
     if (!closed || closed.generic?.length && !closed.closedTypes) return;
     const match = candidate(closed,args,names,p.isType,p.scriptType);
-    if (match) match.owner = owner;
+    if (match) {
+      match.owner = owner;
+      match.template = method;
+    }
     return match;
   }
 

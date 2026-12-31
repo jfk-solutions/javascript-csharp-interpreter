@@ -153,7 +153,7 @@ export function instantiate(unit,className,options,extra) {
     return apply ? apply() : copyValue(local ? clr.convert(value,type) ?? value : value,sourceType);
   }
   const p = {...execution,diagnostics:options.diagnostics,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,userConversion,callback,
-    defaultValue,format:clr.format,deconstruct:clr.deconstruct,clone,call,operator,statement:(...args)=>statement(...args)};
+    defaultValue,implicit,format:clr.format,deconstruct:clr.deconstruct,clone,call,operator,statement:(...args)=>statement(...args)};
   p.scriptType = value=>objects.get(value)?.chain[0];
   p.suspended = result=>suspensions.has(result);
   p.describe = (type,owner)=>clr.describe(type,owner);

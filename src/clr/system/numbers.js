@@ -1,5 +1,6 @@
 import { format, isWhiteSpace } from './strings.js';
-import { Thrown, makeException } from '../../runtime/errors.js';
+import { byteCodec, read, writeBuffer, bitString, byteArray } from './byte-codec.js';
+import { Thrown } from '../../runtime/errors.js';
 import { isReference } from '../../runtime/references.js';
 import { compact, fit64 } from '../../integer.js';
 import { withArgumentTypes } from '../../runtime/host.js';
@@ -58,6 +59,7 @@ function numeric(value) {
 }
 
 export const numbers = {
+  Base64FormattingOptions:Object.freeze({None:0,InsertLineBreaks:1}),
   decimal: Decimal, Decimal,
   bool: parser(parseBool, false),
   char: { ...parser(parseChar, '\0'), IsWhiteSpace: c => isWhiteSpace(parseChar(c)),
@@ -82,6 +84,11 @@ const resultTypes = new Map(Object.entries({
   ToByte:'byte', ToSByte:'sbyte', ToInt16:'short', ToUInt16:'ushort', ToInt32:'int', ToUInt32:'uint',
   ToInt64:'long', ToUInt64:'ulong', ToSingle:'float', ToDouble:'double', ToDecimal:'decimal',
   ToBoolean:'bool', ToChar:'char', ToString:'string', GetBytes:'byte[]',
+  SingleToInt32Bits:'int', SingleToUInt32Bits:'uint', Int32BitsToSingle:'float', UInt32BitsToSingle:'float',
+  DoubleToInt64Bits:'long', DoubleToUInt64Bits:'ulong', Int64BitsToDouble:'double', UInt64BitsToDouble:'double',
+  TryWriteBytes:'bool', TryToHexString:'bool', TryToHexStringLower:'bool',
+  ToBase64String:'string', FromBase64String:'byte[]', ToBase64CharArray:'int', FromBase64CharArray:'byte[]',
+  TryFromBase64String:'bool', TryFromBase64Chars:'bool', TryToBase64Chars:'bool',
   ToHexString:'string', ToHexStringLower:'string', FromHexString:'byte[]',
 }));
 export function numericResult(target, key) {
@@ -153,19 +160,26 @@ for (const [alias, name] of [['float','Single'], ['double','Double']]) {
   Convert['To' + name] = v => typeof v === 'string' ? parse(v) : narrow(numeric(v));
 }
 
-function read(bytes, start, count) {
-  if (!(Array.isArray(bytes) || bytes instanceof Uint8Array) || !Number.isInteger(start)
-    || start < 0 || start + count > bytes.length) throw new RangeError('Invalid byte range');
-  let value = 0;
-  for (let i = count - 1; i >= 0; i--) {
-    const byte = bytes[start + i];
-    if (!Number.isInteger(byte) || byte < 0 || byte > 255) throw new TypeError('Expected a byte');
-    value = value * 256 + byte;
-  }
-  return value;
+export function bitConverter(tick) {
+  const write = ([destType,valueType],dest,value)=>writeBuffer(tick,dest,'byte',destType,getBytes([valueType],value));
+  const methods = Object.freeze({...BitConverter,
+    ToString:(...args)=>bitString(tick,...args),
+    TryWriteBytes:withArgumentTypes((...args)=>write([],...args),write)
+  });
+  conversionObjects.add(methods);
+  return methods;
 }
 export const BitConverter = {
   IsLittleEndian: true,
+  ToChar:(bytes,start=0)=>String.fromCharCode(read(bytes,start,2)),
+  SingleToInt32Bits:value=>BitConverter.ToInt32(getBytes(['float'],value)),
+  SingleToUInt32Bits:value=>BitConverter.ToUInt32(getBytes(['float'],value)),
+  DoubleToInt64Bits:value=>BitConverter.ToInt64(getBytes(['double'],value)),
+  DoubleToUInt64Bits:value=>BitConverter.ToUInt64(getBytes(['double'],value)),
+  Int32BitsToSingle:value=>BitConverter.ToSingle(getBytes(['int'],value)),
+  UInt32BitsToSingle:value=>BitConverter.ToSingle(getBytes(['uint'],value)),
+  Int64BitsToDouble:value=>BitConverter.ToDouble(getBytes(['long'],value)),
+  UInt64BitsToDouble:value=>BitConverter.ToDouble(getBytes(['ulong'],value)),
   GetBytes: withArgumentTypes(value => getBytes([], value), getBytes),
   ToBoolean: (bytes, start = 0) => read(bytes, start, 1) !== 0,
   ToSingle: (bytes, start = 0) => view(bytes, start, 4).getFloat32(0, true),
@@ -184,78 +198,10 @@ function view(bytes, start, size) {
   return result;
 }
 
-function encodeHex(tick,digits,bytes,...range) {
-  if (bytes == null)
-    throw new Thrown(makeException('ArgumentNullException','Expected a byte array',null,'inArray'));
-  if (!Array.isArray(bytes) && !(bytes instanceof Uint8Array)) throw new TypeError('Expected byte array');
-  if (range.length && range.length !== 2) throw new TypeError('Expected offset and length');
-  const [offset,length] = range.length ? range : [0,bytes.length];
-  if (!Number.isSafeInteger(offset) || offset < 0)
-    throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid offset',null,'offset'));
-  if (!Number.isSafeInteger(length) || length < 0)
-    throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid length',null,'length'));
-  if (offset > bytes.length - length)
-    throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid byte range',null,'offset'));
-  if (length > 524288) throw new RangeError('String limit');
-  let text = '';
-  for (let i=offset; i<offset+length; i++) {
-    tick();
-    const byte = read(bytes,i,1);
-    text += digits[byte >>> 4] + digits[byte & 15];
-  }
-  return text;
-}
-
-function hexDigit(code) {
-  if (code >= 48 && code <= 57) return code - 48;
-  if (code >= 65 && code <= 70) return code - 55;
-  if (code >= 97 && code <= 102) return code - 87;
-  throw new Thrown({Name:'FormatException',Message:'Invalid hexadecimal character'});
-}
-
-function decodeHex(tick,input) {
-  if (input == null)
-    throw new Thrown(makeException('ArgumentNullException','Expected hexadecimal text',null,'s'));
-  const text = typeof input === 'string';
-  if (!text && !Array.isArray(input) && !(input instanceof Uint8Array))
-    throw new TypeError('Expected hexadecimal text or UTF-8 bytes');
-  if (input.length > 1048576) throw new RangeError('String limit');
-  if (input.length % 2) throw new Thrown({Name:'FormatException',Message:'Expected an even number of hex digits'});
-  const code = text ? i => input.charCodeAt(i) : i => read(input,i,1);
-  const bytes = [];
-  for (let i=0; i<input.length; i+=2) {
-    tick();
-    bytes.push((hexDigit(code(i)) << 4) | hexDigit(code(i+1)));
-  }
-  return bytes;
-}
-
 export function conversions(tick) {
   const methods = Object.freeze({
     ...Convert,
-    ToHexString: (...args) => encodeHex(tick,'0123456789ABCDEF',...args),
-    ToHexStringLower: (...args) => encodeHex(tick,'0123456789abcdef',...args),
-    FromHexString(value) {
-      if (arguments.length !== 1) throw new TypeError('Expected one hex input');
-      return decodeHex(tick,value);
-    },
-    ToBase64String(bytes) {
-      if (!(Array.isArray(bytes) || bytes instanceof Uint8Array)) throw new TypeError('Expected byte array');
-      if (bytes.length > 786432) throw new RangeError('String limit');
-      let raw = '';
-      for (let i = 0; i < bytes.length; i++) {
-        tick();
-        raw += String.fromCharCode(read(bytes, i, 1));
-      }
-      return btoa(raw);
-    },
-    FromBase64String(value) {
-      if (typeof value !== 'string' || value.length > 1048576) throw new TypeError('Expected a base64 string');
-      const text = value.replace(/[ \t\n\r]/g, '');
-      if (text.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text))
-        throw new Thrown({ Name: 'FormatException', Message: 'Invalid base64 string' });
-      return Array.from(atob(text), c => { tick(); return c.charCodeAt(0); });
-    },
+    ...byteCodec(tick),
     ChangeType(value, type) {
       const name = type?.Name;
       if (typeof name !== 'string') throw new TypeError('Expected a type');
@@ -321,11 +267,11 @@ function convertString([hint], value, radix) {
 }
 
 function getBytes([hint], value) {
-  if (typeof value === 'boolean') return [Number(value)];
+  if (typeof value === 'boolean') return byteArray([Number(value)]);
   const type = simple(hint);
   const bytes = new ArrayBuffer(8);
   const data = new DataView(bytes);
-  const result = size => Array.from(new Uint8Array(bytes, 0, size));
+  const result = size => byteArray(Array.from(new Uint8Array(bytes, 0, size)));
   if (type === 'char') {
     data.setUint16(0, parseChar(value).charCodeAt(0), true);
     return result(2);

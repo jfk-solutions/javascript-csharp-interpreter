@@ -260,3 +260,100 @@ test('ToLookup supports null and structural keys as data',async ()=>{
     }
   `),[true,2,'A',8,true,false,1]);
 });
+
+test('CountBy buffers a fresh sequence in first-key order and yields typed pairs',async ()=>{
+  assert.deepEqual(await report(`
+    int calls;
+    string Key(string s) { calls++; return s; }
+    object Run() {
+      var source = new[] { "a","b","A","B" };
+      var counts = Enumerable.CountBy<string,string>(source,Key,StringComparer.OrdinalIgnoreCase);
+      int before = calls;
+      var first = counts.First();
+      int after = calls;
+      source[1] = "A";
+      var (key,count) = counts.First();
+      return new object[] { before, first.Key, first.Value, after, key, count, calls,
+        first is KeyValuePair<string,int>, counts.Last().Key };
+    }
+  `),[0,'a',2,4,'a',3,8,true,'B']);
+});
+
+test('AggregateBy runs a key-dependent seed once per equivalence class and interleaves reductions',async ()=>{
+  assert.deepEqual(await report(`
+    string log = "";
+    int Start(string key) { log += key; return 10; }
+    int Add(int n,string word) { log += word; return n + word.Length; }
+    object Run() {
+      var source = new[] { "a1","B2","A3" };
+      var totals = source.AggregateBy(x => x.Substring(0,1), Start, Add, StringComparer.OrdinalIgnoreCase);
+      var before = log;
+      var pairs = totals.ToArray();
+      var fixedSeed = Enumerable.AggregateBy(new[] {1,2,3}, x => x % 2, 20L, (n,x) => n+x);
+      return new object[] { before,log,pairs.First().Key,pairs.First().Value,pairs.Last().Value,
+        fixedSeed.First().Value,fixedSeed.Last().Value,fixedSeed.First() is KeyValuePair<int,long> };
+    }
+  `),['','aa1BB2A3','a',14,12,24,22,true]);
+});
+
+test('keyed aggregates support structural keys and reject null keys during enumeration',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      var groups = new[] {1,2,3}.CountBy(n => (n%2, "x"));
+      var invalid = new string[] { null }.AggregateBy(x => x, 0, (n,x) => n+1);
+      bool caught = false;
+      try { invalid.First(); } catch (ArgumentNullException) { caught = true; }
+      return new object[] { groups.First().Value,groups.Count(),caught,
+        Enumerable.Empty<int>().CountBy(x => x).Any() };
+    }
+  `),[2,2,true,false]);
+});
+
+test('keyed aggregates support deconstruction with only System.Linq imported',async ()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      string Run() {
+        var (key,value) = new[] { "x","x" }.CountBy(x => x).Single();
+        return key + value;
+      }
+    }
+  `);
+  try { assert.equal(instance.invoke('Run'),'x2'); }
+  finally { instance.dispose(); }
+});
+
+test('outer joins preserve driving order, duplicate matches and original selector arguments',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      var a = new string[] { "A","a","b",null };
+      var b = new string[] { "a","C","A",null };
+      var cmp = StringComparer.OrdinalIgnoreCase;
+      var l = a.LeftJoin(b,x => x,x => x,(x,y) => (x ?? "-") + (y ?? "?"),cmp);
+      var r = Enumerable.RightJoin(a,b,x => x,x => x,(x,y) => (x ?? "-") + (y ?? "?"),cmp);
+      return new object[] { l.ToArray(),r.ToArray() };
+    }
+  `),[['Aa','AA','aa','aA','b?','-?'],['Aa','aa','-C','AA','aA','-?']]);
+});
+
+test('outer joins delay buffering, skip unused sources and supply value-type defaults',async ()=>{
+  assert.deepEqual(await report(`
+    int calls;
+    int Key(int n) { calls++; return n; }
+    object Run() {
+      var a = new[] { 1,2 };
+      var b = new[] { 2,3 };
+      var empty = Enumerable.Empty<int>();
+      var left = a.LeftJoin(b,x => x,Key,(x,y) => x*10+y);
+      var right = a.RightJoin(b,Key,y => y,(x,y) => x*10+y);
+      var skipped = a.RightJoin(empty,Key,y => y,(x,y) => x+y).Any();
+      var before = calls;
+      var first = left.First();
+      var after = calls;
+      var output = right.ToArray();
+      b[0] = 1;
+      return new object[] { skipped,before,first,after,output,left.ToArray(),
+        a.LeftJoin(empty,x => x,y => y,(x,y) => y).First() };
+    }
+  `),[false,0,10,2,[22,3],[11,20],0]);
+});

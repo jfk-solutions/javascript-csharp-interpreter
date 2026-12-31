@@ -37,7 +37,7 @@ export function declarations(p) {
     flags.modifiers = [];
     while (modifiers.has(peek())) {
       if (['async','partial','scoped','safe'].includes(peek()) &&
-          constructorName(owner) && followsConstructorParameters()) break;
+          constructorName(owner) && isParameterList(1)) break;
       if (['async','scoped','safe','partial','file','closed','required'].includes(peek()) &&
           isContextualType(owner)) break;
       const modifier = next();
@@ -52,14 +52,13 @@ export function declarations(p) {
     return owner && p.identifier(token) && token.replace(/^@/,'') === owner && peek(offset + 1) === '(';
   }
 
-  // In a type named "async", async(int x, int y) could also be the
-  // modifier and tuple return type of an ordinary method. Inspect only the
-  // matching delimiter; nested attributes and default values can contain calls.
-  function followsConstructorParameters() {
-    let offset = 2, depth = 1;
+  // Distinguish parameter lists from tuple types after contextual keywords.
+  // Nested attributes and default values may themselves contain parentheses.
+  function isParameterList(open) {
+    let offset = open + 1, depth = 1;
     while (depth) {
       const token = peek(offset++);
-      if (!token) fail('Unterminated constructor parameters');
+      if (!token) fail('Unterminated parameter list');
       if (token === '(') depth++;
       if (token === ')') depth--;
     }
@@ -70,6 +69,9 @@ export function declarations(p) {
     if (kinds.has(peek(1)) || (peek() === 'partial' && constructorName(owner,1))) return false;
     if (['.', '::', '<', '[', '?', '*', 'this', 'operator'].includes(peek(1))) return true;
     if (!p.identifier(peek(1))) return false;
+    // "required partial (int X, int Y) P" has two modifiers, whereas
+    // "async partial(int x, int y) => x" may use an alias as its return type.
+    if (modifiers.has(peek(1)) && peek(2) === '(') return isParameterList(2);
     if (!['<','.','::'].includes(peek(2))) return [';', '=', ',', '(', '=>', '{'].includes(peek(2));
 
     // Distinguish "async Read<T>()" (alias return type) from "async Task<T> Read()".

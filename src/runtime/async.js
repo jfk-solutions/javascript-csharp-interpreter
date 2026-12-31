@@ -1,4 +1,5 @@
 import { locatedGenerator } from './locations.js';
+import { iteratorFrames, iteratorRunner } from './iterator.js';
 import { Thrown } from './errors.js';
 import { simple } from './types.js';
 import { preserveTask, taskValue } from './tasks.js';
@@ -42,7 +43,12 @@ function suspended(task,signal) {
   });
 }
 
-export function asyncBody(p, body, locals) {
+export function asyncBody(p, body, locals, enumerating = false) {
+  if (body.iterator && !enumerating) {
+    const createFrame = iteratorFrames(p,locals);
+    const GetAsyncEnumerator = () => asyncBody(p,body,createFrame(),true);
+    return simple(locals.result) === 'IAsyncEnumerator' ? GetAsyncEnumerator() : Object.freeze({GetAsyncEnumerator});
+  }
   const execute = p.diagnostics ? locatedGenerator(executeNode) : executeNode;
   const expression = p.diagnostics ? locatedGenerator(expressionNode) : expressionNode;
   const {evaluate,statement,scope,tick,capture} = p;
@@ -403,10 +409,13 @@ export function asyncBody(p, body, locals) {
         for (const item of node.items) yield* run(item);
         break;
       case 'return': return {value:yield* expression(node.expr,frame,taskResult(frame.result))};
-      case 'yield':
+      case 'yield': {
         if (!node.expr) return {flow:'stop'};
-        yield {[yielded]:true,value:yield* run(node.expr)};
+        const hint = {};
+        const value = yield* expression(node.expr,frame,frame.yields,hint);
+        yield {[yielded]:true,value:p.implicit(value,frame.yields,hint.type,false)};
         break;
+      }
       case 'throw': throw new Thrown(yield* run(node.expr));
       case 'if': {
         const branch = (yield* condition(node.test,frame)) ? node.yes : node.no;
@@ -531,25 +540,23 @@ export function asyncBody(p, body, locals) {
     return step;
   }
   if (body.iterator) {
-    return Object.freeze({GetAsyncEnumerator() {
-      const iterator = execute(body,locals);
-      let busy = false, current;
-      async function advance(method) {
-        tick();
-        if (busy) throw new Error('Enumerator is already running');
-        busy = true;
-        try {
-          const step = await drive(iterator,method);
-          current = step.done ? undefined : step.value.value;
-          return !step.done;
-        } finally { busy = false; }
-      }
-      return Object.freeze({
-        get Current() { return current; },
-        MoveNextAsync: () => advance('next'),
-        DisposeAsync: () => advance('return')
-      });
-    }});
+    const iterator = execute(body,locals);
+    const resumeIterator = iteratorRunner(p);
+    let busy = false, current;
+    async function advance(method) {
+      if (busy) throw new Error('Enumerator is already running');
+      busy = true;
+      try {
+        const step = await resumeIterator(() => drive(iterator,method));
+        current = step.done ? undefined : step.value.value;
+        return !step.done;
+      } finally { busy = false; }
+    }
+    return Object.freeze({
+      get Current() { return current; },
+      MoveNextAsync: () => advance('next'),
+      DisposeAsync: () => advance('return')
+    });
   }
   const nested = ['Task','ValueTask'].includes(simple(taskResult(locals.result)));
   const task = drive(execute(body,locals)).then(step =>

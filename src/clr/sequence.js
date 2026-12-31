@@ -1,3 +1,8 @@
+import { Thrown } from '../runtime/errors.js';
+
+// Array-backed lists and their read-only views share a mutation counter.
+export const listStates = new WeakMap();
+
 export const isArray = value => Array.isArray(value) ||
   (ArrayBuffer.isView(value) && !(value instanceof DataView));
 
@@ -75,9 +80,12 @@ export function* iterate(value, tick) {
       if (!done) iterator.return?.();
     }
   } else if (isArray(value) || typeof value === 'string') {
+    const state = listStates.get(value), version = state?.version;
     for (let i = 0; i < value.length; i++) {
       tick();
       yield itemAt(value, i);
+      if (state && version !== state.version)
+        throw new Thrown({Name:'InvalidOperationException',Message:'List changed during enumeration'});
     }
   } else if (value instanceof Map) {
     for (const [Key, Value] of Map.prototype.entries.call(value)) {

@@ -1,7 +1,7 @@
 import { DateOnly, TimeOnly, newDateOnly, newTimeOnly, isTimeOnly } from './system/calendar.js';
 import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
   dateMember, newDate, temporalBinary, formatDate, isTimeSpan } from './system/dates.js';
-import { numbers, numericConstant, numericResult, math, BitConverter, conversions,
+import { numbers, numericConstant, numericResult, math, bitConverter, conversions,
   decimalConstructor, MidpointRounding } from './system/numbers.js';
 import { Thrown, exceptionNames, isException, makeException } from '../runtime/errors.js';
 import { Guid, guidMember, guidType, newGuid } from './system/guid.js';
@@ -107,7 +107,7 @@ function member(value, key, tick, receiverType, newLine) {
 
 const types = {
   ...numbers, DateOnly, TimeOnly, MidpointRounding, StringComparison, StringSplitOptions, MemoryExtensions, StringComparer,
-  Math: math, MathF: math, BitConverter, DateTime, DateTimeKind, TimeSpan, DateTimeOffset, TimeZoneInfo, Guid,
+  Math: math, MathF: math, DateTime, DateTimeKind, TimeSpan, DateTimeOffset, TimeZoneInfo, Guid,
   DayOfWeek: { Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6 },
   Random: { Shared: Object.freeze(random()) },
 };
@@ -154,7 +154,7 @@ export function system({ write, writeError, tick = () => {}, valueEquals = (a,b)
   });
   const makeString = (...args) => newString(tick, ...args);
   return {
-    globals: { ...types, Convert: conversions(tick), Console, String: string, string, Object:object, object,
+    globals: { ...types, Convert: conversions(tick), BitConverter: bitConverter(tick), Console, String: string, string, Object:object, object,
       PlatformID, Environment, EnvironmentVariableTarget, GC },
     classes: { ...classes, String: makeString, string: makeString },
     member(value, key, context) {

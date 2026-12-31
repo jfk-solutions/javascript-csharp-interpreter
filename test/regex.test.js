@@ -147,3 +147,67 @@ test('regex collection, split and evaluator operations share the interpreter ste
   for (const method of ['Many','Parts','Substitute'])
     assert.throws(()=>instance.invoke(method,'x'.repeat(1000)),/Step limit/);
 });
+
+test('named captures follow unnamed group numbers and support both .NET naming forms',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Text.RegularExpressions;
+    class Test {
+      Regex r = new Regex("(?<first>a)(b)(?'last'c)?");
+      string Run(string input) {
+        var groups = r.Match(input).Groups;
+        var a = groups["first"];
+        var c = groups["last"];
+        return $"{a.Name}:{a.Value}:{groups[1].Value}:{groups[2].Value}:{c.Success}:{c.Value}";
+      }
+      string Metadata() => string.Join("/",r.GetGroupNames()) + ":" + string.Join("/",r.GetGroupNumbers())
+        + ":" + r.GroupNameFromNumber(2) + ":" + r.GroupNumberFromName("last");
+      string Replace(string value) => r.Replace("abc ab",value);
+      string Callback() => r.Replace("abc",m => m.Groups["last"].Value + m.Groups["first"].Value);
+    }`);
+  assert.equal(instance.invoke('Run','abc'),'first:a:b:a:True:c');
+  assert.equal(instance.invoke('Run','ab'),'first:a:b:a:False:');
+  assert.equal(instance.invoke('Metadata'),'0/1/first/last:0/1/2/3:first:3');
+  assert.equal(instance.invoke('Replace','${last}-$1-${first}-${2}'),'c-b-a-a -b-a-a');
+  assert.equal(instance.invoke('Replace','${unknown}$$'),'${unknown}$ ${unknown}$');
+  assert.equal(instance.invoke('Callback'),'ca');
+});
+
+test('duplicate names collect captures in completion order without polluting Regex.Split',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Text.RegularExpressions;
+    class Test {
+      string Run() {
+        var g = Regex.Match("abc","(?<part>a(?<part>b)c)").Groups["part"];
+        return $"{g.Value}:{g.Captures.Count}:{g.Captures[0]}:{g.Captures[1]}";
+      }
+      string[] Split() => Regex.Split("XabY","(?<x>a)(?<x>b)");
+      string Repeated() {
+        var g = Regex.Match("abc", "(?<letter>.)+").Groups["letter"];
+        return $"{g.Value}:{g.Captures.Count}:{g.Captures[1].Index}";
+      }
+    }`);
+  assert.equal(instance.invoke('Run'),'abc:2:b:abc');
+  assert.deepEqual(instance.invoke('Split'),['X','b','Y']);
+  assert.equal(instance.invoke('Repeated'),'c:3:1');
+});
+
+test('group names are data keys and never grant access to JavaScript properties',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Text.RegularExpressions;
+    class Test {
+      string Run(string input,string name) {
+        var groups = Regex.Match(input,"(?<__proto__>x)(?<Count>y)(?<constructor>z)").Groups;
+        var g = groups[name];
+        return $"{groups.Count}:{g.Success}:{g.Value}";
+      }
+      bool Invalid(string pattern) => Regex.IsMatch("abc",pattern);
+    }`);
+  for (const [name,value] of [['__proto__','x'],['Count','y'],['constructor','z']])
+    assert.equal(instance.invoke('Run','xyz',name),'4:True:'+value);
+  for (const key of ['prototype','map','length','toString','missing'])
+    assert.equal(instance.invoke('Run','xyz',key),'4:False:');
+  assert.equal(instance.invoke('Run','abc','constructor'),'1:False:');
+  for (const pattern of ['(?<>x)','(?<4word>x)','(?<x-y>x)','(?<=x)y','(?<x>a)\\k<x>'])
+    assert.throws(()=>instance.invoke('Invalid',pattern),/unsupported regex/);
+  assert.throws(()=>instance.invoke('Invalid','(?<a>x)'.repeat(65)),/group limit/);
+});
