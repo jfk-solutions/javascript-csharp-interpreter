@@ -96,16 +96,22 @@ export function declarations(p) {
   }
 
   function typeParameters() {
-    const names = [];
+    const generic = [];
+    let genericParameters;
     if (take('<')) {
       do {
-        attributes();
-        take('in') || take('out');
-        names.push(id());
+        const attrs = attributes();
+        const variance = peek() === 'in' || peek() === 'out' ? next() : null;
+        const name = id();
+        // Keep the compact name array used by binding. Only declarations
+        // with additional metadata need the parallel parameter descriptors.
+        if (variance || attrs.length) genericParameters ??= generic.map(plainParameter);
+        genericParameters?.push({name,attributes:attrs,variance});
+        generic.push(name);
       } while (take(','));
       expect('>');
     }
-    return names;
+    return genericParameters ? {generic,genericParameters} : {generic};
   }
 
   function constraints() {
@@ -202,7 +208,7 @@ export function declarations(p) {
     if (!seen.size) fail('Expected accessor');
     if (!field.event) field.readonly = !seen.has('set');
     if (take('=')) {
-      field.init = p.expression();
+      field.init = p.initializerValue();
       expect(';');
     }
   }
@@ -228,7 +234,8 @@ export function declarations(p) {
       items.push({kind:'expr',expr:{kind:'assign',op:'=',
         left:{kind:'member',target:{kind:'name',name:'this',receiver:true},name},right:{kind:'name',name}}});
     }
-    cls.methods.push({name:cls.name,result:'void',...signature,initializer,primary:true,static:false,body:{kind:'block',items}});
+    cls.methods.push({name:cls.name,result:'void',...signature,initializer,primary:true,static:false,
+      attributes:cls.attributes.filter(a=>a.target === 'method'),body:{kind:'block',items}});
   }
 
   function unionCases(cls) {
@@ -251,13 +258,13 @@ export function declarations(p) {
   function extensionBlock(cls) {
     enter();
     expect('extension');
-    const generic = typeParameters();
+    const typeParams = typeParameters(), {generic} = typeParams;
     expect('(');
     const attrs = attributes(), flags = parameterModifiers(')');
     const receiver = {type:type(),name:peek() === ')' ? null : id(),...flags,attributes:attrs,extension:true};
     expect(')');
     const clauses = constraints();
-    const block = {namespace:cls.namespace, name:cls.name, generic, constraints:clauses, receiver, fields:[], methods:[]};
+    const block = {namespace:cls.namespace, name:cls.name, ...typeParams, constraints:clauses, receiver, fields:[], methods:[]};
     if (!take(';')) {
       expect('{');
       while (!take('}')) member(block);
@@ -267,10 +274,13 @@ export function declarations(p) {
     function addMethod(method) {
       if (!method.static && !receiver.name) fail('Instance extension requires a receiver name');
       const signature = method.static ? method.parameters : [receiver,...method.parameters];
-      cls.methods.push({...method,static:true,extensionType:receiver.type,
+      const lowered = {...method,static:true,extensionType:receiver.type,
         extensionStatic:!!method.static,extensionGeneric:[...generic],
         constraints:[...clauses,...(method.constraints ?? [])],
-        generic:[...generic,...method.generic],parameters:signature,params:signature.map(x => x.name)});
+        generic:[...generic,...method.generic],parameters:signature,params:signature.map(x => x.name)};
+      if (block.genericParameters || method.genericParameters)
+        lowered.genericParameters = [...parameterDetails(block),...parameterDetails(method)];
+      cls.methods.push(lowered);
     }
     for (const method of block.methods) addMethod(method);
     for (const field of block.fields) {
@@ -339,7 +349,7 @@ export function declarations(p) {
           continue;
         }
         reset(start);
-        return {name,generic:typeParameters(),explicitInterface};
+        return {name,...typeParameters(),explicitInterface};
       }
       if (!take('.') && !take('::')) return {name,generic:[],explicitInterface};
       qualifier.push(name);
@@ -363,7 +373,7 @@ export function declarations(p) {
     const event = take('event');
     const isStatic = flags.has('static') || flags.has('const');
     const destructor = take('~');
-    let result, name, generic = [], checked = false, explicitInterface;
+    let result, name, generic = [], genericParameters, checked = false, explicitInterface;
     if (ctor || destructor) {
       result = 'void';
       name = (ctor ? '' : '~') + id();
@@ -386,11 +396,12 @@ export function declarations(p) {
       name += result;
     } else {
       result = type();
-      ({name,generic,checked = false,explicitInterface} = memberName());
+      ({name,generic,genericParameters,checked = false,explicitInterface} = memberName());
     }
     if (peek() === '(') {
       const method = {name,result,static:isStatic,generic,checked,explicitInterface,refReturn,readonlyReturn,...metadata(flags),
         partial:flags.has('partial'),...parameters()};
+      if (genericParameters) method.genericParameters = genericParameters;
       if (ctor && take(':')) {
         if (!['this','base'].includes(peek())) fail('Expected constructor initializer');
         method.initializer = {target:next(),args:p.args()};
@@ -416,7 +427,7 @@ export function declarations(p) {
       }
       if (indexer) Object.assign(field,indexer);
       if (peek() === '{' || peek() === '=>') return property(field);
-      if (take('=')) field.init = p.expression();
+      if (take('=')) field.init = p.initializerValue();
       if (!take(',')) break;
       name = id();
     } while (true);
@@ -431,10 +442,10 @@ export function declarations(p) {
     const refReturn = kind === 'delegate' && take('ref');
     const readonlyReturn = refReturn && take('readonly');
     const result = kind === 'delegate' ? type() : null;
-    const name = id(), generic = typeParameters(), bases = [];
+    const name = id(), typeParams = typeParameters(), bases = [];
     const declaringType = parent && [parent.declaringType,parent.name].filter(Boolean).join('.');
     const declaringArities = parent ? [...(parent.declaringArities ?? []),parent.arity] : [];
-    const cls = {kind,name,namespace,declaringType,declaringArities,generic,arity:generic.length,usings:visibleUsings,...metadata(flags),
+    const cls = {kind,name,namespace,declaringType,declaringArities,...typeParams,arity:typeParams.generic.length,usings:visibleUsings,...metadata(flags),
       bases,base:null,fields:[],methods:[],
       static:flags.has('static'),partial:flags.has('partial'),closed:flags.has('closed'),recordStruct};
     classes.push(cls);
@@ -451,7 +462,8 @@ export function declarations(p) {
     cls.constraints = constraints();
     if (kind === 'delegate') {
       if (!signature) fail('Expected delegate signature');
-      cls.methods.push({name:'Invoke',result,...signature,refReturn,readonlyReturn,body:null});
+      cls.methods.push({name:'Invoke',result,...signature,refReturn,readonlyReturn,
+        attributes:cls.attributes.filter(a=>a.target === 'return'),body:null});
       expect(';');
     } else if (kind === 'enum') {
       if (!take(';')) { enumBody(cls); take(';'); }
@@ -547,6 +559,19 @@ function containsAwait(items) {
   return false;
 }
 
+const plainParameter = name => ({name,attributes:[],variance:null});
+const parameterDetails = declaration => declaration.genericParameters ?? declaration.generic.map(plainParameter);
+
+// Match by position: partial methods may rename their type parameters.
+function mergeParameterDetails(target,part,prepend = false) {
+  if (!part.genericParameters) return;
+  target.genericParameters = parameterDetails(target).map((parameter,i)=>{
+    const other = part.genericParameters[i];
+    const attrs = prepend ? [...other.attributes,...parameter.attributes] : [...parameter.attributes,...other.attributes];
+    return {...parameter,variance:parameter.variance ?? other.variance,attributes:attrs};
+  });
+}
+
 export function mergePartials(classes) {
   const partials = new Map();
   const merged = classes.filter(cls => {
@@ -558,6 +583,7 @@ export function mergePartials(classes) {
     first.base ??= cls.base;
     if (cls.topLevel) first.topLevel = true;
     if (cls.attributes?.length) (first.attributes ??= []).push(...cls.attributes);
+    mergeParameterDetails(first,cls);
     first.constraints.push(...cls.constraints);
     if (cls.caseTypes) first.caseTypes = cls.caseTypes;
     first.bases.push(...cls.bases);
@@ -593,6 +619,7 @@ function combineMembers(members, implemented) {
     if (!member.partial || implemented(member)) return true;
     const implementation = definitions.get(signature(member));
     if (!implementation) return true;
+    mergeParameterDetails(implementation,member,true);
     if (member.constraints?.length)
       implementation.constraints = uniqueConstraints([...member.constraints,...implementation.constraints]);
     return false;

@@ -1,4 +1,4 @@
-import { deferred, integer, isArray, iterate, method, read, listStates as lists } from './sequence.js';
+import { deferred, integer, isArray, iterate, method, read, listStates as lists, typedEnumerables } from './sequence.js';
 import { makeKeySelector } from '../runtime/keys.js';
 import { isReference } from '../runtime/references.js';
 import { Thrown } from '../runtime/errors.js';
@@ -20,6 +20,7 @@ const views = new WeakSet();
 const viewSources = new WeakMap();
 const listEnumerators = new WeakMap();
 const objectMaps = new WeakMap();
+const objectSets = new WeakMap();
 const entryBoxes = new WeakMap();
 const elementType = Symbol.for('csharp.elementType');
 const argumentType = hint => hint?.boxedType ?? hint?.type;
@@ -215,6 +216,7 @@ export function collections(runtime) {
   // The core Array module runs before optional collection namespaces. Its
   // members must defer to List<T> overloads for our array-backed containers.
   runtime.isList = value => lists.has(value) || views.has(value);
+  runtime.createList = items => list(items);
   const { tick, defaultValue = () => null, copyValue = identity, structKey, isType } = runtime;
   // Contains(T, IEqualityComparer<T>) is an extension when LINQ is loaded.
   const contains = (value, test) => function(item,comparer) {
@@ -254,14 +256,7 @@ export function collections(runtime) {
 
   // Use typed buckets only for object keys with the default comparer.
   // Enumeration projects the original primitives, never the interned tokens.
-  const dictionaryFactory = genericMethod(function(types,...args) {
-    // Other CLR modules use the ordinary JS factory without generic arguments.
-    if (this !== undefined || !Array.isArray(types) || !Object.isFrozen(types))
-      return Dictionary(...arguments);
-    if (!['object','dynamic'].includes(simple(types[0])) || isComparer(args[0]) || args[1] != null)
-      return Dictionary(...args);
-    const source = args[0];
-    const table = Dictionary(typeof source === 'number' ? source : undefined);
+  function objectKeys() {
     const buckets = new Map(), tokens = new WeakMap();
     function resolve(key,hint,insert = false) {
       if (typeof key !== 'number' && typeof key !== 'string' && typeof key !== 'bigint') return key;
@@ -281,6 +276,19 @@ export function collections(runtime) {
       const item = tokens.get(token);
       if (item) buckets.get(item.type).delete(item.key);
     }
+    return {resolve,tokens,forget,clear:()=>buckets.clear()};
+  }
+
+  const dictionaryFactory = genericMethod(function(types,...args) {
+    // Other CLR modules use the ordinary JS factory without generic arguments.
+    if (this !== undefined || !Array.isArray(types) || !Object.isFrozen(types))
+      return Dictionary(...arguments);
+    if (!['object','dynamic'].includes(simple(types[0])) || isComparer(args[0]) || args[1] != null)
+      return Dictionary(...args);
+    const source = args[0];
+    const table = Dictionary(typeof source === 'number' ? source : undefined);
+    const keys = objectKeys();
+    const {resolve,tokens} = keys;
     function entry(token,item) {
       const key = tokens.get(token);
       const pair = pairs.construct(types,key ? key.key : token,item);
@@ -295,7 +303,7 @@ export function collections(runtime) {
         if (table.version !== version) fail('InvalidOperationException','Dictionary changed during enumeration');
       }
     });
-    objectMaps.set(result,{table,types,resolve,entry,tokens,forget,clear:()=>buckets.clear()});
+    objectMaps.set(result,{table,types,entry,...keys});
     if (typeof source !== 'number') for (const pair of contents(source)) {
       if (!Object.hasOwn(pair,'Key') || !Object.hasOwn(pair,'Value')) throw new TypeError('Expected key-value pairs');
       const meta = entryBoxes.get(pair);
@@ -352,6 +360,81 @@ export function collections(runtime) {
     for (const item of contents(input)) result.add(item);
     return result;
   }
+
+  function objectSetFactory(input, comparer) {
+    if (isComparer(input)) [input,comparer] = [undefined,input];
+    if (typeof input === 'number') { checkCapacity(input); input = undefined; }
+    const table = HashSet(undefined,comparer);
+    const keys = objectKeys();
+    const types = new Map();
+    let version = 0;
+    const resolve = (item,hint,insert) => comparer == null ? keys.resolve(item,hint,insert) : item;
+    const unpack = token => keys.tokens.get(token)?.key ?? token;
+    const typeOf = token => keys.tokens.get(token)?.type ?? types.get(token) ?? scalarType(token);
+    function add(item,hint) {
+      const token = resolve(item,hint,true);
+      if (table.has(token)) return false;
+      table.add(token);
+      if (comparer != null && argumentType(hint)) types.set(table.canonical(token),argumentType(hint));
+      version++;
+      return true;
+    }
+    function remove(item) {
+      const token = table.canonical(item);
+      if (!table.delete(token)) return false;
+      keys.forget(token);
+      types.delete(token);
+      return true;
+    }
+    function clear() {
+      keys.clear();
+      types.clear();
+      table.clear();
+    }
+    function* entries(box,initial) {
+      for (const token of Set.prototype.values.call(table)) {
+        tick();
+        if (initial !== version) fail('InvalidOperationException','Set changed during enumeration');
+        if (box) box.type = typeOf(token);
+        yield unpack(token);
+      }
+      if (initial !== version) fail('InvalidOperationException','Set changed during enumeration');
+    }
+    const sequence = box => deferred(() => entries(box,version));
+    const result = sequence();
+    typedEnumerables.set(result,sequence);
+    function iterator() {
+      const box = {};
+      const current = sequence(box).GetEnumerator();
+      listEnumerators.set(current,{type:'object',get boxedType() { return box.type; }});
+      return current;
+    }
+    function* incoming(other,box) {
+      const source = typedEnumerables.get(other)?.(box) ?? other;
+      let i = 0;
+      for (const item of iterate(source,tick)) {
+        if (Array.isArray(other)) box.type = boxedAt(other,i++);
+        yield item;
+      }
+    }
+    function union(other) {
+      const box = {};
+      for (const item of incoming(other,box)) add(item,box);
+    }
+    function* tokens(other) {
+      const box = {};
+      for (const item of incoming(other,box)) yield resolve(item,box,false);
+    }
+    if (input != null) union(input);
+    objectSets.set(result,{table,add,remove,clear,resolve,unpack,typeOf,iterator,tokens,union,comparer});
+    return result;
+  }
+
+  const hashSetFactory = genericMethod(function(types,...args) {
+    if (this !== undefined || !Array.isArray(types) || !Object.isFrozen(types))
+      return HashSet(...arguments);
+    return ['object','dynamic'].includes(simple(types[0])) ? objectSetFactory(...args) : HashSet(...args);
+  });
 
   function Stack(input) {
     const values = Array.from(contents(input), item => copyValue(item));
@@ -415,15 +498,17 @@ export function collections(runtime) {
       }, key);
     }
     const objectMap = objectMaps.get(value);
+    const objectSet = objectSets.get(value);
     const receiver = value;
     if (objectMap) value = objectMap.table;
+    if (objectSet) value = objectSet.table;
     if (value instanceof Map || value instanceof Set) {
       const prototype = value instanceof KeyedMap ? KeyedMap.prototype :
         value instanceof KeyedSet ? KeyedSet.prototype :
         value instanceof Set ? Set.prototype : Map.prototype;
       if (key === 'Count' && !context.call)
         return read((value instanceof Set ? setSize : mapSize).call(value));
-      if (key === 'Clear') return read(() => { objectMap?.clear(); prototype.clear.call(value); });
+      if (key === 'Clear') return read(objectSet?.clear ?? (() => { objectMap?.clear(); prototype.clear.call(value); }));
       const args = objectMap?.types ?? typeArguments(context.receiverType ?? isType?.hostTypes?.get(value)?.[0] ?? '');
       function checkOutput(output) {
         if (!isReference(output) || output.modifier !== 'out') throw new TypeError('Expected out argument');
@@ -432,6 +517,9 @@ export function collections(runtime) {
         const has = item=>prototype.has.call(value,item);
         const original = item=>value instanceof KeyedSet ? prototype.canonical.call(value,item) : item;
         const size = ()=>setSize.call(value);
+        const incoming = other => objectSet ? objectSet.tokens(other) : iterate(other,tick);
+        const remove = item => objectSet ? objectSet.remove(item) : prototype.delete.call(value,item);
+        if (objectSet && key === 'GetEnumerator') return read(objectSet.iterator);
         // Count distinct matches using the receiver's own representatives.
         // Preserve early exits even when the argument is a lazy sequence.
         function relation(other,kind,proper=false) {
@@ -440,7 +528,7 @@ export function collections(runtime) {
           if (other == null) fail('ArgumentNullException','Missing sequence');
           if (!count && kind === 'overlap') return false;
           if (!count && kind === 'subset' && !proper) return true;
-          for (const item of iterate(other,tick)) {
+          for (const item of incoming(other)) {
             if (has(item)) {
               if (kind === 'overlap') return true;
               seen.add(original(item));
@@ -456,27 +544,51 @@ export function collections(runtime) {
           return false;
         }
         return method({
-          Add(item) {
+          Add:objectSet ? contextual((_,hints,item) => objectSet.add(item,hints[0])) : item => {
             if (prototype.has.call(value, item)) return false;
             prototype.add.call(value, item);
             return true;
           },
-          Contains: contains(value,has),
-          TryGetValue(item,output) {
+          Contains:objectSet ? contextual((_,hints,item,...args) => {
+            if (args.length === 1 && runtime.linqContains) return runtime.linqContains(receiver,item,args[0]);
+            if (args.length) throw new TypeError('Unsupported Contains overload');
+            return has(objectSet.resolve(item,hints[0]));
+          }) : contains(value,has),
+          TryGetValue:contextual((_,hints,item,output) => {
             checkOutput(output);
+            if (objectSet) item = objectSet.resolve(item,hints[0]);
             const found = has(item);
-            output.set(found ? copyValue(original(item),args[0]) : defaultValue(args[0]));
+            if (objectSet) {
+              const token = found ? original(item) : null;
+              const box = found ? objectSet.typeOf(token) : undefined;
+              output.set(found ? objectSet.unpack(token) : null,'object',box);
+              output.boxedType = box;
+            } else output.set(found ? copyValue(original(item),args[0]) : defaultValue(args[0]));
             return found;
+          }),
+          CopyTo(target,index=0,count=size()) {
+            if (!objectSet) return copyTo(value,target,index,count,args[0]);
+            if (!isArray(target)) throw new TypeError('Expected target array');
+            integer(count,size());
+            integer(index,target.length-count);
+            if (!count) return;
+            for (const token of iterate(value,tick)) {
+              if (!Object.hasOwn(target,index)) throw new RangeError('Missing array element');
+              if (!Array.isArray(target)) throw new TypeError('Expected object array');
+              storeAt(target,index++,objectSet.unpack(token),objectSet.typeOf(token));
+              if (!--count) break;
+            }
           },
-          CopyTo:(target,index=0,count=size())=>copyTo(value,target,index,count,args[0]),
-          Remove:item=>prototype.delete.call(value,item),
+          Remove:objectSet ? contextual((_,hints,item) => remove(objectSet.resolve(item,hints[0]))) : remove,
           RemoveWhere(predicate) {
             if (predicate == null) fail('ArgumentNullException','Missing predicate');
             if (typeof predicate !== 'function') throw new TypeError('Expected predicate');
             let removed = 0;
             const test = runtime.typedLambda?.(predicate,args[0]) ?? predicate;
-            for (const item of iterate(value,tick))
-              if (test(copyValue(item,args[0])) && prototype.delete.call(value,item)) removed++;
+            for (const item of iterate(value,tick)) {
+              const check = objectSet ? runtime.typedLambda?.(predicate,objectSet.typeOf(item)) ?? predicate : test;
+              if (check(objectSet ? objectSet.unpack(item) : copyValue(item,args[0])) && remove(item)) removed++;
+            }
             return removed;
           },
           IsSubsetOf:other=>relation(other,'subset'),
@@ -486,26 +598,34 @@ export function collections(runtime) {
           Overlaps:other=>relation(other,'overlap'),
           SetEquals:other=>relation(other,'equal'),
           UnionWith(other) {
-            if (other === value) return;
+            if (other === receiver) return;
+            if (objectSet) return objectSet.union(other);
             for (const item of iterate(other,tick)) prototype.add.call(value,item);
           },
           SymmetricExceptWith(other) {
-            if (other === value) return prototype.clear.call(value);
+            if (other === receiver) return objectSet ? objectSet.clear() : prototype.clear.call(value);
+            if (objectSet) {
+              const distinct = objectSetFactory(other,objectSet.comparer);
+              const box = {};
+              for (const item of iterate(typedEnumerables.get(distinct)(box),tick))
+                if (!remove(objectSet.resolve(item,box))) objectSet.add(item,box);
+              return;
+            }
             const distinct = value instanceof KeyedSet ? prototype.empty.call(value) : new Set();
             for (const item of iterate(other,tick)) distinct.add(item);
             for (const item of iterate(distinct,tick))
               if (!prototype.delete.call(value,item)) prototype.add.call(value,item);
           },
           ExceptWith(other) {
-            if (other === value) return prototype.clear.call(value);
-            for (const item of iterate(other, tick)) prototype.delete.call(value, item);
+            if (other === receiver) return objectSet ? objectSet.clear() : prototype.clear.call(value);
+            for (const item of incoming(other)) remove(item);
           },
           IntersectWith(other) {
-            if (other === value) return;
+            if (other === receiver) return;
             const retained = new Set();
-            for (const item of iterate(other,tick)) if (has(item)) retained.add(original(item));
+            for (const item of incoming(other)) if (has(item)) retained.add(original(item));
             for (const item of iterate(value, tick))
-              if (!retained.has(item)) prototype.delete.call(value, item);
+              if (!retained.has(item)) remove(item);
           }
         }, key);
       }
@@ -988,7 +1108,7 @@ export function collections(runtime) {
         return result;
       },
       Dictionary:dictionaryFactory,
-      HashSet,
+      HashSet:hashSetFactory,
       KeyValuePair: pairs.construct,
       SortedList: (input, comparer) => Dictionary(input, comparer, true),
       Queue: input => queues.create(input),
@@ -996,6 +1116,8 @@ export function collections(runtime) {
     },
     collectionTargets:['List','HashSet','Dictionary','SortedList','Queue','Stack','LinkedList'],
     defaults: {KeyValuePair:pairs.empty},
+    objectSetFactory,
+    addObject:(set,item,hint) => objectSets.get(set).add(item,hint),
     deconstruct:pairs.deconstruct,
     index,
     member

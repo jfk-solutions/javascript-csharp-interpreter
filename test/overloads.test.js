@@ -7,6 +7,72 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('lambda overloads compare arity, explicit inputs and explicit or inferred results',t=>{
+  const script = create(`
+    string Source(Func<int,string> f) => "I";
+    string Source(Func<long,string> f) => "L";
+    string Target(Func<int,int> f) => "I";
+    string Target(Func<int,long> f) => "L";
+    string Target(Func<int,int,int> f) => "B";
+    string Ignore(Action<int> a) => "A";
+    string Run() => Source((long x) => x.ToString()) + Target(x => x+1)
+                  + Target(long (int x) => x) + Target((x,y) => x+y) + Ignore(delegate {});
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'LILBA');
+});
+
+test('custom delegate inference follows Invoke instead of generic parameter order',t=>{
+  const script = create(`
+    delegate TResult Map<TResult,TInput>(TInput input);
+    delegate bool Check<T>(T a,T b);
+    int calls;
+    string Inspect<T,R>(Map<R,T> map) => typeof(T).Name + typeof(R).Name;
+    string Pair<T>(Check<T> check) => typeof(T).Name;
+    string Run() {
+      var a = Inspect((long x) => { calls++; return x.ToString(); });
+      var b = Inspect(bool (string s) => s.Length > 0);
+      var c = Pair((uint x,uint y) => x < y);
+      return $"{a} {b} {c} {calls}";
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int64String StringBoolean UInt32 0');
+});
+
+test('lambda output bounds follow local variables, branches and indexed inputs',t=>{
+  const script = create(`
+    string Kind<T,R>(Func<T,R> f) => typeof(R).Name;
+    string Run() {
+      var a = Kind((int x) => { if (x>0) return 1L; return 0; });
+      var b = Kind((long[] values) => { var first = values[0]; return first; });
+      var c = Kind((int n) => n switch { 0 => 2L, _ => 1 });
+      return $"{a} {b} {c}";
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int64 Int64 Int64');
+});
+
+test('lambda chains infer dependent output types independently of argument order',t=>{
+  const script = create(`
+    string Chain<A,B,C>(Func<A,B> first, Func<B,C> second, A value) =>
+        typeof(A).Name + typeof(B).Name + typeof(C).Name;
+    string Run() => Chain(second:y=>y.Length, first:x=>x.ToString(), value:1L);
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int64StringInt32');
+});
+
+test('fully typed lambdas supply a natural Func bound for an unconstrained T',t=>{
+  const script = create(`
+    bool IsNatural<T>(T f) => typeof(T) == typeof(Func<long,string>);
+    bool Run() => IsNatural((long n) => n.ToString());
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),true);
+});
+
 test('expanded List params use fresh CLR lists and preserve ordinary list arguments',async t=>{
   const script = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;

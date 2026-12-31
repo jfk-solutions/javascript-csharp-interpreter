@@ -69,13 +69,20 @@ function decode(source) {
 
 // Preserve original SVG markup, including whitespace, prefixes and comments.
 // Only edited attribute spans are replaced. No DOM, DTD, URLs or file access.
-function parseDocument(source, tick) {
+export function parseDocument(source, tick, directText) {
   if (typeof source !== 'string') invalid('Expected XML text');
   if (source.length > limit) throw new RangeError('XML length limit exceeded');
   if (illegal.test(source)) invalid('Invalid XML character');
   const elements = [], spans = [], stack = [];
   let pos = 0, length = source.length;
 
+  // XmlSerializer needs the text directly inside each element. Preserve
+  // those runs separately from descendant content and the original markup.
+  function append(text) {
+    if (!directText || !stack.length) return;
+    const element = stack.at(-1).element;
+    directText.set(element,(directText.get(element) ?? '') + text);
+  }
   function scan(pattern) {
     pattern.lastIndex = pos;
     const match = pattern.exec(source);
@@ -123,11 +130,12 @@ function parseDocument(source, tick) {
   while (pos < source.length) {
     tick();
     if (scan(/<!--(?:[^-]|-(?!-))*-->|<\?[\s\S]*?\?>/y)) continue;
-    if (stack.length && scan(/<!\[CDATA\[[\s\S]*?\]\]>/y)) continue;
+    const cdata = stack.length && scan(/<!\[CDATA\[[\s\S]*?\]\]>/y);
+    if (cdata) { append(cdata.slice(9,-3)); continue; }
     const text = scan(/[^<]+/y);
     if (text) {
       if ((!stack.length && text.trim()) || text.includes(']]>')) invalid();
-      decode(text);
+      append(decode(text));
       continue;
     }
     if (scan(/<\//y)) {
@@ -137,6 +145,7 @@ function parseDocument(source, tick) {
       continue;
     }
     if (!scan(/</y) || (!stack.length && elements.length)) invalid();
+    if (directText && elements.length >= 16384) throw new RangeError('XML object graph limit exceeded');
     const tag = name(), pending = new Map(), attributes = new Map();
     const scope = {parent:stack.at(-1)?.scope, bindings:new Map()};
     const record = {tag,scope,index:elements.length,end:elements.length + 1,depth:stack.length};

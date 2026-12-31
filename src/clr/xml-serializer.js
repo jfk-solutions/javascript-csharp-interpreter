@@ -2,6 +2,7 @@ import { Thrown } from '../runtime/errors.js';
 import { decimalText, isDecimal } from '../decimal.js';
 import { xml } from './xml.js';
 import { isStringWriter } from './string-writer.js';
+import { deserializeXml } from './xml-deserialize.js';
 
 function invalid(Message) {
   throw new Thrown({Name:'InvalidOperationException',Message});
@@ -30,7 +31,10 @@ export function xmlSerializer(context) {
   }
   function xmlName(annotation,fallback) {
     if (!annotation?.args.length) return fallback;
-    const [arg] = annotation.args;
+    let [arg] = annotation.args;
+    const nameKey = /XmlAttribute(?:Attribute)?$/.test(annotation.name) ? 'AttributeName' : 'ElementName';
+    if (arg.kind === 'assign' && arg.op === '=' && arg.left.kind === 'name' && arg.left.name === nameKey)
+      arg = arg.right;
     if (annotation.args.length !== 1 || arg.kind !== 'literal' || typeof arg.value !== 'string')
       invalid('Expected one literal XML name');
     return arg.value || fallback;
@@ -53,7 +57,10 @@ export function xmlSerializer(context) {
         const attr = attribute(field,'XmlAttribute'), text = attribute(field,'XmlText');
         const element = attribute(field,'XmlElement');
         if (Number(!!attr)+Number(!!text)+Number(!!element) > 1) invalid('Conflicting XML annotations');
-        fields.set(field.name,{key:field.name,name:xmlName(attr ?? element,field.name),attr,text,element});
+        const setter = field.accessors?.set;
+        const writable = !field.accessors || setter && !setter.modifiers.some(m=>['private','protected','internal'].includes(m));
+        fields.set(field.name,{key:field.name,name:xmlName(attr ?? element,field.name),attr,text,element,
+          type:field.type,owner,writable});
       }
     }
     const result = {root:xmlName(attribute(cls,'XmlRoot'),cls.name),fields:[...fields.values()]};
@@ -106,6 +113,7 @@ export function xmlSerializer(context) {
     if (!cls || typeof cls !== 'object' || !['class','struct','record'].includes(cls.kind))
       invalid('Expected a script type for XML serialization');
     return Object.freeze({
+      Deserialize:reader=>deserializeXml(context,schema,cls,reader),
       Serialize(writer,value) {
         if (!isStringWriter(writer,context)) invalid('Expected a local StringWriter');
         if (scriptType(value) !== cls) invalid('Incorrect XML root type');

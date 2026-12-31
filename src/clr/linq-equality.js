@@ -3,7 +3,7 @@ import { stringComparerKey } from './system/strings.js';
 
 // Validate the comparer at construction, but create a new lookup for every
 // enumeration. No member of an arbitrary host object is inspected here.
-export function equality(comparer, {tick,structKey,scriptType,isType,member}) {
+export function equality(comparer, {tick,structKey,scriptType,isType,member,call:invoke}) {
   if (comparer == null) {
     const keys = () => makeKeySelector(tick,structKey);
     return {keys, equals(a,b) {
@@ -35,30 +35,42 @@ export function equality(comparer, {tick,structKey,scriptType,isType,member}) {
   const compare = call('Equals'), hash = call('GetHashCode');
   if (typeof compare !== 'function' || typeof hash !== 'function')
     throw new TypeError('Unsupported equality comparer');
-  function equals(a,b) {
+  function apply(fn,args,hints) {
+    if (!invoke || !hints) return fn(...args);
+    Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints});
+    return invoke(fn,args);
+  }
+  function equals(a,b,left,right) {
     tick();
-    const result = compare(a,b);
+    const result = apply(compare,[a,b],left || right ? [left,right] : undefined);
     if (typeof result !== 'boolean') throw new TypeError('Expected boolean comparer result');
     return result;
   }
-  return {equals, keys() {
+  function keys(typed) {
     const buckets = new Map();
-    function hashCode(value) {
+    function hashCode(value,hint) {
       tick();
-      const code = value == null ? 0 : hash(value);
+      const code = value == null ? 0 : apply(hash,[value],hint && [hint]);
       if (!Number.isInteger(code) || (code|0) !== code) throw new TypeError('Expected Int32 hash code');
       return code;
     }
-    function select(value,insert = true) {
-      const code = hashCode(value);
+    function select(value,insert = true,box) {
+      // LINQ snapshots each incoming slot. Equal JS primitives may be unequal
+      // to the script comparer, so use the bucket entry itself as a token.
+      const hint = typed && box ? {type:box.declared,boxedType:box.type} : undefined;
+      const code = hashCode(value,hint);
       const bucket = buckets.get(code);
-      if (bucket) for (const other of bucket) if (equals(other,value)) return other;
-      if (insert) {
-        if (bucket) bucket.push(value);
-        else buckets.set(code,[value]);
+      if (bucket) for (const other of bucket) {
+        if (typed ? equals(other.value,value,other.hint,hint) : equals(other,value)) return other;
       }
-      return value;
+      const entry = typed ? {value,hint} : value;
+      if (insert) {
+        if (bucket) bucket.push(entry);
+        else buckets.set(code,[entry]);
+      }
+      return entry;
     }
+    if (typed) return select;
     // A materialized HashSet or Dictionary can remove and then reinsert
     // an equal key, whose new representative must retain its own value.
     select.delete = value => {
@@ -71,5 +83,6 @@ export function equality(comparer, {tick,structKey,scriptType,isType,member}) {
     };
     select.clear = () => buckets.clear();
     return select;
-  }};
+  }
+  return {equals,keys:()=>keys(false),typedKeys:()=>keys(true)};
 }

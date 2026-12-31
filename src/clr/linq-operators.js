@@ -13,7 +13,7 @@ function required(value, name) {
 
 export const operatorNames = [
   'Single','SingleOrDefault','Aggregate','Chunk','DistinctBy','ExceptBy','IntersectBy','UnionBy',
-  'MinBy','MaxBy','SkipWhile','TakeWhile','SkipLast','TakeLast','Union','Intersect'
+  'MinBy','MaxBy','SkipWhile','TakeWhile','SkipLast','TakeLast','Union','Intersect','Distinct','Except'
 ];
 
 export function linqOperator(key,{
@@ -65,41 +65,29 @@ export function linqOperator(key,{
     return project ? project(result) : result;
   }
 
-  function combineSets(other, comparer, intersect) {
-    if (!isSequence(required(other, 'second sequence'))) throw new TypeError('Expected a sequence');
-    // Validate the comparer now, but keep the mutable set local to each
-    // enumeration, including two overlapping enumerators of the same query.
-    keySet(comparer, element);
-    return typed(query(function* (box) {
-      const seen = keySet(comparer, element);
-      if (intersect) {
-        for (const item of values(other, element)) seen.add(item);
-        for (const item of items(box)) if (seen.delete(item)) yield item;
-      } else {
-        for (const item of items(box)) if (seen.add(item)) yield item;
-        for (const item of values(other, element, box)) if (seen.add(item)) yield item;
-      }
-    }), element);
-  }
-
-  function byKey(operation, other, selector, comparer) {
+  function combineSets(operation,other,comparer,selector) {
     if (operation !== 'distinct' && !isSequence(required(other, 'second sequence')))
       throw new TypeError('Expected a sequence');
-    const select = callback(selector,element);
-    const keyType = callTypes?.[1];
-    keySet(comparer,keyType);
+    const projected = arguments.length === 4;
+    if (projected && typeof required(selector,'callback') !== 'function')
+      throw new TypeError('Expected a callback');
+    const keyType = projected ? callTypes?.[1] : element;
+    const createSet = keySet(comparer,keyType);
     return typed(query(function* (box) {
-      const seen = keySet(comparer,keyType);
+      const seen = createSet();
+      const keyBox = projected ? {} : box;
+      const select = projected && typedLambda(selector,{declared:element,box,output:keyBox});
       // ExceptBy and IntersectBy take a second sequence of keys. UnionBy
       // takes actual elements and must not enumerate them before the first.
       if (operation === 'except' || operation === 'intersect')
-        for (const key of values(other,keyType)) seen.add(key);
+        for (const key of values(other,keyType,box)) seen.add(key,box);
       for (const item of items(box)) {
-        const key = select(item);
-        if (operation === 'intersect' ? seen.delete(key) : seen.add(key)) yield item;
+        const key = select ? select(item) : item;
+        if (operation === 'intersect' ? seen.delete(key,keyBox) : seen.add(key,keyBox)) yield item;
       }
       if (operation === 'union')
-        for (const item of values(other,element,box)) if (seen.add(select(item))) yield item;
+        for (const item of values(other,element,box))
+          if (seen.add(select ? select(item) : item,keyBox)) yield item;
     }),element);
   }
 
@@ -189,17 +177,19 @@ export function linqOperator(key,{
     case 'SingleOrDefault': return (...args) => single(args, true);
     case 'Aggregate': return Aggregate;
     case 'Chunk': return Chunk;
-    case 'DistinctBy': return (selector,comparer) => byKey('distinct',null,selector,comparer);
-    case 'ExceptBy': return (keys,selector,comparer) => byKey('except',keys,selector,comparer);
-    case 'IntersectBy': return (keys,selector,comparer) => byKey('intersect',keys,selector,comparer);
-    case 'UnionBy': return (other,selector,comparer) => byKey('union',other,selector,comparer);
+    case 'DistinctBy': return (selector,comparer) => combineSets('distinct',null,comparer,selector);
+    case 'ExceptBy': return (keys,selector,comparer) => combineSets('except',keys,comparer,selector);
+    case 'IntersectBy': return (keys,selector,comparer) => combineSets('intersect',keys,comparer,selector);
+    case 'UnionBy': return (other,selector,comparer) => combineSets('union',other,comparer,selector);
     case 'MinBy': return (selector,comparer) => extremum(selector,comparer,-1);
     case 'MaxBy': return (selector,comparer) => extremum(selector,comparer,1);
     case 'SkipWhile': return predicate => prefix(predicate,false);
     case 'TakeWhile': return predicate => prefix(predicate,true);
     case 'SkipLast': return count => suffix(count,false);
     case 'TakeLast': return count => suffix(count,true);
-    case 'Union': return (other, comparer) => combineSets(other, comparer, false);
-    case 'Intersect': return (other, comparer) => combineSets(other, comparer, true);
+    case 'Distinct': return comparer => combineSets('distinct',null,comparer);
+    case 'Except': return (other,comparer) => combineSets('except',other,comparer);
+    case 'Union': return (other,comparer) => combineSets('union',other,comparer);
+    case 'Intersect': return (other,comparer) => combineSets('intersect',other,comparer);
   }
 }

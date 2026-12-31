@@ -3,6 +3,19 @@ import { withArgumentTypes } from '../runtime/host.js';
 import { spanAccess } from '../runtime/spans.js';
 
 const arrayType = Symbol.for('csharp.arrayType');
+const readers = new WeakMap();
+
+// Register the actual implementation, never discover a ReadToEnd method
+// on an arbitrary argument. A reader stays tied to its creating interpreter.
+export function registerTextReader(value,context,readToEnd) {
+  readers.set(value,{context,readToEnd});
+}
+
+export function readLocalText(value,context) {
+  const reader = readers.get(value);
+  if (reader && reader.context === context) return reader.readToEnd();
+}
+
 const missing = name => {
   throw new Thrown(makeException('ArgumentNullException','Missing '+name,null,name));
 };
@@ -40,7 +53,8 @@ function destination([hint],buffer,index,count) {
   };
 }
 
-export function stringReader({tick = ()=>{},tag}) {
+export function stringReader(context) {
+  const {tick = ()=>{},tag} = context;
   return text=>{
     if (text == null) missing('s');
     if (typeof text !== 'string') throw new TypeError('Expected a string');
@@ -105,6 +119,7 @@ export function stringReader({tick = ()=>{},tag}) {
       ReadAsync:asyncBlock,ReadBlockAsync:asyncBlock,ReadLineAsync:asyncText(line),ReadToEndAsync:asyncText(rest),
       Close:close,Dispose:close
     });
+    registerTextReader(reader,context,rest);
     tag?.(reader,'StringReader','System.IO.StringReader','TextReader','System.IO.TextReader','IDisposable','System.IDisposable');
     return reader;
   };

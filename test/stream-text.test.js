@@ -1,6 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
+import { ioErrors } from '../src/clr/io-errors.js';
+import { readLocalText } from '../src/clr/string-reader.js';
+
+test('local text access consumes the remaining input only for readers in the same interpreter',()=>{
+  const context = {}, other = {};
+  const {StringReader,StreamReader,MemoryStream} = ioErrors(context).classes;
+  const source = 'head\r\n<item>Ω</item>';
+  const bytes = new TextEncoder().encode(source);
+  const stream = MemoryStream(bytes);
+  const readers = [StringReader(source),StreamReader(stream)];
+  assert.equal(readLocalText(stream,context),undefined);
+  for (const reader of readers) {
+    assert.equal(readLocalText(reader,other),undefined);
+    assert.equal(readLocalText(Object.create(reader),context),undefined);
+    assert.equal(reader.ReadLine(),'head');
+    assert.equal(readLocalText(reader,context),'<item>Ω</item>');
+    assert.equal(readLocalText(reader,context),'');
+    reader.Close();
+    assert.throws(()=>readLocalText(reader,context),e=>e.value?.Name==='ObjectDisposedException');
+  }
+});
+
+test('local text access ignores host getters, method copies and paths and charges the reader budget',()=>{
+  let touched = false, remaining = 4;
+  const context = {tick(){ if (--remaining < 0) throw new RangeError('Step limit'); }};
+  const reader = ioErrors(context).classes.StringReader('12345');
+  const fake = {
+    get ReadToEnd(){ touched = true; return reader.ReadToEnd; },
+    get BaseStream(){ touched = true; return {}; },
+    toString(){ touched = true; return ''; }
+  };
+  for (const value of [fake,{...reader},'blocked.xml',null]) {
+    assert.equal(readLocalText(value,context),undefined);
+  }
+  assert.equal(touched,false);
+  assert.equal(remaining,4);
+  assert.throws(()=>readLocalText(reader,context),/Step limit/);
+});
 
 async function fixture(t,body,options) {
   const instance = await new CSharpInterpreter(options).createAsync(`

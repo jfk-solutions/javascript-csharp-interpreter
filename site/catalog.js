@@ -372,8 +372,8 @@ export const catalog = [
   },
   {
     name:'System.Xml.Serialization',
-    description:'Serialize script objects to an in-memory StringWriter. Reading objects from XML is unavailable.',
-    types:[type('XmlSerializer','Serialize')],
+    description:'Read script objects from local text readers and write XML to a StringWriter. Supports nested objects, attributes and repeated elements.',
+    types:[type('XmlSerializer','Serialize Deserialize','Requires a declared script type. Dynamic XML type selection and DTDs are disabled.')],
   },
   {
     name:'System.Net.NetworkInformation',

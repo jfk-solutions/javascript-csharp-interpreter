@@ -61,9 +61,9 @@ export function statements(p) {
 
   // Distinguish a tuple type followed by a variable from a deconstruction.
   // In particular, foreach ((int x, int y) pair in points) declares one local.
-  function followsTuple(token) {
-    if (peek() !== '(') return false;
-    let level = 1, n = 1;
+  function followsTuple(token, start = 0) {
+    if (peek(start) !== '(') return false;
+    let level = 1, n = start + 1;
     while (level && peek(n)) {
       if (peek(n) === '(') level++;
       else if (peek(n) === ')') level--;
@@ -115,7 +115,11 @@ export function statements(p) {
           // A method call may return a writable reference. Determining its
           // actual return modifier requires binding, not syntax inspection.
           const name = '$target' + mark().i;
-          const left = expression();
+          // In a writable target, nameof(x) can only denote a user method
+          // returning by reference. Do not fold it to a string literal here.
+          const left = peek() === 'nameof' && (followsTuple(',',1) || followsTuple(')',1))
+            ? {kind:'call',callee:{kind:'name',name:id()},args:p.args()}
+            : expression();
           const byRef = left.kind === 'conditional' && left.yes.op === 'ref' && left.no.op === 'ref';
           if (!['name','member','index','call','pointer'].includes(left.kind) &&
               !(left.kind === 'unary' && left.op === '*') && !byRef)
@@ -267,7 +271,12 @@ export function statements(p) {
         if (take('default')) labels.push({fallback:true});
         else {
           expect('case');
-          labels.push({pattern:pattern(),guard:take('when') ? expression(1,1) : null});
+          // A case label can refer to a constant named var. In this position
+          // an unescaped "when" starts the guard, never a var designation.
+          const test = peek() === 'var' && peek(1) === 'when'
+            ? {kind:'constant',expr:{kind:'name',name:id()}}
+            : pattern();
+          labels.push({pattern:test,guard:take('when') ? expression(1,1) : null});
         }
         expect(':');
       } while (peek() === 'case' || peek() === 'default');

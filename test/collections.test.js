@@ -612,6 +612,100 @@ test('immutable indexers treat host objects and reserved names as data keys only
   assert.throws(() => instance.invoke('Unsafe'), /Unavailable member/);
 });
 
+test('HashSet<object> separates equal-valued boxed elements in methods, copies and enumeration', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Example {
+      string Run() {
+        object two = 2L;
+        var s = new HashSet<object> { 2, two, 2U, 2UL, 2d, 'x', "x", null };
+        if (s.Count != 8 || s.Add(2L) || s.Contains((byte)2)) return "count";
+        if (!s.TryGetValue(2UL, out object match) || match is not ulong) return "lookup";
+        if (!s.Remove(two) || s.Contains(2L) || !s.Contains(2)) return "remove";
+        if (!s.Remove(null) || !s.Add(two)) return "reinsert";
+        var snapshot = new object[s.Count];
+        s.CopyTo(snapshot);
+        var copy = new HashSet<object>(snapshot);
+        s.Clear();
+        if (s.Count != 0 || !copy.Contains(two) || copy.Count != 7) return "copy";
+        string names = "";
+        foreach (object n in copy) names += n.GetType().Name;
+        string explicitNames = "";
+        var e = copy.GetEnumerator();
+        while (e.MoveNext()) explicitNames += e.Current.GetType().Name;
+        if (explicitNames != names) return "iterator";
+        return names;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 'Int32UInt32UInt64DoubleCharStringInt64');
+});
+
+test('boxed set types pass through lazy query iteration and materialization', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Linq;
+    class Example {
+      string Run() {
+        var source = new HashSet<object> { 2, 2L, 2U, 2d };
+        var selected = source.Select(value => value);
+        string names = "";
+        foreach (var item in selected) names += item.GetType().Name;
+        var result = selected.ToHashSet();
+        if (result.Count != 4 || !result.Remove(2L) || !result.Contains(2U)) return "materialization";
+        return names;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 'Int32Int64UInt32Double');
+});
+
+test('boxed set operations preserve primitive types in array and set sources', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Example {
+      bool Run() {
+        var a = new HashSet<object>(new object[] { 1, 1L, 1U });
+        var b = new HashSet<object>(a);
+        b.ExceptWith(new object[] { 1L });
+        if (!a.IsProperSupersetOf(b) || b.Overlaps(new object[] {1L})) return false;
+        b.UnionWith(new object[] { 1L, 1d });
+        b.SymmetricExceptWith(new object[] { 1d, 1d, 1UL });
+        if (!b.SetEquals(new object[] {1,1L,1U,1UL})) return false;
+        b.IntersectWith(a);
+        return b.RemoveWhere(x => x is long) == 1 && b.SetEquals(new object[] {1U,1});
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), true);
+});
+
+test('boxed set equality honors custom comparers and iteration is bounded', async () => {
+  const source = `
+    using System;
+    using System.Collections.Generic;
+    class Same : IEqualityComparer<object> {
+      public int GetHashCode(object key) => 0;
+      public bool Equals(object left, object right) => true;
+    }
+    class Example {
+      bool Custom() {
+        var set = new HashSet<object>(new Same()) { 1L };
+        if (set.Add(2) || !set.Contains("x")) return false;
+        return set.TryGetValue(2U,out var actual) && actual is long && set.Remove(3);
+      }
+      bool Changed() {
+        var set = new HashSet<object> { 1 };
+        var e = set.GetEnumerator();
+        set.Add(1L);
+        try { e.MoveNext(); } catch (InvalidOperationException) { return true; }
+        return false;
+      }
+      int Scan(object[] values) => new HashSet<object>(values).Count;
+    }`;
+  const instance = await new CSharpInterpreter({maxSteps:200}).createAsync(source, 'Example');
+  assert.equal(instance.invoke('Custom'), true);
+  assert.equal(instance.invoke('Changed'), true);
+  assert.throws(() => instance.invoke('Scan',Array(400).fill(1)), /Step limit/);
+});
+
 test('Dictionary<object,T> distinguishes equal-valued boxed keys in indexers and methods', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;

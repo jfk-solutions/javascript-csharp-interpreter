@@ -2,6 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from '../src/parser.js';
 
+test('braced initializers require a declaration or an initializer context',()=>{
+  assert.doesNotThrow(()=>parse(`
+    class C {
+      int[,] grid = { {1,2}, {3,4} };
+      int[] Items { get; } = { 1, 2 };
+      object M() => new C { Items = { [0] = 4 } };
+    }`));
+  for (const expression of ['({0})','F({1,2})','$"{({0})}"','x = { 0 }'])
+    assert.throws(()=>parse('class C { object M() => '+expression+'; }'),SyntaxError);
+});
+
 test('classes, methods, casts and host references', () => {
   const {classes} = parse(String.raw`
     #region imports
@@ -594,6 +605,46 @@ test('generic argument lists and open ranges can precede more expression operato
   assert.equal(h.left.right,null);
 });
 
+test('nullable return annotations after lambda attributes do not turn a conditional into indexing',()=>{
+  const methods = parse(`
+    class C {
+      Func<int,int?> A(bool ok) => ok ? [Obsolete] int? (int x) => x : null;
+      Func<int,int?> B(bool ok) => ok ? [Obsolete] static int? (int x) => x : static int? (int x) => null;
+      int? Read(int[][] rows, int i) => rows?[i][0];
+    }
+  `).classes[0].methods.map(m=>m.body.expr);
+  for (const expression of methods.slice(0,2)) {
+    assert.equal(expression.kind,'conditional');
+    assert.equal(expression.yes.kind,'lambda');
+    assert.equal(expression.yes.result,'int?');
+    assert.equal(expression.yes.attributes[0].name,'Obsolete');
+  }
+  assert.equal(methods[1].yes.static,true);
+  assert.equal(methods[1].no.result,'int?');
+  assert.equal(methods[2].target.optional,true);
+});
+
+test('nullable tuple constructors retain named arguments and ordinary target-typed creation',()=>{
+  const methods = parse(`
+    class C {
+      (int,int)? A()=>new (int,int)?((1,2));
+      (int,int)? B()=>new (int A,int B)?(value:(A:1,B:2));
+      (int,int)? C1()=>new (int A,int B)? { };
+      (int,int)? D()=>new (int,int)?();
+      Pair E(int x,int y)=>new(x,y) { Extra = 3 };
+    }
+  `,undefined,true).classes[0].methods.map(m=>m.body.expr);
+  assert.equal(methods[0].name,'(int,int)?');
+  assert.equal(methods[0].args[0].kind,'tuple');
+  assert.equal(methods[1].name,'(int A,int B)?');
+  assert.equal(methods[1].args[0].argName,'value');
+  assert.deepEqual(methods[1].args[0].items.map(i=>i.argName),['A','B']);
+  assert.deepEqual(methods[2].init,[]);
+  assert.equal(methods[3].name,'(int,int)?');
+  assert.equal(methods[4].name,'');
+  assert.deepEqual(methods[4].args.map(a=>a.name),['x','y']);
+});
+
 test('a conditional lambda branch is distinct from an explicitly nullable result', () => {
   const [cls] = parse(`class C {
     static System.Func<string?> F = string? () => null;
@@ -675,6 +726,44 @@ test('tuple array property patterns and single positional patterns retain captur
     assert.equal(pattern.right.kind,'property');
   }
   assert.equal(g.kind,'var');
+});
+
+test('anonymous delegates distinguish omitted parameters from explicit empty signatures',()=>{
+  const methods = parse(`
+    class C {
+      Action<int> A() => delegate { };
+      Action B() => delegate() { };
+      Action<int> D() => static delegate { };
+      Func<int, Task> E() => static async delegate { await Work(); };
+      Action<int> F() => delegate(int x) { };
+      Action G() => () => { };
+    }
+  `).classes[0].methods.map(m=>m.body.expr);
+  assert.deepEqual(methods.map(m=>!!m.omittedParameters),[true,false,true,true,false,false]);
+  assert.deepEqual(methods[4].params,['x']);
+});
+
+test('switch guards and combinators distinguish a constant named var from escaped captures',()=>{
+  const [a,b,c,d] = parse(`
+    class C {
+      const int var = 2;
+      int M(int x,bool enabled) => x switch {
+        var when enabled => 9,
+        var @when when @when < 0 => -1,
+        3 or var when !enabled => 7,
+        var and > 0 => 6,
+        _ => 0
+      };
+    }
+  `).classes[0].methods[0].body.expr.arms;
+  assert.equal(a.pattern.kind,'constant');
+  assert.equal(a.pattern.expr.name,'var');
+  assert.equal(a.guard.name,'enabled');
+  assert.equal(b.pattern.kind,'var');
+  assert.equal(b.pattern.binding,'when');
+  assert.equal(c.pattern.right.expr.name,'var');
+  assert.equal(c.guard.op,'!');
+  assert.equal(d.pattern.left.expr.name,'var');
 });
 
 test('lambda parameter modifiers and pointer results preserve the declared types', () => {

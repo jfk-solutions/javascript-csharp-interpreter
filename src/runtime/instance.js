@@ -9,7 +9,8 @@ import { getInvocationList } from './operators.js';
 import { library } from '../clr/index.js';
 import { asyncBody } from './async.js';
 import { iteratorBody } from './iterator.js';
-import { expressions, typedLambda } from './expressions.js';
+import { expressions } from './expressions.js';
+import { typedLambda } from './lambdas.js';
 import { statements } from './statements.js';
 import { simple, defaultValue as primitiveDefault, convert, primitiveMatch, typeArguments } from './types.js';
 import { blocked, own, read, scope, cell, aliasCell, declare, hostReference, select, bind } from './bindings.js';
@@ -127,6 +128,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   isType.hostTypes = hostTypes;
   isType.hostConversions = options.hostConversions;
   isType.lookupType = lookupType;
+  isType.tick = tick;
   const userConversion = isType.userConversion = scriptConversions(unit.classes,objects,lookupType,isType,
     (owner,method,value,sourceType)=>{
       const args = [value];
@@ -136,6 +138,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   const {copyValue,structKey,clone,valueEquals} = scriptValues(objects,lookupType,coerce,tick);
   const execution = {tick,run,resume,capture,bindEntry,copyValue,structKey,valueEquals,running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
+    call,constructScript:cls=>construct(fullName(cls),[],null,undefined,cls),
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,httpTransport:options.httpTransport,
     networkInterfaces:options.networkInterfaces,virtualFiles:options.virtualFiles,
     virtualWorkingDirectory:options.virtualWorkingDirectory,
@@ -246,7 +249,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   }
   function resolveMethod(method,args,names,types,owner,receiverArgs) {
     if (types?.length && method.generic?.length!==types.length) return;
-    const closed = generic.method(method,types,args,names,p.scriptType,lookupType,receiverArgs);
+    const closed = generic.method(method,types,args,names,p.scriptType,lookupType,receiverArgs,owner);
     if (closed && satisfiesConstraints(closed,owner,lookupType,tick)) return closed;
   }
   p.resolveMethod = resolveMethod;
@@ -665,9 +668,9 @@ export function createSession(unit,options,extra,perEntry=true) {
     return statics.get(type);
   }
 
-  function construct(name,args,locals,names) {
+  function construct(name,args,locals,names,scriptDeclaration) {
     const owner = locals?.owner ?? objects.get(locals?.receiver)?.chain[0];
-    const cls = lookupType(name,owner);
+    const cls = scriptDeclaration ?? lookupType(name,owner);
     if (cls) {
       const obj = staticObject(cls);
       if (cls.static) return obj;

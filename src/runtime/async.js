@@ -4,6 +4,9 @@ import { Thrown } from './errors.js';
 import { simple, typeArguments } from './types.js';
 import { preserveTask, resultBoxes, taskValue } from './tasks.js';
 import { referenceArgument } from './references.js';
+import { itemType } from './patterns.js';
+import { markBox } from './boxing.js';
+import { tupleFields } from './tuples.js';
 
 // Only branches that can suspend require a continuation. Ordinary subtrees
 // still use the synchronous evaluator (including its access checks).
@@ -261,6 +264,10 @@ export function asyncBody(p, body, locals, enumerating = false) {
       }
       case 'conditional':
         return yield* expression((yield* condition(node.test,frame)) ? node.yes : node.no,frame,type,context);
+      case 'range':
+        if (node.left) reduced.left = yield* snapshot(node.left);
+        if (node.right) reduced.right = yield* snapshot(node.right);
+        break;
       case 'assign': {
         if (node.left.kind === 'tuple') {
           reduced.right = yield* snapshot(node.right);
@@ -308,6 +315,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
         const {args,hints,names} = yield* argumentsFor(node.args,frame);
         context.type = typeof callee.result === 'function' ? callee.result(hints,node.types) : callee.result;
         context.types = node.types;
+        if (callee.type) context.delegateType = callee.type;
         context.cooperative = node.cooperative;
         const result = p.call(fn,args,names,context);
         return node.cooperative && p.suspended(result) ? yield result : result;
@@ -315,6 +323,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
       case 'new': case 'with': {
         let constructed;
         if (node.arg) reduced.arg = yield* snapshot(node.arg);
+        if (node.kind === 'with') context.type = reduced.arg.numericType;
         if (node.args?.some(arg=>arg.modifier)) {
           const {args,names} = yield* argumentsFor(node.args,frame);
           context.type = node.name || type;
@@ -323,12 +332,24 @@ export function asyncBody(p, body, locals, enumerating = false) {
         } else if (node.args) reduced.args = yield* sequence(node.args);
         if (node.sizes) reduced.sizes = yield* sequence(node.sizes);
         if (!asynchronous(node.init)) break;
+        if (node.anonymous) {
+          // Build all projection metadata together after evaluating members
+          // in source order. No partially constructed object is observable.
+          reduced.init = [];
+          for (const item of node.init) {
+            const member = item.kind === 'assign' ? item.right : item;
+            const value = yield* snapshot(member);
+            reduced.init.push(item.kind === 'assign' ? {...item,right:value} : {...value,name:item.name});
+          }
+          break;
+        }
         if (node.sizes) {
+          const element = itemType(node.name);
           function* elements(items) {
             const result = [];
             for (const item of items) {
-              if (item.kind === 'array') result.push({...item,items:yield* elements(item.items)});
-              else result.push(yield* snapshot(item));
+              if (item.kind === 'array' && item.initializer) result.push({...item,items:yield* elements(item.items)});
+              else result.push(yield* snapshot(item,element));
             }
             return result;
           }
@@ -336,22 +357,87 @@ export function asyncBody(p, body, locals, enumerating = false) {
           break;
         }
         const value = constructed ?? evaluate({...reduced,init:[]},frame,type,context);
-        for (let item of node.init) {
-          if (asynchronous(item)) {
-            if (item.kind === 'assign') {
-              let left = item.left;
-              if (left.args) left = {...left,args:yield* sequence(left.args)};
-              item = {...item,left,right:yield* snapshot(item.right)};
-            } else if (item.kind === 'array') item = {...item,items:yield* sequence(item.items)};
-            else item = {...yield* snapshot(item),name:item.name};
+        function* populate(receiver,items) {
+          for (const item of items) {
+            if (!asynchronous(item)) {
+              p.initialize(receiver(),[item],frame);
+              continue;
+            }
+            tick();
+            if (item.kind !== 'assign') {
+              const add = p.member(receiver(),'Add',{call:true}).get();
+              const nodes = item.kind === 'array' && item.initializer ? item.items : [item];
+              const {args,names} = yield* argumentsFor(nodes,frame);
+              p.call(add,args,names,{});
+              continue;
+            }
+            const left = item.left.args ? {...item.left,args:yield* sequence(item.left.args)} : item.left;
+            const location = () => left.kind === 'index'
+              ? p.indexReference(left,frame,receiver()) : p.member(receiver(),left.name);
+            if (item.right.kind === 'array' && item.right.initializer) {
+              // Braces mutate the existing object. Its getter is evaluated
+              // for each write, while index arguments are evaluated once.
+              yield* populate(()=>location().get(),item.right.items);
+              continue;
+            }
+            const ref = location();
+            const rhs = yield* snapshot(item.right,ref.type);
+            if (!ref.set) throw new Error('Invalid assignment');
+            ref.set(rhs.value,rhs.numericType,rhs.boxedType);
+            if (boxes(ref.type)) ref.boxedType = rhs.boxedType ?? rhs.numericType;
           }
-          p.initialize(value,[item],frame,node.anonymous);
         }
+        yield* populate(()=>value,node.init);
         return value;
       }
-      case 'array': case 'tuple':
-        reduced.items = yield* sequence(node.items);
+      case 'array': {
+        if (node.queryRow) {
+          reduced.items = yield* sequence(node.items);
+          break;
+        }
+        const collection = p.collectionTarget(type,frame.owner);
+        const element = itemType(collection ?? type);
+        const values = [];
+        let target, add;
+        if (node.constructorArgs) {
+          if (!type || type === 'var') throw new TypeError('Missing collection target type');
+          const {args,names} = yield* argumentsFor(node.constructorArgs,frame);
+          target = p.construct(type,args,frame,names);
+          add = p.member(target,'Add',{call:true}).get();
+        }
+        // Consume a spread before evaluating subsequent elements. Only its
+        // operand may suspend; enumeration and struct copies use the same
+        // implementation as a synchronous collection expression.
+        for (let item of node.items) {
+          if (asynchronous(item)) item = item.kind === 'unary' && item.op === '..'
+            ? {...item,arg:yield* snapshot(item.arg)} : yield* snapshot(item,element);
+          for (const [value,hint] of p.elements([item],frame,element)) {
+            if (target) {
+              const args = [value];
+              Object.defineProperty(args,Symbol.for('csharp.hints'),{value:[hint]});
+              p.call(add,args,[],{});
+            } else {
+              values.push(value);
+              if (boxes(element)) markBox(values,values.length-1,hint.boxedType ?? hint.type);
+            }
+          }
+        }
+        context.type = collection ?? type;
+        if (target) return target;
+        if (type?.endsWith('[]')) Object.defineProperty(values,Symbol.for('csharp.arrayType'),{value:type});
+        if (collection && ['List','HashSet'].includes(simple(collection)))
+          return p.construct(collection,[values],frame);
+        return values;
+      }
+      case 'tuple': {
+        const fields = tupleFields(type);
+        reduced.items = [];
+        for (const [index,item] of node.items.entries()) {
+          const argName = item.argName ?? (['name','member'].includes(item.kind) ? item.name : undefined);
+          reduced.items.push({...yield* snapshot(item,fields?.[index]?.type),argName});
+        }
         break;
+      }
       case 'switch': {
         const hint = {};
         const value = yield* expression(node.arg,frame,undefined,hint);

@@ -3,7 +3,7 @@ import { withArgumentTypes } from '../runtime/host.js';
 import { spanAccess } from '../runtime/spans.js';
 import { getMemoryStream } from './memory-stream.js';
 import { encodings, encodingClasses, localEncoding } from './encoding.js';
-import { stringReader } from './string-reader.js';
+import { registerTextReader, stringReader } from './string-reader.js';
 import { format, typedComposite } from './system/strings.js';
 
 const limit = 1048576;
@@ -171,6 +171,7 @@ export function streamText(context) {
       ReadLineAsync:forward('ReadLineAsync'),ReadToEndAsync:forward('ReadToEndAsync'),
       DiscardBufferedData:discard,Close:close,Dispose:close
     });
+    registerTextReader(reader,context,reader.ReadToEnd);
     tag?.(reader,'StreamReader','System.IO.StreamReader','TextReader','System.IO.TextReader','IDisposable');
     return reader;
   }

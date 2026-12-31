@@ -1,5 +1,5 @@
 import { locatedGenerator } from './locations.js';
-import { isDeferred, iterate, listStates } from '../clr/sequence.js';
+import { isDeferred, iterate, listStates, typedEnumerables } from '../clr/sequence.js';
 import { Thrown } from './errors.js';
 import { aliasCell, bind as bindParameters, select } from './bindings.js';
 import { simple } from './types.js';
@@ -205,7 +205,13 @@ export function statements(p) {
   }
 
   function* iterable(source, cursor, rank = source?.[Symbol.for('csharp.dimensions')]?.length ?? 1) {
-    if (cursor && listStates.has(source)) {
+    if (cursor && typedEnumerables.has(source)) {
+      const box = {};
+      for (const item of iterate(typedEnumerables.get(source)(box),tick)) {
+        cursor.boxedType = box.type;
+        yield item;
+      }
+    } else if (cursor && listStates.has(source)) {
       yield* enumerated(source,cursor);
     } else if (isDeferred(source) || listStates.has(source)) {
       yield* iterate(source,tick);

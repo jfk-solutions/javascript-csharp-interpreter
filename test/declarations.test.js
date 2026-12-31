@@ -91,6 +91,46 @@ test('attribute arguments are parsed as metadata on their respective declaration
   assert.throws(() => parse('[Invalid(,)] class Bad {}'),SyntaxError);
 });
 
+test('parameter attributes and variance survive partial declarations and extension lowering', () => {
+  const {classes:[,converter,map,box,tools]} = parse(`
+    [System.AttributeUsage(System.AttributeTargets.All, AllowMultiple = true)]
+    public class TagAttribute(string label) : System.Attribute;
+    public interface IConvert<[typevar: Tag("input")] in T, out TResult> {
+      TResult Convert(T item);
+    }
+    [return: Tag("result")]
+    public delegate TResult Map<in T, [Tag("output")] out TResult>([Tag("item")] T item);
+    [method: Tag("ctor")]
+    public partial class Box<[Tag("a")] T>([Tag("value")] T value) {
+      public partial U Read<[Tag("definition")] U>(U input);
+    }
+    public partial class Box<[Tag("b")] T> {
+      public partial U Read<[Tag("body")] U>(U input) => input;
+    }
+    public static class Tools {
+      extension<[Tag("receiver type")] T>([Tag("receiver")] T x) {
+        public U Choose<[Tag("method type")] U>(U value) => value;
+        public int Count => 1;
+      }
+    }
+  `);
+  const labels = node=>node.attributes.map(a=>a.args[0].value);
+  assert.deepEqual(converter.generic,['T','TResult']);
+  assert.deepEqual(converter.genericParameters.map(p=>[p.name,p.variance,labels(p)]),[
+    ['T','in',['input']],['TResult','out',[]]
+  ]);
+  assert.equal(converter.genericParameters[0].attributes[0].target,'typevar');
+  assert.deepEqual(map.genericParameters.map(labels),[[],['output']]);
+  assert.deepEqual(labels(map.methods[0]),['result']);
+  assert.deepEqual(labels(map.methods[0].parameters[0]),['item']);
+  assert.deepEqual(labels(box.methods[0]),['ctor']);
+  assert.deepEqual(box.genericParameters.map(labels),[['a','b']]);
+  assert.deepEqual(box.methods[1].genericParameters.map(labels),[['definition','body']]);
+  assert.deepEqual(tools.methods[0].genericParameters.map(labels),[['receiver type'],['method type']]);
+  assert.deepEqual(tools.methods[1].genericParameters.map(labels),[['receiver type']]);
+  assert.deepEqual(labels(tools.methods[0].parameters[0]),['receiver']);
+});
+
 test('contextual keywords, escaped identifiers and parameter modifiers', () => {
   const {classes:[api]} = parse(`
     static class Api {

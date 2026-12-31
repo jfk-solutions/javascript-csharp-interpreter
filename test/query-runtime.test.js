@@ -531,3 +531,90 @@ test('ToLookup carries key hints from projections and lets explicit comparers de
     }
   `),['L','I',false,1,true,2,true,true,2]);
 });
+
+test('set operators distinguish mixed boxed numbers, string and char without changing result order',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      object[] a = { 1,1L,1U,1,1d,1f,1L,'x',"x",null };
+      object[] b = { 1L,1UL,1f,"x",null,1L };
+      var d = a.Distinct();
+      var intersection = a.Intersect(b);
+      var union = Enumerable.Union(a,b);
+      var difference = a.Except(b);
+      var result = new object[] {
+        d.ToArray() is [int,long,uint,double,float,char,string,null],
+        union.ToArray() is [int,long,uint,double,float,char,string,null,ulong],
+        intersection.ToArray() is [long,float,string,null],
+        difference.ToArray() is [int,uint,double,char],
+        a.Where(x => true).ToHashSet().OfType<long>().Count()
+      };
+      b[0] = 1U;
+      return new object[] { result,intersection.ToArray() is [long,uint,float,string,null] };
+    }
+  `),[[true,true,true,true,1],true]);
+});
+
+test('By selectors and explicit boxing preserve the selected key type across both set sources',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      object[] a = {1,1L,1,1U};
+      object[] b = {1L,1UL};
+      var projected = a.Select(x=>new { Key=x });
+      var u = new[]{1}.Cast<object>().Union(new[]{1L}.Cast<object>());
+      return new object[] {
+        projected.DistinctBy(x=>x.Key).Count(),projected.ExceptBy(b,x=>x.Key).Count(),
+        projected.IntersectBy(b,x=>x.Key).Single().Key is long,
+        a.UnionBy(b,x=>x).ToArray() is [int,long,uint,ulong],
+        u.ToArray() is [int,long],a.ToHashSet().Count,
+        a.Except(b).Contains(1L), Enumerable.Contains(a.Intersect(b),1L),
+        projected.Select(x => x.Key).ToArray().Distinct().Count()
+      };
+    }
+  `),[3,2,true,true,true,3,false,true,3]);
+});
+
+test('custom object comparers receive boxed arguments and may merge otherwise different types',async ()=>{
+  assert.deepEqual(await report(`
+    class ByWidth : IEqualityComparer<object> {
+      public int Longs;
+      public int GetHashCode(object value) { if (value is long) Longs++; return 0; }
+      public bool Equals(object a,object b) => (a is long) == (b is long);
+    }
+    object Run() {
+      object[] a = {1,1L,2U,2L,3f};
+      object[] b = {4L};
+      var c = new ByWidth();
+      var distinct = a.Distinct(c);
+      int before = c.Longs;
+      var d = distinct.ToArray();
+      int after = c.Longs;
+      return new object[] { before,after,d is [int,long],a.Union(b,c).Count(),
+        a.Intersect(b,c).Single() is long,a.Except(b,c).Single() is int,
+        a.Intersect(b,c).Contains(8L,c),a.Intersect(b,c).Contains(8,c) };
+    }
+  `),[0,2,true,2,true,true,true,false]);
+});
+
+test('set operators charge both inputs to the step limit and stream the first union input',async ()=>{
+  const instance = await new CSharpInterpreter({maxSteps:180}).createAsync(`
+    using System.Linq;
+    using System.Collections.Generic;
+    class Report {
+      class Collide : IEqualityComparer<object> {
+        public int GetHashCode(object item) => 0;
+        public bool Equals(object x, object y) => false;
+      }
+      object First() => new object[]{ 1L }.Union(Enumerable.Range(1,100000000).Cast<object>()).First();
+      int Collisions() => Enumerable.Range(1,12).Cast<object>().Distinct(new Collide()).Count();
+      int Distinct() => Enumerable.Range(1,100000000).Cast<object>().Distinct().Count();
+      int Union() => new object[]{ 1 }.Union(Enumerable.Range(1,100000000).Cast<object>()).Count();
+      int Except() => new object[]{ 1L }.Except(Enumerable.Range(1,100000000).Cast<object>()).Count();
+      int Intersect() => new object[]{ 1L }.Intersect(Enumerable.Range(1,100000000).Cast<object>()).Count();
+    }
+  `);
+  try {
+    assert.equal(instance.invoke('First'),1);
+    for (const name of ['Distinct','Union','Except','Intersect','Collisions'])
+      assert.throws(()=>instance.invoke(name),/Step limit/);
+  } finally { instance.dispose(); }
+});

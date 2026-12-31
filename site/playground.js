@@ -318,6 +318,38 @@ var id = reader.ReadUInt16();
 var city = reader.ReadString();
 var temp = reader.ReadDecimal();
 Console.WriteLine($"#{id}  {city}  {temp} °C");`
+  },
+  {
+    title: 'XML inventory',
+    file: 'Inventory.cs',
+    source: `using System;
+using System.IO;
+using System.Linq;
+using System.Xml.Serialization;
+
+const string xml = """
+    <stock>
+      <item qty="8">Pencil</item>
+      <item qty="4">Notebook</item>
+    </stock>
+    """;
+
+using var reader = new StringReader(xml);
+var serializer = new XmlSerializer(typeof(Stock));
+var stock = (Stock)serializer.Deserialize(reader);
+foreach (var item in stock.Items)
+    Console.WriteLine($"{item.Name,-10} {item.Quantity}");
+Console.WriteLine($"Total: {stock.Items.Sum(x => x.Quantity)}");
+
+[XmlRoot("stock")]
+public class Stock {
+    [XmlElement("item")] public Item[] Items;
+}
+
+public class Item {
+    [XmlAttribute("qty")] public int Quantity;
+    [XmlText] public string Name;
+}`
   }
 ];
 

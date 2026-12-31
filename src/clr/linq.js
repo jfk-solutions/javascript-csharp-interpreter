@@ -1,5 +1,5 @@
 import { collections, list } from './collections.js';
-import { deferred, isSequence, iterate, read } from './sequence.js';
+import { typedEnumerables, deferred, isSequence, iterate, read } from './sequence.js';
 import { stringComparerKey } from './system/strings.js';
 import { Thrown } from '../runtime/errors.js';
 import { compact, fit64 } from '../integer.js';
@@ -11,6 +11,7 @@ import { pairTypes } from './key-value-pair.js';
 import { boxedAt, markBox } from '../runtime/boxing.js';
 import { withCallContext } from '../runtime/host.js';
 import { simple } from '../runtime/types.js';
+import { scalarType } from '../runtime/generics.js';
 
 const identity = item => item;
 const elementResults = new Set(['First','FirstOrDefault','Last','LastOrDefault',
@@ -23,7 +24,7 @@ const extensions = new Set([
   'Select','SelectMany','Join','GroupJoin','LeftJoin','RightJoin',
   'Order','OrderDescending','OrderBy','OrderByDescending','ThenBy','ThenByDescending',
   'OfType','Cast','GroupBy','ToLookup','Skip','Take',
-  'Distinct','Except','Concat','Sum','Average','Min',
+  'Concat','Sum','Average','Min',
   'Max','ToDictionary','ToHashSet','ToList','ToArray',
   'CountBy','AggregateBy',...operatorNames
 ]);
@@ -130,33 +131,49 @@ export function linq(runtime) {
   const generic = collections(runtime);
   runtime.linqContains = (source,item,comparer) => operator(source,{},'Contains')(item,comparer);
   function keySet(comparer,element) {
-    const canonical = equality(comparer,runtime).keys();
-    const keys = new Set();
-    return {
-      add(item) {
-        const key = canonical(copyValue(normalized(item),element));
-        if (keys.has(key)) return false;
-        keys.add(key);
-        return true;
-      },
-      delete: item => keys.delete(canonical(normalized(item),false))
+    // Validate once, but allocate a fresh key space for each enumeration.
+    // Cast<object> may still expose a narrower source type.
+    const comparison = equality(comparer,runtime);
+    return () => {
+      const canonical = groupingKeys(comparison,comparer);
+      const keys = new Set();
+      const hint = {};
+      function key(item,box,insert) {
+        hint.declared = element ?? box.declared ?? (box.type && 'object');
+        hint.type = box.type;
+        const value = normalized(item);
+        return canonical(insert ? copyValue(value,hint.declared) : value,insert,hint);
+      }
+      return {
+        add(item,box) {
+          const value = key(item,box,true);
+          if (keys.has(value)) return false;
+          keys.add(value);
+          return true;
+        },
+        delete: (item,box) => keys.delete(key(item,box,false))
+      };
     };
   }
   const elementTypes = new WeakMap();
-  const boxedQueries = new WeakMap();
   const lookups = new WeakMap();
   const groupKeys = new WeakMap();
+  function boxedScalar(value,declared,actual) {
+    if (!['number','string','bigint'].includes(typeof value) ||
+        !['object','dynamic','ValueType'].includes(simple(declared))) return;
+    const type = simple(underlying(actual));
+    if (type && !['object','dynamic','var','ValueType'].includes(type) && type !== scalarType(value))
+      return type;
+  }
   // Default equality distinguishes differently boxed scalars even when they
   // share a JS representation. Custom comparers still see the original key.
   function groupingKeys(comparison,comparer) {
+    if (comparer != null) return comparison.typedKeys?.() ?? comparison.keys();
     const canonical = comparison.keys();
-    if (comparer != null) return canonical;
     const typed = new Map();
     return (value,insert,hint) => {
-      if (value == null || typeof value === 'object' ||
-          !['object','dynamic'].includes(simple(hint.declared))) return canonical(value,insert);
-      const type = simple(underlying(hint.type));
-      if (!type || type === 'object' || type === 'dynamic') return canonical(value,insert);
+      const type = boxedScalar(value,hint.declared,hint.type);
+      if (!type) return canonical(value,insert);
       let byValue = typed.get(type);
       if (!byValue) {
         if (!insert) return;
@@ -181,7 +198,7 @@ export function linq(runtime) {
     if (box) {
       box.type = undefined;
       box.declared = element;
-      source = boxedQueries.get(source)?.(box) ?? source;
+      source = typedEnumerables.get(source)?.(box) ?? source;
     }
     const dictionary = source instanceof Map;
     const array = box && Array.isArray(source);
@@ -250,7 +267,7 @@ export function linq(runtime) {
       };
     });
     const result = create();
-    if (factory.length) boxedQueries.set(result,create);
+    if (factory.length) typedEnumerables.set(result,create);
     return result;
   }
   function member(value, key, context = {}) {
@@ -270,6 +287,7 @@ export function linq(runtime) {
         return {...read(staticMethod(key,call)),result(hints) {
           call.receiverType = hints[0]?.type;
           call.innerType = hints[1]?.type;
+          if (key === 'Contains') call.argument = hints[1];
           call.seedType = hints[2]?.type;
           return resultOf(key,call.types?.[0] ?? sequenceElement(null,call.receiverType),hints[1]);
         }};
@@ -299,6 +317,7 @@ export function linq(runtime) {
     if (!builtin && elementResults.has(key)) trackResult(ref.get(),call);
     ref.result = hints => {
       call.innerType = hints[0]?.type;
+      if (key === 'Contains') call.argument = hints[0];
       call.seedType = hints[1]?.type;
       return resultOf(key,builtin ? call.types?.[0] ?? elementTypes.get(value) ??
         sequenceElement(value,call.receiverType) : call.element,hints[0]);
@@ -307,6 +326,7 @@ export function linq(runtime) {
   }
   function resultOf(key,element,hint) {
     if (key === 'Count') return 'int';
+    if (key === 'Contains') return 'bool';
     if (key === 'ToHashSet' && element) return 'HashSet<' + element + '>';
     if (key === 'Chunk' && element) return 'IEnumerable<' + element + '[]>';
     if (elementResults.has(key) || key === 'MinBy' || key === 'MaxBy')
@@ -496,21 +516,6 @@ export function linq(runtime) {
       return decimals ? decimalOp('/',result,count) : Number(result) / count;
     }
 
-    function except(other,comparer) {
-      if (other == null) throw error('ArgumentNullException','Missing second sequence');
-      const comparison = equality(comparer,runtime);
-      return typed(query(function* (box) {
-        const canonical = comparison.keys(), seen = new Set();
-        for (const item of values(other,element)) seen.add(canonical(item));
-        for (const item of items(box)) {
-          const key = canonical(item);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          yield item;
-        }
-      }),element);
-    }
-
     function join(inner, outerKey, innerKey, project, mode, comparer) {
       if (inner == null) throw error('ArgumentNullException','Missing inner sequence');
       if (!isSequence(inner)) throw new TypeError('Expected inner sequence');
@@ -574,7 +579,15 @@ export function linq(runtime) {
       case 'Contains': return (other,comparer) => {
         const {equals} = equality(comparer,runtime);
         other = normalized(other);
-        for (const item of items()) if (equals(item,other)) return true;
+        const box = {}, hint = context.argument;
+        const actual = hint?.boxedType ?? hint?.type;
+        for (const item of items(box)) {
+          const declared = element ?? box.declared ?? (box.type && 'object');
+          if (comparer == null) {
+            if (hint && boxedScalar(item,declared,box.type) !== boxedScalar(other,declared,actual)) continue;
+            if (equals(item,other)) return true;
+          } else if (equals(item,other,{type:declared,boxedType:box.type},{type:declared,boxedType:actual})) return true;
+        }
         return false;
       };
       case 'First': return predicate => find(predicate, undefined, true);
@@ -645,8 +658,6 @@ export function linq(runtime) {
           }
         }),element);
       };
-      case 'Distinct': return comparer => except([],comparer);
-      case 'Except': return except;
       case 'Concat': return other => typed(query(function* (box) {
         yield* items(box);
         yield* values(other,element,box);
@@ -670,8 +681,12 @@ export function linq(runtime) {
         return dictionary;
       };
       case 'ToHashSet': return (comparer) => {
-        const result = generic.classes.HashSet(undefined, comparer);
-        for (const item of items()) result.add(item);
+        const boxed = ['object','dynamic'].includes(simple(element));
+        const result = boxed ? generic.objectSetFactory(undefined,comparer) : generic.classes.HashSet(undefined,comparer);
+        if (boxed) {
+          const box = {};
+          for (const item of items(box)) generic.addObject(result,item,box);
+        } else for (const item of items()) result.add(item);
         if (element) runtime.tag?.(result, 'HashSet<' + element + '>', 'HashSet');
         return typed(result, element);
       };

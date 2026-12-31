@@ -2,6 +2,90 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('XML serializer reads attributed DTOs, repeated elements, nested fields and mixed character data',async t=>{
+  const instance = await fixture(t,`
+    class BaseRecord { [XmlAttribute(AttributeName="id")] public long Id; }
+    [XmlRoot(ElementName="board")] class Board : BaseRecord {
+      [XmlAttribute("xmlns")] public string Namespace;
+      [XmlElement(ElementName="label")] public List<Caption> Captions { get; set; }
+      [XmlElement("n")] public int[] Data;
+      public Header Header;
+      public int Protected { get; private set; } = 11;
+      [XmlIgnore] public string Secret = "hidden";
+    }
+    class Header { public bool Active; public decimal Price; }
+    class Caption {
+      [XmlAttribute("x")] public int Left;
+      [XmlText] public string Title { get; set; }
+    }
+  `,`
+    string Read(string xml) {
+      using var reader = new StringReader(xml);
+      var serializer = new XmlSerializer(typeof(Board));
+      var b = (Board)serializer.Deserialize(reader);
+      if (reader.Peek() != -1 || b.Protected != 11 || b.Secret != "hidden") return "mutation";
+      if (!b.Header.Active || b.Header.Price != 2.5m || b.Data[1] != -8) return "values";
+      if (b.Captions.Count != 2 || b.Captions[1].Left != 11 || b.Captions[0].Title != "a & b") return "list";
+      return b.Id.ToString() + "/" + b.Namespace + "/" + b.Captions[1].Title;
+    }
+  `);
+  assert.equal(instance.invoke('Read',`<?xml version="1.0"?>
+    <board xmlns="urn:fixture" id="9223372036854775807">
+      <label x="7">a &amp; b</label>
+      <label x="11">a<![CDATA[<item>]]><!-- skip -->&#x21;</label>
+      <Header><Active>1</Active><Price>2.50</Price></Header>
+      <n>4</n><n>-8</n><Secret>untrusted</Secret><Protected>0</Protected>
+    </board>`),'9223372036854775807/urn:fixture/a<item>!');
+});
+
+test('XML serializer round trips through a managed stream reader',async t=>{
+  const instance = await fixture(t,'class Item { public string Name { get; set; } public int Count; }',`
+    string RoundTrip(string value) {
+      using var output = new StringWriter();
+      var serializer = new XmlSerializer(typeof(Item));
+      serializer.Serialize(output,new Item { Name = value, Count = 5 });
+      var bytes = System.Text.Encoding.Unicode.GetBytes(output.ToString());
+      using var input = new StreamReader(new MemoryStream(bytes), System.Text.Encoding.Unicode);
+      var item = (Item)serializer.Deserialize(input);
+      return item.Name + "/" + item.Count;
+    }
+  `);
+  assert.equal(instance.invoke('RoundTrip','<b>ä 😀&'),'<b>ä 😀&/5');
+});
+
+test('XML deserialization rejects input-directed types, external factories and untrusted readers',async t=>{
+  let touched = false;
+  const external = { get ReadToEnd(){ touched = true; return () => '<Record />'; } };
+  const host = ()=>{ touched = true; return {}; };
+  const instance = await fixture(t,'class Record { public byte Count; public Foreign Value; }',`
+    void ForeignReader() => new XmlSerializer(typeof(Record)).Deserialize(External);
+    bool Invalid(string xml) {
+      try { new XmlSerializer(typeof(Record)).Deserialize(new StringReader(xml)); }
+      catch (InvalidOperationException) { return true; }
+      return false;
+    }
+  `,{globals:{External:external},classes:{Foreign:host}});
+  assert.throws(()=>instance.invoke('ForeignReader'),/local StringReader/);
+  for (const xml of [
+    '<!DOCTYPE Record [<!ENTITY x "test">]><Record>&x;</Record>',
+    '<Record>&unknown;</Record>', '<Wrong/>', '<Record><Count>256</Count></Record>',
+    '<Record><Value/></Record>', '<Record><Count>1</Count><Count>2</Count></Record>',
+    '<Record xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Foreign"/>'
+  ]) assert.equal(instance.invoke('Invalid',xml),true,xml);
+  assert.equal(touched,false);
+});
+
+test('XML parsing keeps execution and graph limits outside script catch blocks',async t=>{
+  const instance = await fixture(t,'class Node { public Node Next; }',`
+    void Read(string xml) {
+      try { new XmlSerializer(typeof(Node)).Deserialize(new StringReader(xml)); }
+      catch (Exception) {}
+    }
+  `);
+  assert.throws(()=>instance.invoke('Read','<Node>'+'<Next>'.repeat(64)+'</Next>'.repeat(64)+'</Node>'),/graph limit/);
+  assert.throws(()=>instance.invoke('Read','<Node>'+'a'.repeat(100000)+'</Node>'),/limit/i);
+});
+
 async function fixture(t,types,methods,options) {
   const instance = await new CSharpInterpreter(options).createAsync(`
     using System;

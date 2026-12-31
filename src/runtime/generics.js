@@ -99,6 +99,26 @@ export function projection(target,source) {
   if (args.length === 1 && sequenceInterfaces.get(target)?.has(kind)) return args;
 }
 
+// Delegate parameters need not be in the same order as the type arguments.
+// Closed script declarations already have a substituted Invoke signature.
+export function delegateSignature(type,lookupType,owner) {
+  if (!type) return;
+  const cls = lookupType?.(type,owner);
+  if (cls?.kind === 'delegate') {
+    const invoke = cls.methods.find(m=>m.name === 'Invoke');
+    return {args:invoke.parameters.map(p=>p.type),result:invoke.result,
+      modifiers:invoke.parameters.map(p=>p.modifier)};
+  }
+  if (cls) return;
+  const args = typeArguments(type);
+  switch (simple(type)) {
+    case 'Func': case 'Converter': if (args.length) return {args,result:args.pop()}; break;
+    case 'Action': return {args,result:'void'};
+    case 'Predicate': return {args,result:'bool'};
+    case 'Comparison': if (args.length === 1) return {args:[args[0],args[0]],result:'int'}; break;
+  }
+}
+
 // Infer only from syntax and parameter types. Never execute a lambda, a host
 // getter or an arbitrary conversion to decide which overload to invoke.
 function expressionType(node,params,tick) {
@@ -116,6 +136,19 @@ function expressionType(node,params,tick) {
     case 'conditional': {
       const yes = read(node.yes), no = read(node.no);
       if (yes && no) return bestBound(new Set([yes,no]));
+      break;
+    }
+    case 'switch': {
+      const arms = node.arms.map(arm=>read(arm.expr));
+      if (arms.every(Boolean)) return bestBound(new Set(arms));
+      break;
+    }
+    case 'index': {
+      const owner = read(node.target);
+      if (owner === 'string') return 'char';
+      if (owner?.endsWith(']')) return owner.replace(/\[,*\]$/,'');
+      if (owner && ['List','IList','IReadOnlyList'].includes(simple(owner))) return typeArguments(owner)[0];
+      if (owner && dictionaries.has(simple(owner))) return typeArguments(owner)[1];
       break;
     }
     case 'member': {
@@ -138,6 +171,36 @@ function expressionType(node,params,tick) {
       return promotion(node.op,left,right,node.left,node.right);
     }
   }
+}
+
+export function lambdaOutput(lambda,args,tick) {
+  if (lambda.result) return canonical(lambda.result);
+  const inputs = new Map(lambda.params.map((name,i)=>[name,lambda.types?.[i] ?? args[i]]));
+  const results = new Set();
+  function visit(node,scope) {
+    if (!node) return;
+    tick();
+    switch (node.kind) {
+      case 'block': {
+        const inner = new Map(scope);
+        for (const item of node.items) visit(item,inner);
+        break;
+      }
+      case 'if': visit(node.yes,scope); visit(node.no,scope); break;
+      case 'var':
+        scope.set(node.name,node.type === 'var' ? expressionType(node.init,scope,tick) : node.type);
+        break;
+      case 'return': {
+        const result = node.expr ? expressionType(node.expr,scope,tick) : 'void';
+        if (result) results.add(canonical(result));
+        break;
+      }
+    }
+  }
+  visit(lambda.body,inputs);
+  const output = bestBound(results);
+  if (!output || !lambda.async) return output;
+  return output === 'void' ? 'Task' : 'Task<'+output+'>';
 }
 
 // Keep specializations local to one script. A generic method or type can
@@ -230,7 +293,7 @@ export function generics(tick,declaring) {
     return bind(cls,parts.length-1);
   }
 
-  function method(template,types,values,names,scriptType,lookupType,receiverArgs) {
+  function method(template,types,values,names,scriptType,lookupType,receiverArgs,owner) {
     if (!template.generic?.length) return template;
     if (types?.length) return specialize(template,types);
     const bounds = new Map(), lambdas = [];
@@ -330,10 +393,21 @@ export function generics(tick,declaring) {
       if (!formal) continue;
       const lambda = hints?.[i]?.lambda;
       if (lambda) {
-        const args = typeArguments(formal);
-        const result = ['Func','Converter'].includes(simple(formal)) ? args.pop() : null;
+        const signature = delegateSignature(formal,lookupType,template.lexical ?? owner);
+        if (!signature) {
+          // A fully typed lambda can itself be the bound for a bare T.
+          if (!lambda.omittedParameters && template.generic.includes(formal) && lambda.params.every((_,j)=>lambda.types?.[j]) &&
+              !lambda.modifiers?.some(Boolean)) {
+            const inputs = lambda.types ?? [];
+            const output = lambdaOutput(lambda,inputs,tick);
+            if (output && output !== 'void') infer(formal,'Func<'+[...inputs,output].join(',')+'>');
+          }
+          continue;
+        }
+        const {args,result} = signature;
         lambda.types?.forEach((type,index)=>{ if (type) infer(args[index],canonical(type)); });
-        if (result) lambdas.push({lambda,args,result});
+        if (lambda.result) infer(result,canonical(lambda.result));
+        else if (result !== 'void') lambdas.push({lambda,args,result});
         continue;
       }
       const cls = scriptType(arg);
@@ -343,12 +417,28 @@ export function generics(tick,declaring) {
       if (actual) infer(formal,canonical(actual),actual === scriptName ? cls : undefined);
     }
     // Infer inputs from the whole argument list before considering outputs.
-    for (const {lambda,args,result} of lambdas) {
-      const params = new Map(lambda.params.map((name,i)=>[name,lambda.types?.[i] ??
-        (template.generic.includes(args[i]) ? bestBound(bounds.get(args[i])) : args[i])]));
-      const body = lambda.body.kind === 'block' ? lambda.body.items.at(-1) : lambda.body;
-      const output = lambda.result ?? (body?.kind === 'return' && expressionType(body.expr,params,tick));
-      if (output) infer(result,canonical(lambda.async ? 'Task<'+output+'>' : output));
+    // A later argument's output can supply an earlier lambda's input.
+    // Each successful pass removes at least one pending lambda.
+    let remaining = 1_000_000;
+    for (let pending=lambdas;pending.length;) {
+      const deferred = [];
+      for (const item of pending) {
+        const {lambda,args,result} = item;
+        tick();
+        let unresolved = false;
+        const inputs = args.map(type=>type.replace(/[_\p{L}][\p{L}\p{M}\p{N}_]*/gu,(name,start)=>{
+          if (type[start-1] === '.' || !template.generic.includes(name)) return name;
+          const fixed = bestBound(bounds.get(name));
+          if (!fixed) unresolved = true;
+          else if ((remaining -= fixed.length) < 0) throw new RangeError('Generic substitution limit');
+          return fixed ?? name;
+        }));
+        if (unresolved) { deferred.push(item); continue; }
+        const output = lambdaOutput(lambda,inputs,tick);
+        if (output) infer(result,output);
+      }
+      if (deferred.length === pending.length) break;
+      pending = deferred;
     }
     if (bounds.size !== template.generic.length) return conflictingInterfaces ? undefined : template;
     const args = template.generic.map(name=>bestBound(bounds.get(name)));

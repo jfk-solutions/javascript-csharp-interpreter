@@ -244,6 +244,33 @@ test('raw strings preserve backslashes and strip multiline indentation', () => {
     ['{"a": ', { source: 'n' }, '}\n  extra']);
 });
 
+test('nested raw literals and multiline formats have independent quote, brace and indentation rules', () => {
+  const source = [
+    'class C {',
+    '  string M(int @class) => $$"""',
+    '    {"reading":"{{Get<int,string>(1, $"value={@class,5:X2}"),-8:D}}"}',
+    '    """;',
+    '  string N() => $$"""',
+    '   {{F<A,B>("""',
+    '    raw"quotes',
+    '    """),-2:0;',
+    '#}}',
+    '   """;',
+    '}',
+  ].join('\r\n');
+  const [outer, nested] = parse(source).classes[0].methods.map(m => m.body.expr.parts);
+  assert.equal(outer[0], '{"reading":"');
+  assert.equal(outer[2], '"}');
+  assert.equal(outer[1].alignment, -8);
+  assert.equal(outer[1].format, 'D');
+  const inner = outer[1].expr.args[1].parts[1];
+  assert.equal(inner.expr.name, 'class');
+  assert.equal(inner.alignment, 5);
+  assert.equal(inner.format, 'X2');
+  assert.equal(nested[1].expr.args[0].value, 'raw"quotes');
+  assert.equal(nested[1].format, '0;\r\n#');
+});
+
 test('raw strings distinguish empty content lines, interpolation margins and mismatched whitespace', () => {
   for (const margin of ['\u001a', '\ufeff', '\u00a0'])
     assert.deepEqual(stringParts('"""' + margin + '\n' + margin + 'A\n' + margin + '"""'), ['A']);

@@ -6,6 +6,35 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('switch guards distinguish a constant named var from a designation named @when', () => {
+  const instance = script(`
+    int Guard(int x, bool enabled) {
+      const int var = 2;
+      switch (x) {
+        case var when enabled: return 9;
+        case var @when when @when < 0: return -1;
+        default: return 0;
+      }
+    }`);
+  assert.equal(instance.invoke('Guard',2,true),9);
+  assert.equal(instance.invoke('Guard',2,false),0);
+  assert.equal(instance.invoke('Guard',3,true),0);
+  assert.equal(instance.invoke('Guard',-2,true),-1);
+});
+
+test('a ref-returning local function named nameof can target a mixed deconstruction', () => {
+  const instance = script(`
+    int Run() {
+      int[] values = {1, 2};
+      ref int nameof(int n) => ref values[n];
+      int i = 0, j = 1;
+      (int a, nameof(i)) = (2, 3);
+      (nameof(j), int b) = (4, 5);
+      return a * 1000 + values[0] * 100 + values[1] * 10 + b;
+    }`);
+  assert.equal(instance.invoke('Run'),2345);
+});
+
 test('using disposes the converted resource and honors explicit IDisposable implementations', () => {
   const log = [];
   const instance = new CSharpInterpreter({globals:{Log:value=>log.push(value)}}).create(`

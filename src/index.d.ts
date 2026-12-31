@@ -36,6 +36,11 @@ export interface ParameterDeclaration {
   readonly modifier?: string | null;
   readonly init?: SyntaxNode | null;
 }
+export interface GenericParameterDeclaration {
+  readonly name: string;
+  readonly attributes: readonly AttributeDeclaration[];
+  readonly variance: 'in' | 'out' | null;
+}
 export interface GenericConstraint {
   readonly parameter: string;
   readonly types: readonly string[];
@@ -51,6 +56,7 @@ export interface MethodDeclaration {
   readonly attributes?: readonly AttributeDeclaration[];
   readonly modifiers?: readonly string[];
   readonly generic?: readonly string[];
+  readonly genericParameters?: readonly GenericParameterDeclaration[];
   readonly constraints?: readonly GenericConstraint[];
   readonly name: string;
   readonly result: string;
@@ -73,6 +79,7 @@ export interface TypeDeclaration extends SyntaxNode {
   readonly attributes?: readonly AttributeDeclaration[];
   readonly modifiers?: readonly string[];
   readonly generic: readonly string[];
+  readonly genericParameters?: readonly GenericParameterDeclaration[];
   readonly constraints: readonly GenericConstraint[];
   readonly name: string;
   readonly namespace: string;

@@ -786,5 +786,77 @@
     ],
     "LookupNull": "True/2",
     "LookupStructural": "4"
+  },
+  "NaturalLambdas": {
+    "AliasedReference": [
+      15,
+      15
+    ],
+    "ArrayParams": [
+      0,
+      2,
+      3
+    ],
+    "ArrayParamsIdentity": [
+      5,
+      9,
+      5
+    ],
+    "CapturedDefault": "12",
+    "DeclaredDelegate": [
+      67,
+      65,
+      48
+    ],
+    "FixedAndParams": [
+      1,
+      2,
+      5
+    ],
+    "ListParams": [
+      0,
+      3,
+      2
+    ],
+    "ListParamsIdentity": [
+      3,
+      3,
+      1,
+      2
+    ],
+    "NamedEvaluationOrder": "21",
+    "NamedOptional": "428",
+    "NamedParams": "12",
+    "NamedReference": [
+      9,
+      9
+    ],
+    "NamedSingle": "6",
+    "NullDefault": "missing/present",
+    "Optional": [
+      52,
+      72,
+      79
+    ],
+    "Output": [
+      4,
+      2
+    ],
+    "RefAndOut": [
+      6,
+      5,
+      1,
+      6
+    ],
+    "Reference": [
+      7,
+      11,
+      11
+    ],
+    "TargetTypedDelegate": [
+      67,
+      37,
+      21
+    ]
   }
 }

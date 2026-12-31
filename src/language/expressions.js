@@ -61,6 +61,17 @@ export function expressions(p) {
     expect('(');
     return list(')', argument);
   }
+  // Braced initializers are legal in declarations and nested initializers,
+  // but cannot stand alone as expressions, including in interpolation holes.
+  function initializerValue() {
+    if (peek()!=='{') return expression();
+    const location = p.location?.();
+    enter();
+    const result = {kind:'array',items:initializer(),initializer:true};
+    leave();
+    if (location) result.location = location;
+    return result;
+  }
   function initializer() {
     expect('{');
     return list('}', () => {
@@ -69,9 +80,14 @@ export function expressions(p) {
         const left = {kind:'index', target:null, args:list(']', argument)};
         if (!left.args.length) fail('Expected initializer index');
         expect('=');
-        return {kind:'assign', op:'=', left, right:expression()};
+        return {kind:'assign', op:'=', left, right:initializerValue()};
       }
-      return expression();
+      if (identifier() && peek(1)==='=' && peek(2)==='{') {
+        const left = {kind:'name',name:id()};
+        expect('=');
+        return {kind:'assign',op:'=',left,right:initializerValue()};
+      }
+      return initializerValue();
     }, true);
   }
   function arraySuffix(name, nullableElements, beforeColon) {
@@ -93,7 +109,9 @@ export function expressions(p) {
     const anonymous = peek() === '{';
     let name = peek() === '(' ? attempt(() => {
       const tuple = type({array:false});
-      return peek() === '[' ? tuple : null;
+      // A tuple type can itself be the nullable element being constructed.
+      // Keep new(x,y) { ... } as target-typed creation with two arguments.
+      return peek() === '[' || peek() === '(' || tuple.endsWith('?') && peek() === '{' ? tuple : null;
     }) ?? '' : ['{', '['].includes(peek()) ? '' : type({array:false, pointer:true});
     let sizes;
     while (take('[')) {
@@ -148,7 +166,7 @@ export function expressions(p) {
       (identifier(peek(1)) && ![')',',','='].includes(peek(2)))
     ) && take('scoped');
   }
-  function lambdaHead() {
+  function lambdaHead(probeResult = false) {
     // '[' may equally start a collection expression. Parsing its elements
     // during speculation would recursively reparse nested collections.
     const attributeStart = peek()==='[' ? mark() : null;
@@ -159,6 +177,7 @@ export function expressions(p) {
     const async = !['=>','<','.','::','?','[','*'].includes(peek(1)) && take('async');
     if (async && !isStatic) isStatic = take('static');
     const anonymous = peek(1) !== '*' && take('delegate');
+    const omittedParameters = anonymous && peek() === '{';
     let result, variadic = false;
     const defaults = [], modifiers = [], types = [], scoped = [];
     const readonly = [], parameterAttributes = [];
@@ -170,6 +189,7 @@ export function expressions(p) {
         return peek() === '(' ? byRef + name : null;
       });
     }
+    if (probeResult && !result) return null;
     let params = [];
     if (take('(')) {
       // Avoid recursively parsing defaults during speculation on ordinary
@@ -183,6 +203,7 @@ export function expressions(p) {
           n++;
         }
         if (peek(n) !== '=>') return null;
+        if (probeResult) return true;
       }
       params = list(')', () => {
         if (variadic) fail('Expected params parameter last');
@@ -201,6 +222,7 @@ export function expressions(p) {
     } else if (!anonymous) params = [id()];
     if (!anonymous && !take('=>')) return null;
     const lambda = {kind:'lambda', params, async, static:isStatic, result, defaults, variadic, types, modifiers, scoped};
+    if (omittedParameters) lambda.omittedParameters = true;
     if (readonly.includes(true)) lambda.readonly = readonly;
     if (parameterAttributes.some(a=>a.length)) lambda.parameterAttributes = parameterAttributes;
     if (attributeStart) {
@@ -304,9 +326,10 @@ export function expressions(p) {
     const raw = spelling.toLowerCase();
     const prefix = /^0[xb]/.exec(raw)?.[0] ?? '';
     if (!prefix && /[.efd]/.test(raw)) {
-      const value = Number(raw.replace(/[fd]$/, ''));
-      if (!Number.isFinite(value)) fail('Numeric literal out of range');
       const numericType = raw.endsWith('f') ? 'float' : 'double';
+      const parsed = Number(raw.replace(/[fd]$/, ''));
+      const value = numericType==='float' ? Math.fround(parsed) : parsed;
+      if (!Number.isFinite(value)) fail('Numeric literal out of range');
       return {...literal(value), numericType};
     }
 
@@ -402,7 +425,6 @@ export function expressions(p) {
       }, true);
       return result;
     }
-    if (peek() === '{') return {kind:'array', items:initializer(), initializer:true};
     if (take('throw')) return {kind:'throw', expr:expression(3)};
     if (take('default') || take('typeof') || take('sizeof')) {
       if (t === 'default' && peek() !== '(') return {kind:t, name:''};
@@ -483,7 +505,15 @@ export function expressions(p) {
     if (peek() !== '?' || peek(1) !== '[') return false;
     // A collection in the true branch may have a suffix such as [1][0],
     // [1] switch { ... } or [] ?? fallback before the matching colon.
-    return enclosingColon(bracketEnd(1), colons);
+    const end = bracketEnd(1);
+    if (!enclosingColon(end,colons)) return false;
+    // In "ok ? [A] int? (int x) => x : null" the second '?' belongs
+    // to the lambda result. Check only its header, without evaluating
+    // attribute arguments or parsing default values speculatively.
+    const token = peek(end);
+    if (identifier(token) || ['static','ref','delegate','(','['].includes(token))
+      return afterSpeculation(1,()=>lambdaHead(true))===1;
+    return true;
   }
 
   function afterSpeculation(n, read) {
@@ -605,10 +635,12 @@ export function expressions(p) {
     return left;
   }
 
+  function startsPatternContinuation(offset) {
+    return ['and','or','when'].includes(peek(offset)) &&
+      ![')',']','}',',',':','=>','&&','||','?',';','==','!='].includes(peek(offset+1));
+  }
   function binding() {
-    if (!identifier() || queryKeyword(p)) return;
-    if (['and','or','when'].includes(peek()) &&
-        ![')',']','}',',',':','=>','&&','||','?',';','==','!='].includes(peek(1))) return;
+    if (!identifier() || queryKeyword(p) || startsPatternContinuation(0)) return;
     return id();
   }
   function listPattern() {
@@ -647,7 +679,13 @@ export function expressions(p) {
       if (tuple) return peek()==='{' ? propertyPattern(tuple) : {kind:'type',name:tuple,binding:binding()};
     }
     if (take('not')) return {kind:'not', pattern:pattern(3, isTest, beforeColon, constantMin)};
-    if (peek() === 'var' && (identifier(peek(1)) || peek(1) === '(')) { next(); return designation(); }
+    if (peek() === 'var' && (identifier(peek(1)) || peek(1) === '(')) {
+      // A constant named var can precede a guard or a pattern combinator.
+      // Escaped designations such as var @when still introduce variables.
+      if (startsPatternContinuation(1)) return {kind:'constant',expr:{kind:'name',name:id()}};
+      next();
+      return designation();
+    }
     if (['<', '>', '<=', '>='].includes(peek())) return {kind:'relational', op:next(), expr:expression(11)};
     if (take('[')) return listPattern();
     const prefix = mark();
@@ -727,5 +765,5 @@ export function expressions(p) {
     leave();
     return left;
   }
-  return {expression, args, pattern, initializer};
+  return {expression, args, pattern, initializer, initializerValue};
 }

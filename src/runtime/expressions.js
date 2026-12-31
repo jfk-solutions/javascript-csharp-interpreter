@@ -1,7 +1,8 @@
 import { located } from './locations.js';
 import { boxedAt, markBox } from './boxing.js';
 import { itemType, patterns } from './patterns.js';
-import { isReference, referenceArgument } from './references.js';
+import { lambda } from './lambdas.js';
+import { referenceArgument } from './references.js';
 import { composite } from './composites.js';
 import {isTuple,makeTuple,tupleFields} from './tuples.js';
 import { Thrown, makeException } from './errors.js';
@@ -18,15 +19,6 @@ const fromEnd = Symbol('from end');
 const range = Symbol('range');
 const dimensions = Symbol.for('csharp.dimensions');
 const arrayType = Symbol.for('csharp.arrayType');
-const lambdaBodies = new WeakMap();
-
-// Each deferred operation supplies its own parameter types. Never mutate the
-// lambda or inspect host functions for an alternate invocation path.
-export function typedLambda(fn,...types) {
-  const body = lambdaBodies.get(fn);
-  return body ? (...args)=>body(args,types) : fn;
-}
-
 const integralType = /^(?:s?byte|u?short|u?int|u?long|n?u?int|(?:System\.)?U?Int(?:16|32|64))$/;
 function integerType(value,type,other) {
   if ((!type || type === 'dynamic' || type === 'var') && typeof other === 'bigint' && Number.isSafeInteger(value))
@@ -71,7 +63,7 @@ function offset(key,length) {
 
 export function expressions(p) {
   const evaluate = p.diagnostics ? located(evaluateNode) : evaluateNode;
-  const {tick,reference,scope,invokeBody,construct,convert,isType,declare,member,format,defaultValue} = p;
+  const {tick,reference,scope,construct,convert,isType,declare,member,format,defaultValue} = p;
   const rowTypes = new WeakMap();
   // Anonymous projections can carry a declared type and a different boxed
   // type for every property. Keep both out of the visible structural key.
@@ -371,7 +363,10 @@ export function expressions(p) {
           const nullable = !node.optional && nullableType(type);
           if (nullable) return finish(nullableMember(target,nullable,node.name,context));
         }
-        if (typeof target === 'function' && node.name === 'Invoke') return finish(target);
+        if (typeof target === 'function' && node.name === 'Invoke') {
+          context.type = type;
+          return finish(target);
+        }
         const spanMember = spanAccess(target,access.receiverType)?.member(node.name);
         if (spanMember) return finish(read(spanMember));
         const value = read(member(target,node.name,{...access,call:context.call,types:node.typeArgs ?? []}));
@@ -476,49 +471,11 @@ export function expressions(p) {
         context.type = typeof callee.result === 'function'
           ? callee.result(args[Symbol.for('csharp.hints')],node.types) : callee.result;
         context.types = node.types;
+        if (callee.type) context.delegateType = callee.type;
         const result = p.call(fn,args,node.args.map(arg=>arg.argName),context);
         return callee.conditionalAccess ? lifted.finishAccess(context,node,result) : result;
       }
-      case 'lambda': {
-        context.lambda = node;
-        const body = p.bindEntry((args,types) => {
-          const inner = scope(locals);
-          inner.referenceResult = undefined;
-          inner.result = node.result;
-          node.params.forEach((name,i)=>{
-            let value = args[i];
-            if (node.variadic && i === node.params.length-1)
-              value = args.length === node.params.length && Array.isArray(value) ? value : args.slice(i);
-            else if (i >= args.length && node.defaults?.[i]) value = evaluate(node.defaults[i],inner);
-            if (['ref','out','in'].includes(node.modifiers?.[i]) && isReference(value))
-              inner.bindings.set(name,value);
-            else {
-              const hint = types?.[i];
-              const type = node.types?.[i] ?? (hint?.box ? hint.declared ?? hint.box.declared : hint);
-              const slot = declare(inner,name,value,type);
-              if (hint?.box && ['object','dynamic'].includes(simple(type)))
-                slot.boxedType = hint.box.type;
-            }
-          });
-          const output = types?.[0]?.output;
-          if (!output) return invokeBody(node.body,inner);
-          const hint = {};
-          const result = invokeBody(node.body,inner,hint);
-          output.declared = node.result ?? hint.type;
-          output.type = hint.boxedType ?? output.declared;
-          return result;
-        });
-        const fn = (...args)=>body(args);
-        lambdaBodies.set(fn,body);
-        const expr = node.body.kind === 'return' ? node.body.expr : undefined;
-        const result = node.result ?? (expr?.kind === 'cast' ? expr.name :
-          expr?.kind === 'name' && expr.name === node.params[0] ? 'identity' : expr?.numericType);
-        if (result) {
-          context.selector = result;
-          Object.defineProperty(fn,Symbol.for('csharp.result'),{value:result});
-        }
-        return Object.defineProperty(fn,'length',{value:node.params.length});
-      }
+      case 'lambda': return lambda(node,locals,expectedType,context,p);
       case 'cast': {
         if (node.name.includes('*')) throw new Error('Unsafe memory access is unavailable');
         const source = {};
@@ -770,5 +727,5 @@ export function expressions(p) {
     }
   }
 
-  return {evaluate,match,indexReference,initialize,receiver};
+  return {evaluate,match,indexReference,initialize,receiver,elements};
 }

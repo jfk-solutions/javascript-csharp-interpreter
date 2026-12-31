@@ -170,6 +170,21 @@ test('interleaved invocations have independent budgets and nested tasks share th
   await assert.rejects(script.invoke('Nested'),/Step limit/);
 });
 
+test('named arguments across await follow the declared delegate signature and preserve order',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Threading.Tasks;
+    delegate int Sum(int left = 2,int right = 3);
+    class Test {
+      async Task<int> Apply(Sum f) {
+        int n = 4;
+        return f(right:await Task.FromResult(n++),left:n++) + f.Invoke(right:await Task.FromResult(6));
+      }
+      public async Task<int> Run() => await Apply((a,b) => a*10+b);
+    }`,'Test');
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run'),80);
+});
+
 test('Task.WhenAll, switch, and await using with a host resource', async () => {
   const calls = [];
   const script = await create(`
@@ -415,6 +430,100 @@ test('script GetAsyncEnumerator, MoveNextAsync, Current and asynchronous disposa
       return source.Disposed ? sum : -1;
     }`);
   assert.equal(await script.invoke('Read'),6);
+});
+
+test('awaited collection spreads enumerate before the next await, preserving boxed elements and ranges',async()=>{
+  const calls = [];
+  const script = await create(`
+    IEnumerable<int> Stream() {
+      try { Record(1); yield return 2; yield return 3; }
+      finally { Record(2); }
+    }
+    async Task<int> Next(int n) { Record(n); await Task.Yield(); return n; }
+    async Task<int> Read() {
+      int[] input = [0, 4, 5, 6];
+      int[] result = [..Stream(), await Next(3), ..await Task.FromResult(input[(await Next(1))..^1])];
+      object[] boxed = [2L, 2.0];
+      object[] copy = [await Next(7), ..await Task.FromResult(boxed)];
+      if (copy[1] is not long || copy[2] is not double) return -1;
+      return result.Length * 100 + result[3] * 10 + result[4];
+    }`,{globals:{Record:value=>calls.push(value)}});
+  assert.equal(await script.invoke('Read'),545);
+  assert.deepEqual(calls,[1,2,3,1,7]);
+});
+
+test('awaited collection constructor arguments run before spreads and use the expected element type',async()=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Threading.Tasks;
+    record Sample(int Id);
+    class C {
+      async Task<int> Read() {
+        List<Sample> samples = [with(await Task.FromResult(5)), new(1), new(await Task.FromResult(2))];
+        List<Sample> copy = [..await Task.FromResult(samples), new(3)];
+        return copy.Count * 10 + copy[1].Id;
+      }
+    }`,'C');
+  assert.equal(await script.invoke('Read'),32);
+});
+
+test('awaited switch arms and with initializers evaluate only the selected branch with its target type',async()=>{
+  const calls = [];
+  const script = await new CSharpInterpreter({globals:{Record:n=>calls.push(n)}}).createAsync(`
+    using System.Threading.Tasks;
+    record Point(int Id);
+    record Sample(Point Position, int[] Values);
+    class C {
+      async Task<int> ReadValue(int n) { Record(n); await Task.Yield(); return n; }
+      async Task<int> Read() {
+        var original = new Sample(new Point(1), new int[] { 0 });
+        var copy = (await ReadValue(2)) switch {
+          int n when await ReadValue(n+1) == 3 => (await Task.FromResult(original)) with {
+            Position = new(await ReadValue(4)),
+            Values = [..original.Values, await ReadValue(5)]
+          },
+          _ => original with { Position = new(await ReadValue(-1)) }
+        };
+        return original.Position.Id * 100 + copy.Position.Id * 10 + copy.Values[1];
+      }
+    }`,'C');
+  assert.equal(await script.invoke('Read'),145);
+  assert.deepEqual(calls,[2,3,4,5]);
+});
+
+test('awaited initializers preserve projection types, tuple labels and nested array targets',async()=>{
+  const script = await create(`
+    class Point {
+      public int Id;
+      public Point(int id) { Id = id; }
+    }
+    async Task<int> Read() {
+      var projection = new { Ratio = await Task.FromResult(5.0), Count = await Task.FromResult(2) };
+      if (projection.Ratio / projection.Count != 2.5) return -1;
+      var points = new Point[] { new(await Task.FromResult(3)), new(4) };
+      var rows = new int[][] { [await Task.FromResult(5), ..await Task.FromResult(new int[] { 6 })] };
+      int first = points[0].Id;
+      var pair = (first, second: await Task.FromResult(rows[0][1]));
+      return pair.first * 10 + pair.second;
+    }`);
+  assert.equal(await script.invoke('Read'),36);
+});
+
+test('awaited nested member initializers read the existing receiver once per write before its RHS',async()=>{
+  const calls = [];
+  const script = await create(`
+    class Pair { public int A; public int B; }
+    class Holder {
+      public Pair Value = new Pair();
+      public Pair Child { get { Record(0); return Value; } }
+    }
+    async Task<int> Next(int n) { Record(n); await Task.Yield(); return n; }
+    async Task<int> Read() {
+      var value = new Holder { Child = { A = await Next(1), B = await Next(2) } };
+      return value.Value.A * 10 + value.Value.B;
+    }`,{globals:{Record:value=>calls.push(value)}});
+  assert.equal(await script.invoke('Read'),12);
+  assert.deepEqual(calls,[0,1,0,2]);
 });
 
 test('Task.WhenAll accepts a deferred LINQ projection in source order', async () => {

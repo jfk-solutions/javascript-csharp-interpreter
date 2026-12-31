@@ -1,5 +1,5 @@
 import {convert, simple, typeArguments, typePath} from './types.js';
-import {canonical,nullableSyntax,projection,scalarType,widening} from './generics.js';
+import {canonical,delegateSignature,lambdaOutput,nullableSyntax,projection,scalarType,widening} from './generics.js';
 import {scriptAssignable} from './assignability.js';
 import {markBox} from './boxing.js';
 import {isReference} from './references.js';
@@ -178,6 +178,36 @@ function argumentType(value,declared,scriptType,isType) {
   if (registered?.includes('<')) return bindingType(registered);
 }
 
+// Explicit lambda parameters and explicit return types require identity,
+// unlike the implicit conversions permitted for values returned by the body.
+function lambdaRank(lambda,signature,isType) {
+  const {args,result,modifiers} = signature;
+  if (lambda.omittedParameters) {
+    if (modifiers?.includes('out')) return;
+  } else if (lambda.params.length !== args.length) return;
+  for (let i=0;i<args.length;i++) {
+    const type = lambda.types?.[i];
+    if (type && bindingType(type) !== bindingType(args[i])) return;
+    const mode = lambda.modifiers?.[i] ?? null;
+    if (!lambda.omittedParameters && mode !== (modifiers?.[i] ?? null) && mode !== 'params') return;
+  }
+  const output = lambdaOutput(lambda,args,isType.tick);
+  if (!output) return 1;
+  const source = bindingType(output), target = bindingType(result);
+  if (source === target) return 0;
+  if (lambda.result || source === 'void') return;
+  if (target === 'void') {
+    // An expression invocation, assignment or construction may discard its result.
+    if (lambda.body.kind === 'return' && ['call','new','assign','postfix','unary'].includes(lambda.body.expr?.kind))
+      return 1;
+    return;
+  }
+  if (widening.has(source) && widening.has(target))
+    return widening.get(source).has(target) ? 1 : undefined;
+  if (builtins.has(source) && builtins.has(target) && !objectSlot(target)) return;
+  return 1;
+}
+
 // Lower ranks are better. Unknown wrapper types are opaque, so a host can
 // keep passing untyped objects to methods declared against its interfaces.
 function conversion(value,source,target,type,isType,hint,nullableSource,nullableTarget,definition) {
@@ -314,8 +344,11 @@ export function candidate(method,args,names,isType,scriptType) {
     const nullableTarget = target.endsWith('?') && valueType(target,isType);
     if (byRef && source && (source !== type || nullableSource !== nullableTarget)) return;
     const definition = byRef ? undefined : referenceDeclaration(target,isType,method.lexical);
-    let rank = byRef ? 0 : conversion(value,source,target,type,isType,hint,nullableSource,nullableTarget,definition);
+    const signature = !byRef && hint?.lambda && delegateSignature(target,isType.lookupType,method.lexical);
+    let rank = byRef ? 0 : signature ? lambdaRank(hint.lambda,signature,isType)
+      : conversion(value,source,target,type,isType,hint,nullableSource,nullableTarget,definition);
     if (rank == null) {
+      if (signature) return;
       // Probe applicability only. The selected method's local bindings run
       // conversions, so rejected or ambiguous calls cannot trigger user code.
       const sourceType = declared ?? source;

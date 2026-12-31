@@ -233,6 +233,33 @@ test('lambda defaults, params, explicit result types and references',()=>{
   `),5);
 });
 
+test('lambda invocation uses the parameter contract even when passed through a method',()=>{
+  const instance = new CSharpInterpreter().create(`
+    delegate int Adjust(int offset=2, int step=9);
+    class Test {
+      int Apply(Adjust f) => f(step:5) + f.Invoke(offset:4);
+      public int Run() => Apply((x,y) => x*10+y);
+    }`,'Test');
+  assert.equal(instance.invoke('Run'),74);
+  instance.dispose();
+});
+
+test('inferred and explicit ref-return lambdas preserve the caller storage',()=>{
+  assert.equal(run(`
+    var first = (ref int a) => ref a;
+    var second = ref int (ref int b) => { return ref b; };
+    int number = 1;
+    first(ref number) = 4;
+    second(ref number) += 3;
+    return number;
+  `),7);
+});
+
+test('single literals round to binary32 before conversion and reject overflow',()=>{
+  assert.equal(run('return (int)16777217f;'),16777216);
+  assert.throws(()=>run('return 1e308F;'),/literal out of range/i);
+});
+
 test('unsafe expressions fail before evaluating side effects',()=>{
   for (const body of ['return *Get();','return &Get();','return Get()->Value;', 'return stackalloc int[Get()];'])
     assert.throws(()=>run(body,{globals:{Get:()=>assert.fail('unexpected side effect')}}),/Unsafe/);

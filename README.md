@@ -376,7 +376,7 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Text`, `System.Globalization` | `StringBuilder`, UTF-8, ASCII and `CultureInfo.InvariantCulture` |
 | `System.Text.Json`, `System.Text.RegularExpressions`, `System.Xml.Linq` | Selected `JsonSerializer` operations, bounded regex matching, splitting and replacement, in-memory `XDocument.Parse` and attribute updates |
 | `System.IO` | `MemoryStream`, `BinaryReader`, `BinaryWriter`, `StreamReader`, `StreamWriter`, `StringReader`, `StringWriter`, `IOException`, `EndOfStreamException`, `InvalidDataException`. In-memory data only |
-| `System.Xml.Serialization` | Write script objects with `XmlSerializer.Serialize` to a `StringWriter`. No XML deserialization |
+| `System.Xml.Serialization` | Write script objects to a `StringWriter` and deserialize from a local `StringReader` or `StreamReader` into a declared script type |
 | `System.Net.Http`, `System.Net.NetworkInformation` | Text requests through a host callback and read-only interface snapshots supplied by the host |
 | `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult`, `WhenAll`, `WhenAny` and `TaskCompletionSource<T>` |
 | `System.Timers` | `Timer` with `Elapsed`, `Start`, `Stop`, `AutoReset` and instance cleanup. The `onError` option receives uncaught timer errors. |
@@ -459,6 +459,41 @@ For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ 
 
 The interpreter tracks primitive types in script-created `object[]` and `List<object>` containers. For example, `new object[] { 1, 1L }.OfType<long>().Count()` returns one. Unbox a value to its original type before converting it. For a boxed `long`, use `(int)(long)value`. Host callbacks still receive ordinary JavaScript values. Host-created numbers alone cannot communicate the original integer width.
 
+### Lambda arguments and declaration metadata
+
+Lambda calls evaluate arguments in source order. The declared delegate supplies the parameter names and default values. For example, with `delegate int Adjust(int offset = 2, int step = 9);` and `Adjust f = (a, b) => a * 10 + b;`, the call `f(step: 5)` returns `25`. Natural lambda types can use generated names such as `arg1` and `arg2`. The [reference cases](test/parity/NaturalLambdas.cs) cover named arguments, defaults, references, arrays and `params List<T>`.
+
+The parser keeps the ordered parameter names in `generic`. When a type or method declares variance or generic parameter attributes, `genericParameters` also provides each parameter's name, attributes and variance. Lambda nodes distinguish `delegate { }` from `delegate() { }` with `omittedParameters`.
+
+### XML data
+
+`XmlSerializer.Deserialize` uses the declared script type and its public writable members. It supports nested data objects, scalar fields and repeated `[XmlElement]` entries in arrays or `List<T>`. Load `System.Collections.Generic` to use lists. The serializer invokes script constructors and setters under the execution budget. It rejects DTDs, dynamic `xsi:type` selection, paths and foreign readers.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const script = await new CSharpInterpreter().createAsync(`
+  using System.IO;
+  using System.Xml.Serialization;
+  [XmlRoot("item")]
+  public class Item {
+    [XmlAttribute("qty")] public int Quantity { get; set; }
+    [XmlText] public string Name;
+  }
+  class Report {
+    public string Run(string xml) {
+      using var reader = new StringReader(xml);
+      var item = (Item)new XmlSerializer(typeof(Item)).Deserialize(reader);
+      return $"{item.Quantity} × {item.Name}";
+    }
+  }`, 'Report');
+try {
+  console.log(script.invoke('Run', '<item qty="8">Pencil</item>')); // 8 × Pencil
+} finally {
+  script.dispose();
+}
+```
+
 ### Read-only virtual files
 
 Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs. The interpreter captures the iterable once. Each session gets its own index, released on disposal. There is no operating system fallback.
@@ -509,7 +544,7 @@ Stream readers and writers accept a `MemoryStream` created in the same interpret
 - LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. Each enumeration of a script iterator gets its own parameters, including async iterators. Captured variables and the receiver remain shared. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
 - Regex supports named captures and replacement strings such as `${name}`. Lookarounds, balancing groups and pattern backreferences are unavailable.
 - The package supplies no native filesystem, socket or process access. The [virtual files example](examples/virtual-files.js) also supports hosts that register individual globals.
-- The default comparer in `Dictionary<object,T>` and LINQ lookups distinguishes boxed keys such as `1` and `1L`. JavaScript hosts receive an iterable of key-value pairs for this dictionary because a native `Map` would merge the two numeric keys. Other dictionary key types retain their existing representation.
+- Default equality in `Dictionary<object,T>`, `HashSet<object>` and LINQ set operations distinguishes boxed values such as `1` and `1L`. JavaScript hosts receive iterables for these object-keyed collections because a native `Map` or `Set` would merge the two numeric values. The dictionary yields key-value pairs.
 - Synchronous exception filters run before stack unwinding. Filters across asynchronous suspension points have partial support.
 
 ## Performance measurements
