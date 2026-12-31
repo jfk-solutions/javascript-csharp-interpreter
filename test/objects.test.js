@@ -4,6 +4,21 @@ import { CSharpInterpreter } from '../src/index.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
 
+test('type checks preserve arity, enclosing arguments and namespace identity', () => {
+  assert.equal(run(`
+    class Box {}
+    class Box<T> { public class Child {} }
+    namespace Model { class Box {} }
+    class Test {
+      bool Run() {
+        object item = new Box<int>();
+        object child = new Box<string>.Child();
+        return item is Box<int> && !(item is Box) && !(item is Model.Box) &&
+          child is Box<string>.Child && !(child is Box<int>.Child);
+      }
+    }`),true);
+});
+
 test('instance compound operators mutate the receiver and checked operators honor scope', () => {
   assert.equal(run(`
     class Amount {
@@ -143,4 +158,108 @@ test('callbacks can be removed with the same method group', () => {
         return n;
       }
     }`),1);
+});
+
+test('qualified type lookup distinguishes every segment and counts only top-level type arguments', () => {
+  assert.equal(run(`
+    namespace Models {
+      class Set { public static int N = 1; public class Item<T> { public static int N=7; } }
+      class Set<T> { public static int N = 2; public class Item { public static int N=8; } }
+      class Set<T,U> { public static int N = 3; }
+    }
+    class Test {
+      string Run() {
+        Models.Set<int[,]>.N = 4;
+        Models.Set<(int,string)>.N = 5;
+        return $"{Models.Set.N} {Models.Set<int>.N} {Models.Set<int,int>.N} " +
+          $"{Models.Set<int[,]>.N} {Models.Set<(int,string)>.N} " +
+          $"{Models.Set.Item<int>.N} {Models.Set<int>.Item.N}";
+      }
+    }`),'1 2 3 4 5 7 8');
+});
+
+test('nested types inherit enclosing type arguments and keep separate static state', () => {
+  assert.equal(run(`
+    namespace Models {
+      class Outer<T> {
+        public class Inner<U> {
+          public static int N;
+          public Inner() { N++; }
+          public string Types() => typeof(T).Name + "/" + typeof(U).Name;
+          public class Leaf {
+            public T OuterValue;
+            public U InnerValue;
+          }
+          public Leaf NewLeaf() => new Leaf();
+        }
+        public Inner<bool> Create() => new Inner<bool>();
+      }
+    }
+    class Test {
+      string Run() {
+        var a = new Models.Outer<int>.Inner<bool>();
+        var b = new Models.Outer<string>.Inner<bool>();
+        var c = new Models.Outer<System.Int32>().Create();
+        var leaf = c.NewLeaf();
+        return $"{a.Types()} {b.Types()} {leaf.OuterValue} {leaf.InnerValue} " +
+          $"{Models.Outer<int>.Inner<bool>.N} {Models.Outer<string>.Inner<bool>.N}";
+      }
+    }`),'Int32/Boolean String/Boolean 0 False 2 1');
+});
+
+test('an open generic definition preserves parameter names and does not initialize static fields', () => {
+  assert.equal(run(`
+    class Box<T> { public static int N = Fail(); }
+    class Test {
+      string Run() {
+        var open = typeof(Box<>);
+        return open.GetGenericArguments()[0].Name;
+      }
+    }`),'T');
+});
+
+test('closed generic root classes and nested method inference retain both type arguments', () => {
+  const script = new CSharpInterpreter().create(`
+    namespace A {
+      class Parent<T> { public class Child<U> {} }
+      class Reader<T> {
+        string Pair<X,Y>(Parent<X>.Child<Y> x) => typeof(X).Name + typeof(Y).Name;
+        string Run() => Pair(new Parent<T>.Child<string>());
+      }
+    }`,'A.Reader<int>');
+  try { assert.equal(script.invoke('Run'),'Int32String'); }
+  finally { script.dispose(); }
+});
+
+test('closed aliases and parent statics preserve identity across nested declarations', () => {
+  assert.equal(run(`
+    using Alias = A.Container<int>.Node<string>;
+    namespace A {
+      class Container<T> {
+        public static int Count;
+        public class Node<U> {
+          public static int Add() => ++Count;
+        }
+      }
+    }
+    class Test {
+      string Run() {
+        var node = new Alias();
+        Alias.Add();
+        A.Container<int>.Node<bool>.Add();
+        return $"{A.Container<int>.Count} {A.Container<string>.Count} " +
+          $"{node is A.Container<int>.Node<string>} {node is A.Container<bool>.Node<string>}";
+      }
+    }`),'2 0 True False');
+});
+
+test('wrong generic arities cannot select a different script type by short name', () => {
+  assert.throws(() => run(`
+    class Box<T> { public static int Value = 1; }
+    class Test { int Run() => Box<int,string>.Value; }
+  `), /Unavailable member/);
+  assert.throws(() => run(`
+    namespace A { class Outer<T> { public class Child {} } }
+    class Test { object Run() => new A.Outer<int,string>.Child(); }
+  `), /Unavailable class/);
 });

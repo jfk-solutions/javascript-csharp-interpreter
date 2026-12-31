@@ -70,6 +70,17 @@ export function expressions(p) {
       return expression();
     }, true);
   }
+  function arraySuffix(name, nullableElements) {
+    while (true) {
+      if (nullableElements && peek() === '?' && peek(1) === '[' && [',',']'].includes(peek(2)))
+        name += next();
+      if (peek() !== '[' || ![',',']'].includes(peek(1))) return name;
+      name += next();
+      while (take(',')) name += ',';
+      expect(']');
+      name += ']';
+    }
+  }
   function construct() {
     const anonymous = peek() === '{';
     let name = peek() === '(' ? attempt(() => {
@@ -88,7 +99,7 @@ export function expressions(p) {
         rank = sizes.length;
       }
       name += '[' + ','.repeat(rank - 1) + ']';
-      while (take('[')) { expect(']'); name += '[]'; }
+      name = arraySuffix(name,false);
     }
     const hasArgs = peek() === '(';
     const values = hasArgs ? args() : [];
@@ -163,20 +174,23 @@ export function expressions(p) {
     if (!anonymous && !take('=>')) return null;
     return {kind:'lambda', params, async, static:isStatic, result, defaults, variadic, types, modifiers};
   }
-  function parens() {
-    const cast = attempt(() => {
-      const name = type({pointer:true});
-      expect(')');
-      const t = peek();
-      if (t === '!' && ['.', '?.', ')', ']', '}', ',', ';', ':', '?', '??', '==', '!='].includes(peek(1)))
-        return null; // null-forgiving operator on a parenthesized expression
-      if (identifier() || /^(?:[0-9"'@$]|\.\d)/.test(t) ||
-          ['(', '!', '~', 'this', 'new', 'default', 'true', 'false', 'null', 'stackalloc', 'typeof', 'sizeof', 'delegate'].includes(t) ||
-          (['&','*'].includes(t) && (name.endsWith('*') || name.startsWith('delegate*'))) ||
-          (t === '[' && name.endsWith('[]')) ||
-          (['-', '+'].includes(t) && primitive.test(name))) return name;
+  function castType(inPattern = false) {
+    const name = type();
+    expect(')');
+    const t = peek();
+    if (inPattern && ['and','or','when'].includes(t)) return null;
+    if (t === '!' && ['.', '?.', ')', ']', '}', ',', ';', ':', '?', '??', '==', '!='].includes(peek(1)))
       return null;
-    });
+    // A simple name may instead denote a value, as in (rows)[i] or (n)-1.
+    const definite = primitive.test(name) || /[?*\]>]$/.test(name);
+    if (identifier() || /^(?:[0-9"'@$]|\.\d)/.test(t) ||
+        ['(', '!', '~', 'this', 'new', 'default', 'true', 'false', 'null', 'stackalloc', 'typeof', 'sizeof', 'delegate'].includes(t) ||
+        (t === '[' && (definite || peek(1) === ']')) ||
+        (definite && ['-', '+', '++', '--', '&', '*', '^'].includes(t))) return name;
+    return null;
+  }
+  function parens() {
+    const cast = attempt(castType);
     if (cast) return {kind:'cast', name:cast, arg:expression(16)};
     const items = list(')', argument);
     if (!items.length) fail('Expected expression');
@@ -204,7 +218,7 @@ export function expressions(p) {
       if (result) return result;
     }
     if (min === 1 && (['(', '[', 'ref', 'async', 'static', 'delegate'].includes(t) ||
-        peek(1) === '=>' || identifier() && ['(', '<', '[', '.', '?'].includes(peek(1)))) {
+        peek(1) === '=>' || identifier() && ['(', '<', '[', '.', '?', '::'].includes(peek(1)))) {
       const head = attempt(lambdaHead);
       if (head) {
         head.body = peek() === '{' ? p.statement() : {kind:'return', expr:expression()};
@@ -248,7 +262,8 @@ export function expressions(p) {
       expect(')');
       return {kind:t, name};
     }
-    if (take('nameof')) {
+    if (t === 'nameof' && peek(1) === '(') {
+      next();
       expect('(');
       const unbound = attempt(() => {
         const name = type({unbound:true});
@@ -262,10 +277,9 @@ export function expressions(p) {
         return name.slice(start,end);
       });
       if (unbound) return literal(unbound);
-      const arg = expression();
-      expect(')');
-      if (!arg.name) fail('Expected named expression');
-      return literal(arg.name);
+      const values = list(')',argument);
+      if (values.length === 1 && values[0].name) return literal(values[0].name);
+      return {kind:'call',callee:{kind:'name',name:t},args:values};
     }
     if (take('unsafe') || take('checked') || take('unchecked')) {
       expect('(');
@@ -273,6 +287,8 @@ export function expressions(p) {
       expect(')');
       return {kind:'unary', op:t, arg};
     }
+    if (t === 'await' && (operators.has(peek(1)) || [';',')',']','}',',',':','.','?.','['].includes(peek(1))))
+      return {kind:'name',name:id()};
     if (['!', '~', '+', '-', '++', '--', '^', 'await', 'ref', '&', '*'].includes(t))
       return {kind:'unary', op:next(), arg:expression(16)};
     if (t === '..') return range(null);
@@ -299,16 +315,54 @@ export function expressions(p) {
   }
 
   function afterBracket(start = 0) {
+    return peek(bracketEnd(start));
+  }
+  function bracketEnd(start) {
     let level = 1, n = start + 1;
     while (level && peek(n)) {
       if (peek(n) === '[') level++;
       if (peek(n) === ']') level--;
       n++;
     }
-    return peek(n);
+    return n;
   }
 
-  function expression(min = 1, beforeColon = false) {
+  function optionalIndex(colons) {
+    if (peek() !== '?' || peek(1) !== '[') return false;
+    let n = bracketEnd(1);
+    if (peek(n) !== ':') return true;
+    // a ? b?[0] : c  vs.  a ? b ? [0] : [1] : [2]
+    // The true branch may itself start another collection conditional.
+    if (!colons) return false;
+    let nesting = 0;
+    for (; peek(n); n++) {
+      const token = peek(n);
+      if (['(','[','{'].includes(token)) nesting++;
+      else if ([')',']','}'].includes(token)) {
+        if (!nesting) break;
+        nesting--;
+      } else if (!nesting) {
+        if (token === ',' || token === ';') break;
+        if (token === '?') colons++;
+        if (token === ':' && --colons < 0) return false;
+      }
+    }
+    return true;
+  }
+
+  function asType() {
+    const start = mark();
+    const name = type();
+    // A '?' followed by an expression starts the conditional operator.
+    if (name.endsWith('?') && (identifier() || /^(?:[0-9"'@$]|\.\d)/.test(peek()) ||
+        ['(', '!', '~', 'this', 'new', 'default', 'true', 'false', 'null', 'throw'].includes(peek()))) {
+      reset(start);
+      return type({nullable:false});
+    }
+    return name;
+  }
+
+  function expression(min = 1, beforeColon = 0) {
     enter();
     let left = primary(min);
     for (let chain = 0; ; chain++) {
@@ -329,7 +383,7 @@ export function expressions(p) {
         if (types) { left.typeArgs = types; continue; }
       }
       if (peek() === '(') { left = {kind:'call', callee:left, args:args(), types:left.typeArgs}; continue; }
-      const optional = peek() === '?' && peek(1) === '[' && (beforeColon || afterBracket(1) !== ':');
+      const optional = optionalIndex(beforeColon);
       if (optional) next();
       if (take('[')) {
         const indices = list(']', argument);
@@ -351,11 +405,11 @@ export function expressions(p) {
       next();
       if (rank === 11) for (let n = 1; n < op.length; n++) next();
       if (op === '?') {
-        const yes = expression(1, true);
+        const yes = expression(1, beforeColon + 1);
         expect(':');
         left = {kind:'conditional', test:left, yes, no:expression(1, beforeColon)};
       } else if (op === 'as') {
-        left = {kind:'cast', arg:left, name:type({nullable:false}), soft:true};
+        left = {kind:'cast', arg:left, name:asType(), soft:true};
       } else if (op === 'is') {
         left = {kind:'is', arg:left, pattern:pattern(1, true)};
       } else if (op === 'switch') {
@@ -375,7 +429,9 @@ export function expressions(p) {
   }
 
   function binding() {
-    if (!identifier() || ['and','or','when'].includes(peek())) return;
+    if (!identifier()) return;
+    if (['and','or','when'].includes(peek()) &&
+        ![')',']','}',',',':','=>','&&','||','?',';','==','!='].includes(peek(1))) return;
     if (['select','where','orderby','join','group','let','from','into','by'].includes(peek()) &&
         ![')',']','}',',',':','=>','&&','||','?','when',';'].includes(peek(1))) return;
     return id();
@@ -394,14 +450,27 @@ export function expressions(p) {
   }
   function simplePattern(isTest) {
     if (take('_')) return {kind:'discard'};
-    if (peek() === '(' && primitive.test(peek(1)) && peek(2) === ')' && !['and','or','when','=>',':',')'].includes(peek(3)))
-      return {kind:'constant',expr:expression(11)};
+    if (peek() === 'nameof' && peek(1) === '(') return {kind:'constant',expr:expression(11)};
+    if (peek() === '(') {
+      // Parentheses can also enclose a cast in a constant pattern, or
+      // introduce the element type of an array of tuples.
+      const start = mark();
+      next();
+      const cast = attempt(() => castType(true));
+      reset(start);
+      if (cast) return {kind:'constant',expr:expression(11)};
+      const tuple = attempt(() => {
+        const name = arraySuffix(type({nullable:false}),true);
+        return name.endsWith(']') ? name : null;
+      });
+      if (tuple) return {kind:'type',name:tuple,binding:binding()};
+    }
     if (take('not')) return {kind:'not', pattern:pattern(3, isTest)};
-    if (take('var')) return designation();
+    if (peek() === 'var' && (identifier(peek(1)) || peek(1) === '(')) { next(); return designation(); }
     if (['<', '>', '<=', '>='].includes(peek())) return {kind:'relational', op:next(), expr:expression(11)};
     if (take('[')) return listPattern();
     const prefix = mark();
-    const name = identifier() ? attempt(() => type({nullable:false})) : null;
+    const name = identifier() ? attempt(() => arraySuffix(type({nullable:false}),true)) : null;
     if (take('{')) {
       const properties = list('}', () => {
         let key = id();

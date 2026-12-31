@@ -1,4 +1,6 @@
 import { names } from './names.js';
+import {hostOperands} from './host-operands.js';
+import {withExceptionFrame,captureExceptionFrames,matchesException} from './errors.js';
 import { canonical,generics } from './generics.js';
 import { hostBindings,hostCall } from './host.js';
 import { getInvocationList } from './operators.js';
@@ -12,9 +14,9 @@ import { blocked, own, read, scope, cell, declare, hostReference, select, bind }
 
 export function instantiate(unit,className,options,extra) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
-  const {root,lookupType:definition,namespace,expand,imports,fullName} = names(unit);
-  const generic = generics(tick);
-  const lookupType = (name,owner)=>generic.close(definition(name,owner),name && expand(name,owner));
+  const {root,lookupType:definition,namespace,namespaceMember,nested,declaring,expand,imports,fullName} = names(unit);
+  const generic = generics(tick,declaring);
+  const lookupType = (name,owner)=>generic.close(definition(name,owner),name && expand(name,owner),owner);
   const entry = root(className);
   const host = hostBindings();
 
@@ -45,10 +47,11 @@ export function instantiate(unit,className,options,extra) {
   // original budget by reference, including work scheduled by nested calls.
   function capture() {
     const saved = budget;
+    const restore = captureExceptionFrames();
     return fn => {
       const previous = budget;
       budget = saved;
-      try { return resume(fn); }
+      try { return restore(()=>resume(fn)); }
       finally { budget = previous; }
     };
   }
@@ -63,11 +66,16 @@ export function instantiate(unit,className,options,extra) {
   }
   function isType(value,name) {
     const info = objects.get(value);
+    if (info && simple(name) !== 'object') {
+      const desired = lookupType(name);
+      if (desired) return info.chain.some(c=>c===desired || c.bases.some(b=>lookupType(b,c)===desired));
+    }
     if (info) return simple(name) === 'object' || info.chain.some(c =>
       (c.name === simple(name) && (!c.closedTypes || !name.includes('<') ||
         c.closedTypes.join(',') === typeArguments(name).map(canonical).join(','))) ||
       c.bases.some(b=>b === name || !name.includes('<') && simple(b) === simple(name)));
     if (value == null) return false;
+    if (matchesException(value,simple(name))) return true;
     const allowed = hostTypes.get(value);
     if (allowed?.includes(name.replace(/\?$/,''))) return true;
     return primitiveMatch(value,name) ?? false;
@@ -78,7 +86,7 @@ export function instantiate(unit,className,options,extra) {
   isType.hostTypes = hostTypes;
   isType.hostConversions = options.hostConversions;
   const execution = {tick,run,resume,capture,running:()=>depth>0,signal:lifetime.signal};
-  const clr = library({...execution,write,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
+  const clr = library({...execution,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     tag:(value,...types)=>runtimeTypes.set(value,types),
     defaultValue,staticObject,currentMethod:()=>currentMethod,
     scriptType:value=>objects.get(value)?.chain[0]},extra);
@@ -100,7 +108,7 @@ export function instantiate(unit,className,options,extra) {
     defaultValue,format:clr.format,clone,call,operator,statement:(...args)=>statement(...args)};
   p.scriptType = value=>objects.get(value)?.chain[0];
   p.describe = (type,owner)=>clr.describe(type,owner);
-  Object.assign(p,expressions(p));
+  Object.assign(p,hostOperands(options.hostConversions,options.hostScalarTypes),expressions(p));
   const {evaluate,indexReference} = p;
   Object.assign(p,statements(p));
   const {statement} = p;
@@ -127,7 +135,7 @@ export function instantiate(unit,className,options,extra) {
       bind(frame,selection,evaluate,local);
       const previous = currentMethod;
       currentMethod = method.name;
-      try { return bodyValue(method.body,frame); }
+      try { return withExceptionFrame(lifetime,method.name,()=>bodyValue(method.body,frame)); }
       finally { currentMethod = previous; }
     });
   }
@@ -154,6 +162,8 @@ export function instantiate(unit,className,options,extra) {
     if (!info.methods.has(key)) {
       const dispatch = (args,names,context)=>invoke(info.receiver,methods,args,names,context);
       const fn = (...args)=>dispatch(args);
+      const arity = methods[0].params.length;
+      if (methods.every(m=>m.params.length === arity)) Object.defineProperty(fn,'length',{value:arity});
       callbacks.set(fn,dispatch);
       info.methods.set(key,fn);
     }
@@ -197,7 +207,10 @@ export function instantiate(unit,className,options,extra) {
     if (!['string','number'].includes(typeof key) || blocked.has(key))
       throw new Error('Unavailable member');
     const namespace = namespaceObjects.get(target);
-    if (namespace?.has(key)) return namespaceRef(generic.specialize(namespace.get(key),context.types));
+    if (namespace) {
+      const child = namespaceMember(namespace,key,context.types);
+      if (child) return namespaceRef(generic.specialize(child,context.types));
+    }
     const info = objects.get(target);
     if (context.index && (Array.isArray(target) || typeof target === 'string')) {
       if (!Number.isInteger(key) || key < 0 || key >= target.length) throw new RangeError('Index out of range');
@@ -207,8 +220,8 @@ export function instantiate(unit,className,options,extra) {
       const ref = context.index ? scriptMember(info,'this',key) : scriptMember(info,key);
       if (ref) return ref;
       if (info.static) {
-        const nested = unit.classes.find(c=>c.declaringType === info.chain[0].name && c.name === key);
-        if (nested) return read(staticObject(nested));
+        const child = nested(info.chain[0],key,context.types);
+        if (child) return read(staticObject(generic.specialize(child,context.types,info.chain[0])));
       }
       if (key === 'GetType') return read(()=>clr.describe(info.chain[0]));
     } else {
@@ -256,6 +269,10 @@ export function instantiate(unit,className,options,extra) {
     }
     const ref = info && scriptMember(info,key);
     if (ref) return ref;
+    for (let outer=info?.chain[0].enclosing; outer; outer=outer.enclosing) {
+      const parentRef = scriptMember(objects.get(staticObject(outer)),key);
+      if (parentRef) return parentRef;
+    }
     if (own(globals,key)) return hostReference(globals,key,host,true);
     const context = info?.chain[0];
     const path = expand(key,context);

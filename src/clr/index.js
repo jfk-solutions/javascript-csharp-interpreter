@@ -1,11 +1,21 @@
 import { system, format } from './system.js';
 import { array } from './array.js';
 import { metadata } from './metadata.js';
+import { version } from './version.js';
+import { uri } from './uri.js';
 export { captureEnvironment } from './system/environment.js';
 
 // Literal imports allow browser bundlers to split these namespaces. A script
 // cannot supply a URL or module specifier.
 const loaders = new Map([
+  ['System.Threading', async () => (await import('./tasks.js')).threading],
+  ['System.Diagnostics', async () => (await import('./diagnostics.js')).diagnostics],
+  ['System.ComponentModel', async () => (await import('./component-model.js')).componentModel],
+  ['System.Drawing', async () => (await import('./drawing.js')).drawing],
+  ['System.Collections', async () => (await import('./legacy.js')).legacy],
+  ['System.Collections.Concurrent', async () => (await import('./concurrent.js')).concurrent],
+  ['System.Collections.Immutable', async () => (await import('./immutable.js')).immutable],
+  ['System.Collections.Specialized', async () => (await import('./specialized.js')).specialized],
   ['System.Timers', async () => (await import('./timers.js')).timers],
   ['System.Text.RegularExpressions', async () => (await import('./regex.js')).regex],
   ['System.Threading.Tasks', async () => (await import('./tasks.js')).tasks],
@@ -34,7 +44,8 @@ export function library(context, extra) {
   const globals = Object.create(null), classes = Object.create(null);
   const modules = [];
   const reflection = metadata(context);
-  for (const [path, factory] of [['System',()=>reflection],['System',system],['System',array],...extra]) {
+  for (const [path, factory] of [['System',()=>reflection],['System',system],['System',array],
+    ['System',version],['System',uri],...extra]) {
     const module = factory(context);
     modules.push(module);
     let namespace = globals;

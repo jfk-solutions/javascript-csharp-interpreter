@@ -1,6 +1,6 @@
 export function statements(p) {
   const {peek, take, next, expect, fail, enter, leave, id, identifier, type,
-    typeArgs, mark, reset, expression, pattern, parameters, methodBody} = p;
+    mark, reset, expression, pattern, parameters, methodBody} = p;
 
   function statement() {
     enter();
@@ -45,21 +45,84 @@ export function statements(p) {
     return {kind:'array',items};
   }
 
-  function binding(typed = false) {
-    if (!take('(')) return {name:id()};
+  function attempt(read) {
+    const start = mark();
+    try { return read(); }
+    catch (error) {
+      if (!(error instanceof SyntaxError) || /limit/i.test(error.message)) throw error;
+      reset(start);
+      return null;
+    }
+  }
+
+  // Distinguish a tuple type followed by a variable from a deconstruction.
+  // In particular, foreach ((int x, int y) pair in points) declares one local.
+  function followsTuple(token) {
+    if (peek() !== '(') return false;
+    let level = 1, n = 1;
+    while (level && peek(n)) {
+      if (peek(n) === '(') level++;
+      else if (peek(n) === ')') level--;
+      n++;
+    }
+    return !level && peek(n) === token;
+  }
+
+  // Lower nested designations into one binding per level. Internal locals
+  // cannot collide with C# identifiers. The source expression runs only once.
+  function binding(inferred, steps) {
+    expect('(');
+    enter();
     const names = [];
     do {
-      const itemType = typed ? type() : undefined;
-      names.push({type:itemType, name:id()});
+      const nestedVar = !inferred && peek() === 'var' && peek(1) === '(';
+      if (nestedVar) next();
+      const nested = peek() === '(' && (followsTuple(',') || followsTuple(')'));
+      if (nested) {
+        const name = '$tuple' + mark().i;
+        names.push({name});
+        const tails = [];
+        const target = binding(inferred || nestedVar,tails);
+        steps.push({kind:'var',type:'var',...target,init:{kind:'name',name}},...tails);
+      } else if (inferred || (peek() === '_' && [',',')'].includes(peek(1)))) {
+        names.push({name:id()});
+      } else {
+        const local = attempt(() => ({type:type(),name:id()}));
+        if (local) names.push(local);
+        else {
+          // A mixed declaration can assign some elements to existing locals.
+          const name = '$target' + mark().i;
+          const left = expression();
+          if (!['name','member','index'].includes(left.kind)) fail('Expected deconstruction target');
+          names.push({name});
+          steps.push({kind:'expr',expr:{kind:'assign',op:'=',left,right:{kind:'name',name}}});
+        }
+      }
     } while (take(','));
+    if (names.length < 2) fail('Expected at least two elements');
     expect(')');
+    leave();
     return {names};
   }
 
   function referenceModifier() {
-    if (peek() === 'scoped' && peek(1) === 'ref') next();
     if (!take('ref')) return null;
     return take('readonly') ? 'ref readonly' : 'ref';
+  }
+
+  function contextualModifier() {
+    return ['scoped','async','safe'].includes(peek()) &&
+      (['ref','static','unsafe','delegate','('].includes(peek(1)) ||
+        (identifier(peek(1)) && ![';', '=', ',', '(', 'in'].includes(peek(2))));
+  }
+
+  function localTypeParameters() {
+    const names = [];
+    if (take('<')) {
+      do { p.attributes(); names.push(id()); } while (take(','));
+      expect('>');
+    }
+    return names;
   }
 
   // A qualified name or a generic invocation may look like a type.
@@ -67,55 +130,48 @@ export function statements(p) {
   function declaration(allowFunction = false) {
     if (peek() === 'await' || (!identifier() && !['(', '[', 'static', 'const', 'delegate','ref','unsafe'].includes(peek()))) return null;
     const start = mark();
-    if (peek() === '(') {
-      let tuple;
-      try { tuple = binding(true); }
-      catch (error) {
-        if (!(error instanceof SyntaxError) || /limit/i.test(error.message)) throw error;
+    if (followsTuple('=') || (peek() === 'var' && peek(1) === '(')) {
+      const inferred = take('var'), steps = [];
+      const target = attempt(() => binding(inferred,steps));
+      if (target && take('=')) {
+        const first = {kind:'var',type:'var',...target,init:expression()};
+        return steps.length ? {kind:'declarations',items:[first,...steps]} : first;
       }
-      if (tuple?.names?.length >= 2 && take('='))
-        return {kind:'var', type:'var', ...tuple, init:expression()};
       reset(start);
     }
     const constant = take('const');
-    let async = false;
+    const modifiers = [];
+    let attributes = [];
     if (allowFunction) {
-      p.attributes();
-      take('static');
-      take('unsafe');
-      if (peek() === 'async' && identifier(peek(1))) async = take('async');
+      attributes = p.attributes();
+      while (['static','unsafe','extern'].includes(peek()) ||
+          (peek() !== 'scoped' && contextualModifier())) modifiers.push(next());
     }
+    const scoped = contextualModifier() && take('scoped');
     const modifier = referenceModifier();
-    let result, target;
-    try {
-      if (peek() === 'var' && peek(1) === '(') {
-        result = next();
-        target = binding();
-      } else {
-        result = type({pointer:true});
-        target = {name:id()};
-        if (allowFunction && peek() === '<') typeArgs();
-      }
-    } catch (error) {
-      if (!(error instanceof SyntaxError) || /limit/i.test(error.message)) throw error;
+    const head = attempt(() => ({result:type(),name:id(),generic:allowFunction ? localTypeParameters() : []}));
+    if (!head) {
       reset(start);
       return null;
     }
+    const {result,generic} = head;
+    let name = head.name;
     if (allowFunction && peek() === '(') {
       const signature = parameters();
       p.constraints();
-      const body = methodBody(result);
-      if (async) body.async = true;
-      return {kind:'function',result,...target,...signature,body,modifier};
+      const body = modifiers.includes('extern') && take(';') ? null : methodBody(result);
+      if (body && modifiers.includes('async')) body.async = true;
+      return {kind:'function',name,result,generic,attributes,modifiers,...signature,body,modifier};
     }
+    if (modifiers.length || attributes.length || generic.length) fail('Expected local function');
     const items = [];
     do {
       const init = take('=') ? initializer() : null;
-      if (!init && (constant || target.names)) fail('Expected initializer');
+      if (!init && constant) fail('Expected initializer');
       if (modifier && init?.op !== 'ref') fail('Expected ref initializer');
-      items.push({kind:'var',type:result,...target,init,constant,modifier});
+      items.push({kind:'var',type:result,name,init,constant,modifier,scoped});
       if (!take(',')) break;
-      target = {name:id()};
+      name = id();
     } while (true);
     return items.length === 1 ? items[0] : {kind:'declarations',items};
   }
@@ -189,14 +245,18 @@ export function statements(p) {
     const awaited = ['using','foreach'].includes(peek(1)) && take('await');
     if (take('foreach')) {
       expect('(');
+      const scoped = contextualModifier() && take('scoped');
       const modifier = referenceModifier();
-      const typed = peek() === '(';
+      const steps = [];
+      const typed = followsTuple('in');
       const itemType = typed ? 'var' : type();
-      const target = binding(typed);
+      const target = typed || (itemType === 'var' && peek() === '(') ? binding(!typed,steps) : {name:id()};
       expect('in');
       const source = expression();
       expect(')');
-      return {kind:'foreach',source,type:itemType,...target,body:statement(),awaited,modifier};
+      let body = statement();
+      if (steps.length) body = {kind:'block',items:[...steps,body],iterator:body.iterator};
+      return {kind:'foreach',source,type:itemType,...target,body,awaited,modifier,scoped};
     }
     if (take('using')) {
       if (take('(')) {

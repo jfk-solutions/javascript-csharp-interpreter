@@ -265,3 +265,64 @@ test('character and integral literal types remain available for overload resolut
   assert.deepEqual(m.body.expr.args.map(arg => arg.numericType),
     ['char',undefined,'uint','long','ulong','ulong','uint','uint']);
 });
+
+test('contextual keywords in lambdas, declarations and constant patterns', () => {
+  const methods = parse(`class C {
+    int Sum(int nameof, int await) => nameof + await;
+    int Local(object value) => value is int and ? and : 0;
+    int Match(object value) => value is int when ? when : 0;
+    bool Known(string text) => text is nameof(Sum) or nameof(Match);
+    object Factory() => global::System.Func<int> () => () => 1;
+    object Increment() => async => async + 1;
+  }`).classes[0].methods.map(m => m.body.expr);
+  const [sum,local,match,known,factory,increment] = methods;
+  assert.equal(sum.left.name,'nameof');
+  assert.equal(sum.right.name,'await');
+  assert.equal(local.test.pattern.binding,'and');
+  assert.equal(match.test.pattern.binding,'when');
+  assert.equal(known.pattern.left.expr.value,'Sum');
+  assert.equal(known.pattern.right.expr.value,'Match');
+  assert.equal(factory.result,'System.Func<int>');
+  assert.equal(factory.body.expr.kind,'lambda');
+  assert.equal(increment.async,false);
+  assert.deepEqual(increment.params,['async']);
+});
+
+test('nullable as-casts, unary operands and enum constants in patterns', () => {
+  const items = parse(`class C {
+    object M(object input, int n) {
+      var first = input as int? ?? 0;
+      var values = input as int?[];
+      var minus = (long?)-n;
+      var next = (byte)++n;
+      var known = input is (DayOfWeek)1 or (DayOfWeek)2;
+      return input is (int X, int Y)[] points ? points.Length : 0;
+    }
+  }`).classes[0].methods[0].body.items;
+  assert.equal(items[0].init.left.name,'int?');
+  assert.equal(items[1].init.name,'int?[]');
+  assert.equal(items[2].init.arg.op,'-');
+  assert.equal(items[3].init.arg.op,'++');
+  assert.equal(items[4].init.pattern.right.expr.name,'DayOfWeek');
+  assert.equal(items[5].expr.test.pattern.name,'(int,int)[]');
+  assert.equal(items[5].expr.test.pattern.binding,'points');
+});
+
+test('target typed collections, nested conditionals and nullable array element types', () => {
+  const [a,b,c,d,e,f] = parse(`class C {
+    int[] Nested(bool x, bool y) => x ? y ? [1] : [2] : [3];
+    int? Read(bool x, int[] rows) => x ? rows?[0] : null;
+    object Cast() => (List<int>)[1, 2];
+    object Empty() => (List<int>)[];
+    object Shape() => new int[2][][,];
+    bool Test(object x) => x is List<int?>?[] values;
+  }`).classes[0].methods.map(m => m.body.expr);
+  assert.equal(a.yes.yes.items[0].value,1);
+  assert.equal(a.yes.no.items[0].value,2);
+  assert.equal(b.yes.optional,true);
+  assert.equal(c.kind,'cast');
+  assert.equal(c.arg.items.length,2);
+  assert.equal(d.arg.items.length,0);
+  assert.equal(e.name,'int[][][,]');
+  assert.equal(f.pattern.name,'List<int?>?[]');
+});

@@ -85,3 +85,84 @@ test('synthetic reflection cannot inspect host members or call matching getters'
   assert.throws(()=>run('return typeof(string).Assembly;', '', options),/Unavailable/);
   assert.equal(touched,false);
 });
+
+test('closed generic metadata distinguishes specializations and reflects substituted fields',()=>{
+  assert.equal(run(`
+    var instance = new Box<int>();
+    var number = instance.GetType();
+    var text = typeof(Box<string>);
+    return number == typeof(Box<System.Int32>) && number != text
+      && number.Name == "Box\`1" && number.Namespace == "Model"
+      && number.FullName == "Model.Box\`1[System.Int32]"
+      && number.IsGenericType && number.IsConstructedGenericType && !number.ContainsGenericParameters
+      && number.GetGenericArguments()[0] == typeof(int)
+      && text.GenericTypeArguments[0] == typeof(string)
+      && number.GetField("Value").FieldType == typeof(int)
+      && typeof(Box<>).GetField("Value").FieldType.IsGenericParameter
+      && text.GetProperty("Item").PropertyType == typeof(string)
+      && typeof(Box<int>[]).GetElementType() == number;
+  `,'class Box<T> { public T Value; public T Item { get; set; } }'),true);
+});
+
+test('open definitions expose generic parameters and construct interned closed metadata',()=>{
+  assert.equal(run(`
+    var closed = typeof(Pair<int,string>);
+    var definition = closed.GetGenericTypeDefinition();
+    var args = definition.GetGenericArguments();
+    return definition == typeof(Pair<,>) && definition.IsGenericTypeDefinition
+      && definition.ContainsGenericParameters && definition.GenericTypeArguments.Length == 0
+      && args[0].IsGenericParameter && args[0].Name == "TLeft"
+      && args[1].GenericParameterPosition == 1 && args[1].DeclaringType == definition
+      && definition.MakeGenericType(typeof(int),typeof(string)) == closed
+      && definition.MakeGenericType(closed.GenericTypeArguments) == closed;
+  `,'class Pair<TLeft,TRight> {}'),true);
+});
+
+test('generic CLR metadata canonicalizes nested type names, arrays and nullable values',()=>{
+  assert.equal(run(`
+    var type = typeof(Dictionary<string,List<int[]>>);
+    var args = type.GetGenericArguments();
+    return type.Namespace == "System.Collections.Generic"
+      && args.Length == 2 && args[0] == typeof(string)
+      && args[1].GetGenericArguments()[0].GetElementType() == typeof(int)
+      && type.GetGenericTypeDefinition() == typeof(System.Collections.Generic.Dictionary<,>)
+      && typeof(int?) == typeof(Nullable<int>) && typeof(int?).IsValueType
+      && typeof(int?).GetGenericTypeDefinition() == typeof(Nullable<>);
+  `,'using System.Collections.Generic;'),true);
+});
+
+test('metadata rejects invalid type construction and fabricated type descriptors',()=>{
+  assert.equal(run(`
+    try { typeof(int).GetGenericTypeDefinition(); }
+    catch (InvalidOperationException) {
+      try { typeof(Box<>).MakeGenericType(new { Name = "System.Int32" }); }
+      catch (ArgumentException) { return true; }
+    }
+    return false;
+  `,'class Box<T> {}'),true);
+});
+
+test('nested types retain the outer and inner generic argument order',()=>{
+  assert.equal(run(`
+    var instance = new Outer<int>.Inner<string>();
+    var type = instance.GetType();
+    var args = type.GetGenericArguments();
+    return type == typeof(Outer<int>.Inner<string>)
+      && type != typeof(Outer<double>.Inner<string>)
+      && type.FullName == "Model.Outer\`1+Inner\`1[System.Int32,System.String]"
+      && args.Length == 2 && args[0] == typeof(int) && args[1] == typeof(string)
+      && type.DeclaringType == typeof(Outer<>)
+      && type.GetGenericTypeDefinition().MakeGenericType(args) == type
+      && type.GetField("First").FieldType == typeof(int)
+      && type.GetField("Second").FieldType == typeof(string);
+  `,'class Outer<T> { public class Inner<U> { public T First; public U Second; } }'),true);
+});
+
+test('exception metadata uses the runtime exception type and direct base',()=>{
+  assert.equal(run(`
+    Exception ex = new ArgumentNullException("key");
+    return ex.GetType() == typeof(ArgumentNullException)
+      && ex.GetType().BaseType == typeof(ArgumentException)
+      && ex.GetType().BaseType.BaseType == typeof(SystemException);
+  `),true);
+});

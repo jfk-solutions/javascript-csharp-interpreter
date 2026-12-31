@@ -260,10 +260,10 @@ export function expressions(p) {
         const type = node.name || expectedType;
         if (node.anonymous) return composite(initialize(Object.create(null),node.init,locals,true),'anonymous');
         if (!type || type === 'var') throw new TypeError('Missing target type for new');
+        context.type = type;
         const inner = nullableType(type);
         if (inner) {
           if (node.args.length > 1 || node.init?.length) throw new TypeError('Invalid nullable construction');
-          context.type = type;
           return node.args.length ? convert(run(node.args[0],inner),inner) : null;
         }
         if (/\[,*\]$/.test(type)) {
@@ -390,8 +390,11 @@ export function expressions(p) {
         if (mutation) return mutation.value;
         const overloaded = p.operator?.(op,locals.checked,false,old,rhs);
         if (overloaded) return write(ref,overloaded.value);
-        const value = binary(op,old,rhs,format,!!commonType(ref.type,right.type));
-        return write(ref,checked(value,ref.type,locals));
+        const left = {type:ref.type};
+        const a = p.paired(old,rhs,left,right);
+        const b = p.paired(rhs,a,right,left);
+        const value = binary(op,a,b,format,!!commonType(left.type,right.type));
+        return write(ref,checked(value,left.type,locals));
       }
       case 'unary': {
         if (node.op === '*' || node.op === '&' || node.op === 'unsafe') throw new Error('Unsafe memory access is unavailable');
@@ -409,15 +412,17 @@ export function expressions(p) {
           }
           const overloaded = p.operator?.(node.op,locals.checked,false,old);
           context.type = ref.type;
-          const next = overloaded ? overloaded.value : scalar(old) + (node.op === '++' ? 1 : -1);
-          const value = write(ref,checked(next,ref.type,locals));
-          return node.postfix ? old : value;
+          const previous = overloaded ? old : p.operand(old,context,'int');
+          const next = overloaded ? overloaded.value : scalar(previous) + (node.op === '++' ? 1 : -1);
+          const value = write(ref,checked(next,context.type,locals));
+          return node.postfix ? previous : value;
         }
-        const value = evaluate(node.arg,locals,expectedType,context);
+        let value = evaluate(node.arg,locals,expectedType,context);
         if (node.op === 'ref') return value;
         if (node.postfix && node.op === '!') return value;
         const overloaded = p.operator?.(node.op,locals.checked,false,value);
         if (overloaded) return overloaded.value;
+        value = p.operand(value,context,node.op === '!' ? 'bool' : 'int');
         if (node.op === '!') { context.type = 'bool'; return !value; }
         if (node.op === '-') return checked(-scalar(value),context.type,locals);
         if (node.op === '+') return +scalar(value);
@@ -427,13 +432,18 @@ export function expressions(p) {
       }
       case 'binary': {
         const left = {}, right = {};
-        const a = evaluate(node.left,locals,undefined,left);
-        if (node.op === '&&') return a && run(node.right);
-        if (node.op === '||') return a || run(node.right);
+        let a = evaluate(node.left,locals,undefined,left);
+        if (node.op === '&&' || node.op === '||') {
+          a = p.operand(a,left,'bool');
+          if (node.op === '&&' ? !a : a) return a;
+          return p.operand(run(node.right),right,'bool');
+        }
         if (node.op === '??') return a ?? run(node.right,expectedType);
-        const b = evaluate(node.right,locals,undefined,right);
+        let b = evaluate(node.right,locals,undefined,right);
         const overloaded = p.operator?.(node.op,locals.checked,false,a,b);
         if (overloaded) return overloaded.value;
+        a = p.paired(a,b,left,right);
+        b = p.paired(b,a,right,left);
         if (arithmetic.has(node.op)) context.type = commonType(left.type,right.type);
         const result = binary(node.op,a,b,format,!!context.type);
         return checked(result,context.type,locals);

@@ -6,6 +6,86 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('nested and mixed deconstruction evaluates each source once', () => {
+  const instance = script(`
+    int calls;
+    (int, (int, int)) Next() => (++calls, (2, 3));
+    int Run() {
+      var (first, (a, b)) = Next();
+      (first, var (c, d)) = Next();
+      (int last, (int e, _)) = Next();
+      return first + a + b + c + d + e + last + calls;
+    }
+  `);
+  assert.equal(instance.invoke('Run'),20);
+});
+
+test('tuple foreach variables, typed nested designations and inferred bindings', () => {
+  const instance = script(`
+    int Run() {
+      (int, int)[] pairs = { (1, 2), (3, 4) };
+      int total = 0;
+      foreach ((int x, int y) pair in pairs) total += pair.Item1;
+      foreach ((int, int) pair in pairs) total += pair.Item2;
+      (int, (int, int))[] points = { (1, (2, 3)), (4, (5, 6)) };
+      foreach (var (a, (b, c)) in points) total += a + b + c;
+      foreach ((int x, (int y, int z)) in points) total += x + y + z;
+      return total;
+    }
+  `);
+  assert.equal(instance.invoke('Run'),52);
+});
+
+test('local function modifiers, generic attributes and scoped value declarations', () => {
+  const unit = new CSharpInterpreter().parse(`
+    using System;
+    using System.Threading.Tasks;
+    [AttributeUsage(AttributeTargets.GenericParameter)]
+    class ExampleAttribute : Attribute {}
+    class Sample {
+      static int Run(Span<int> values) {
+        scoped Span<int> view = values;
+        scoped ref int top = ref view[0];
+        static T Copy<[Example] T>(T source) where T : struct => source;
+        async static Task<int> Read() { await Task.Yield(); return 4; }
+        return Copy(top) + Read().Result;
+      }
+    }
+  `);
+  const [view,top,copy,read] = unit.classes.find(c=>c.name === 'Sample').methods[0].body.items;
+  assert.equal(view.scoped,true);
+  assert.equal(top.modifier,'ref');
+  assert.equal(top.scoped,true);
+  assert.deepEqual(copy.generic,['T']);
+  assert.deepEqual(read.modifiers,['async','static']);
+  assert.equal(read.body.async,true);
+});
+
+test('extern and ref-returning local functions and scoped ref readonly foreach', () => {
+  const unit = new CSharpInterpreter().parse(`
+    using System;
+    using System.Runtime.InteropServices;
+    class Sample {
+      static int Read(Span<int> values) {
+        [DllImport("sample")] extern static int GetCount();
+        unsafe static int ReadPointer(int* p) => *p;
+        static ref readonly int Head(Span<int> data) => ref data[0];
+        scoped var tail = values.Slice(1);
+        int total = Head(values);
+        foreach (scoped ref readonly int item in tail) total += item;
+        return total;
+      }
+    }
+  `);
+  const [external,pointer,head,tail,,loop] = unit.classes[0].methods[0].body.items;
+  assert.equal(external.body,null);
+  assert.deepEqual(pointer.modifiers,['unsafe','static']);
+  assert.equal(head.modifier,'ref readonly');
+  assert.equal(tail.scoped,true);
+  assert.equal(loop.scoped,true);
+  assert.equal(loop.modifier,'ref readonly');
+});
+
 test('loop scopes, continue/update and break propagate to their nearest construct', () => {
   const instance = script(`
     int Run() {

@@ -304,3 +304,73 @@ test('Environment is immutable per interpreter and determines Console.WriteLine 
   second.invoke('Print');
   assert.deepEqual(writes, ['HMI-01\r\n', 'HMI-02\n']);
 });
+
+test('Version parsing preserves omitted fields and compares numeric components', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Versions {
+      string Inspect(string input) {
+        if (!Version.TryParse(input, out var v)) return v == null ? "invalid" : "wrong";
+        return $"{v} [{v.Major},{v.Minor},{v.Build},{v.Revision}]";
+      }
+      bool Compare() {
+        var a = new Version(1, 10);
+        var b = System.Version.Parse("1.10.0");
+        var c = new Version("1.10.0.0");
+        return a > new Version(1, 9) && b > a && b < c && c != b
+          && c == new Version(1,10,0,0) && b.Equals(new Version("1.10.0"))
+          && a.CompareTo(b) < 0 && c.ToString(2) == "1.10";
+      }
+    }`);
+  assert.equal(script.invoke('Inspect','01.2'), '1.2 [1,2,-1,-1]');
+  assert.equal(script.invoke('Inspect','3.4.5.6'), '3.4.5.6 [3,4,5,6]');
+  for (const text of [null, '', '12', '1.', '.1', '1.0-beta', '1.2.-1', '1.2.3.4.5', '2147483648.0'])
+    assert.equal(script.invoke('Inspect',text),'invalid');
+  assert.equal(script.invoke('Compare'), true);
+});
+
+test('Stopwatch accumulates only running intervals and supports repeated Start and Stop', async () => {
+  const { diagnostics } = await import('../src/clr/diagnostics.js');
+  let ms = 0;
+  const { Stopwatch } = diagnostics({now: () => ms}).globals;
+  const timer = Stopwatch.StartNew();
+  ms = 12.5;
+  timer.Start();
+  ms = 18.75;
+  timer.Stop();
+  ms = 30;
+  timer.Stop();
+  assert.equal(timer.ElapsedMilliseconds, 18);
+  assert.equal(timer.Elapsed.TotalMilliseconds, 18.75);
+  assert.equal(timer.IsRunning, false);
+  timer.Start();
+  ms = 31.25;
+  assert.equal(timer.Elapsed.TotalMilliseconds, 20);
+  timer.Restart();
+  ms = 33.25;
+  assert.equal(timer.Elapsed.TotalMilliseconds, 2);
+  timer.Reset();
+  assert.equal(timer.IsRunning, false);
+  assert.equal(timer.Elapsed.Ticks, 0);
+});
+
+test('Optional Diagnostics supports Debug output and Stopwatch without process access', async () => {
+  const lines = [];
+  const script = await new CSharpInterpreter({
+    write: text => lines.push(text), environment: {platform:'Win32NT'},
+  }).createAsync(`
+    using System.Diagnostics;
+    class Measure {
+      bool Run() {
+        var watch = Stopwatch.StartNew();
+        Debug.WriteLine("active");
+        watch.Stop();
+        var other = new Stopwatch();
+        return !watch.IsRunning && watch.Elapsed.TotalSeconds >= 0 && other.ElapsedMilliseconds == 0;
+      }
+      void Invalid() { Process.GetCurrentProcess(); }
+    }`);
+  assert.equal(script.invoke('Run'), true);
+  assert.deepEqual(lines, ['active\r\n']);
+  assert.throws(() => script.invoke('Invalid'), /Unavailable/);
+});

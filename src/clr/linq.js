@@ -1,12 +1,24 @@
 import { collections, list } from './collections.js';
-import { deferred, integer, isSequence, iterate, method, read } from './sequence.js';
+import { deferred, isSequence, iterate, method, read } from './sequence.js';
 import { makeKeySelector } from './keys.js';
 import { stringComparerKey } from './system/strings.js';
 import { Thrown } from '../runtime/errors.js';
 
 const identity = item => item;
 const ordering = new WeakMap();
+const arrayType = Symbol.for('csharp.arrayType');
+const listElementType = Symbol.for('csharp.elementType');
 const error = (Name, Message) => new Thrown({ Name, Message });
+
+function sequenceElement(value,declared) {
+  if (typeof value === 'string') return 'char';
+  const actual = Array.isArray(value) && Object.getOwnPropertyDescriptor(value,arrayType)?.value;
+  const listType = Array.isArray(value) && Object.getOwnPropertyDescriptor(value,listElementType)?.value;
+  if (typeof listType === 'string') return listType;
+  const type = typeof actual === 'string' ? actual : declared;
+  if (type?.endsWith(']')) return type.replace(/\[,*\]$/,'');
+  return /^(?:[\w.]+\.)?(?:List|IEnumerable|IList|HashSet|IReadOnlyList|Stack)<(.+)>$/.exec(type)?.[1];
+}
 
 function compareScalar(x,y) {
   if (x === y || Number.isNaN(x) && Number.isNaN(y)) return 0;
@@ -69,11 +81,14 @@ function* flatten(value, tick, rank) {
 }
 
 export function linq({ tick, isType, resume = fn => fn(), capture, running, member: resolve, scriptType,
-  defaultValue = () => null }) {
+  defaultValue = () => null, lookupType }) {
   const generic = collections({ tick });
   const elementTypes = new WeakMap();
   function typed(sequence,type) {
-    if (type) elementTypes.set(sequence,type);
+    if (type) {
+      elementTypes.set(sequence,type);
+      if (Array.isArray(sequence)) Object.defineProperty(sequence,arrayType,{value:type + '[]'});
+    }
     return sequence;
   }
   function query(factory) {
@@ -91,6 +106,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
   function member(value, key, context = {}) {
     if (value === Enumerable && context.types?.length) {
       if (key === 'Empty') return read(() => typed([],context.types[0]));
+      if (key === 'Repeat') return read((v,count) => typed(Enumerable.Repeat(v,count),context.types[0]));
       if (extensions.has(key)) return read(staticMethod(key,context));
     }
     if (!isSequence(value)) return;
@@ -100,9 +116,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
   function methods(value,context) {
     const items = () => flatten(value, tick, value[Symbol.for('csharp.dimensions')]?.length ?? 1);
     const type = context.types?.[0];
-    const declared = context.receiverType;
-    const element = type ?? elementTypes.get(value) ?? (declared?.endsWith('[]') ? declared.slice(0,-2) :
-      /^(?:.*\.)?(?:List|IEnumerable|IList|HashSet)<(.+)>$/.exec(declared)?.[1]);
+    const element = type ?? elementTypes.get(value) ?? sequenceElement(value,context.receiverType);
     const fallbackValue = () => element ? defaultValue(element) : null;
 
     function order(selector, descending, comparer, previous) {
@@ -118,7 +132,8 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
       return typed(result,element);
     }
 
-    function transform(callback, filter) {
+    function transform(callback, filter, outputType = filter ? element : undefined) {
+      if (callback == null) throw error('ArgumentNullException','Missing sequence callback');
       return typed(query(function* () {
         let index = 0;
         for (const item of items()) {
@@ -126,7 +141,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
           if (!filter || output) yield filter ? item : output;
           index++;
         }
-      }),filter ? element : undefined);
+      }),outputType);
     }
 
     function find(predicate, fallback, strict, last = false) {
@@ -150,14 +165,25 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
 
     function aggregate(operation, selector = identity) {
       let result = 0, count = 0;
+      const nullable = element?.endsWith('?') || /^(?:System\.)?Nullable</.test(element);
+      const checkedInt = operation === 'Sum' && selector === identity &&
+        /^(?:int|Int32|System\.Int32)\??$/.test(element);
       for (const item of items()) {
         const number = selector(item);
+        if (number == null && nullable) continue;
         if (typeof number !== 'number') throw new TypeError('Expected numeric sequence');
-        if (operation === 'Min') result = count ? Math.min(result, number) : number;
-        else if (operation === 'Max') result = count ? Math.max(result, number) : number;
-        else result += number;
+        if (operation === 'Min' || operation === 'Max') {
+          // Double.CompareTo orders NaN before all numeric values.
+          const direction = operation === 'Min' ? -1 : 1;
+          if (!count || compareScalar(number,result) === direction) result = number;
+        } else {
+          result += number;
+          if (checkedInt && (result < -2147483648 || result > 2147483647))
+            throw error('OverflowException','Sum exceeds Int32 range');
+        }
         count++;
       }
+      if (!count && nullable && operation !== 'Sum') return null;
       if (!count && operation !== 'Sum') throw error('InvalidOperationException','Sequence contains no elements');
       return operation === 'Average' ? result / count : result;
     }
@@ -228,7 +254,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
       LastOrDefault: (predicate, fallback = fallbackValue()) => typeof predicate === 'function' ?
         find(predicate, fallback, false, true) : find(undefined, predicate ?? fallback, false, true),
       Where: predicate => transform(predicate, true),
-      Select: selector => transform(selector, false),
+      Select: selector => transform(selector, false,context.types?.[1]),
       SelectMany(selector, project = (_, item) => item) {
         return query(function* () {
           let i = 0;
@@ -246,10 +272,12 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
       ThenBy: (selector, comparer) => order(selector, false, comparer, ordering.get(value)),
       ThenByDescending: (selector, comparer) => order(selector, true, comparer, ordering.get(value)),
       OfType: () => transform(item => item != null && isType(item, type), true),
-      Cast: () => typed(transform(item => {
+      Cast: () => transform(item => {
+        if (item == null && type && (defaultValue(type) != null || ['struct','enum'].includes(lookupType?.(type)?.kind)))
+          throw error('NullReferenceException','Cannot unbox null as ' + type);
         if (item != null && !isType(item, type)) throw error('InvalidCastException','Invalid cast to ' + type);
         return item;
-      }, false),type),
+      }, false,type),
       GroupBy: (selector, project) => query(function* () {
         yield* group(items(), selector, makeKeySelector(tick), project).values();
       }),
@@ -292,13 +320,18 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
         }
         return dictionary;
       },
-      ToList: () => typed(list(items()),element),
+      ToList() {
+        const result = list(items());
+        if (element) Object.defineProperty(result,listElementType,{value:element});
+        return result;
+      },
       ToArray: () => typed(Array.from(items()),element)
     };
   }
 
   function generate(count, selector) {
-    integer(count);
+    if (!Number.isInteger(count) || count < 0 || count > 2147483647)
+      throw error('ArgumentOutOfRangeException','Invalid count');
     return query(function* () {
       for (let i = 0; i < count; i++) {
         tick();
@@ -310,7 +343,9 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
   const Enumerable = {
     Empty: () => [],
     Range(start, count) {
-      if (!Number.isSafeInteger(start)) throw new TypeError('Invalid starting number');
+      if (!Number.isInteger(start) || start < -2147483648 || start > 2147483647 ||
+          typeof count !== 'number' || start + count - 1 > 2147483647)
+        throw error('ArgumentOutOfRangeException','Range exceeds Int32 bounds');
       return typed(generate(count, i => start + i),'int');
     },
     Repeat: (value, count) => generate(count, () => value)
@@ -318,6 +353,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
   // Qualified calls and using static share the extension implementations.
   function staticMethod(key,context) {
     return (source,...args) => {
+      if (source == null) throw error('ArgumentNullException','Missing sequence');
       if (!isSequence(source)) throw new TypeError('Expected a sequence');
       return methods(source,context)[key](...args);
     };

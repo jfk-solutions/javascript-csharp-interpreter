@@ -5,8 +5,8 @@ import { basename } from 'node:path';
 const groups = {
   'Language syntax': ['lexer','parser','declarations','syntax'],
   'Script execution': ['expressions','objects','statements','overloads','binding'],
-  'Core runtime': ['system','extras','regex','modules','globalization','metadata','text'],
-  'Collections & LINQ': ['arrays','collections','collections-runtime','query'],
+  'Core runtime': ['system','extras','regex','modules','globalization','metadata','text','uri','components','exceptions'],
+  'Collections & LINQ': ['arrays','collections','collections-runtime','collections-namespaces','query'],
   'Async & host APIs': ['api','async','interpreter','host','host-types','references','timers']
 };
 const files = Object.values(groups).flat().map(name=>'test/'+name+'.test.js');

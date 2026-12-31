@@ -1,4 +1,6 @@
 import { formatDate, isTimeSpan, formatTimeSpan } from './dates.js';
+import { isException } from '../../runtime/errors.js';
+import { formatVersion } from '../version.js';
 import { isArray, isDeferred, iterate } from '../sequence.js';
 
 const limit = 1048576;
@@ -91,8 +93,11 @@ export function format(value, spec) {
   if (typeof value === 'string') return checked(value);
   if (typeof value === 'boolean') return value ? 'True' : 'False';
   if (typeof value === 'number') return formatNumber(value, spec);
+  if (isException(value)) return checked(value.ToString());
   if (value instanceof Date) return checked(formatDate(value, spec));
   if (isTimeSpan(value)) return checked(formatTimeSpan(value, spec));
+  const version = formatVersion(value);
+  if (version !== undefined) return version;
   throw new TypeError('Expected a scalar value');
 }
 

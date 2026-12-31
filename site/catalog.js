@@ -8,6 +8,8 @@ const unavailable = (name, description, note, names) => ({
 const scalar = 'Parse TryParse Equals ToString';
 const comparisons = 'CurrentCulture CurrentCultureIgnoreCase InvariantCulture InvariantCultureIgnoreCase Ordinal OrdinalIgnoreCase';
 const dictionaryMembers = 'Count Add Clear ContainsKey GetValueOrDefault Keys Values Remove TryGetValue';
+const listMembers = 'Count Add AddRange AsReadOnly Clear Contains ConvertAll CopyTo Exists IndexOf FindIndex Find FindAll Insert Remove RemoveAt RemoveAll RemoveRange Sort TrueForAll ForEach ToArray';
+const taskMembers = 'CompletedTask FromResult ConfigureAwait Result IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled';
 const integers = [
   ['Byte','byte'], ['SByte','sbyte'], ['Int16','short'], ['UInt16','ushort'],
   ['Int32','int'], ['UInt32','uint'], ['Int64','long'], ['UInt64','ulong'],
@@ -17,7 +19,9 @@ const exceptions = [
   'Exception', 'ArgumentException', 'ArgumentNullException', 'ArgumentOutOfRangeException',
   'FormatException', 'InvalidOperationException', 'NotImplementedException', 'NotSupportedException',
   'IndexOutOfRangeException', 'DivideByZeroException', 'OverflowException', 'NullReferenceException',
-  'TimeoutException',
+  'TimeoutException', 'SystemException', 'ArithmeticException', 'InvalidCastException',
+  'InvalidProgramException', 'MemberAccessException', 'MissingMemberException', 'MissingMethodException',
+  'ObjectDisposedException', 'PlatformNotSupportedException',
 ];
 
 export const catalog = [
@@ -33,10 +37,12 @@ export const catalog = [
       type('StringSplitOptions', 'None RemoveEmptyEntries TrimEntries',
         'Combine TrimEntries and RemoveEmptyEntries to drop whitespace-only fields.'),
       type('MemoryExtensions', 'AsSpan', 'AsSpan on a string returns a substring.'),
-      type('Environment', 'MachineName OSVersion NewLine', 'MachineName and OSVersion.Platform require explicit host configuration.'),
+      type('Console', 'Write WriteLine Out Error',
+        'Use the write callback for output and writeError for Console.Error. Both writers support Write and WriteLine.'),
+      type('Environment', 'NewLine MachineName OSVersion',
+        'The host can supply environment.machineName and environment.platform. Reading an unset machine name or platform raises an error.'),
+      type('OperatingSystem', 'Platform', 'Access the configured platform through Environment.OSVersion.Platform.'),
       type('PlatformID', 'Win32S Win32Windows Win32NT WinCE Unix Xbox MacOSX Other'),
-      type('Console', 'Write WriteLine',
-        'Pass a write callback to capture output. WriteLine adds a newline. By default output goes to console.log.'),
       type('Boolean', scalar, 'The bool parser accepts true and false regardless of case.'),
       type('Char', scalar + ' IsWhiteSpace IsDigit IsLetter IsLetterOrDigit', 'A char is one UTF-16 code unit. IsDigit checks the Unicode decimal digit category.'),
       ...integers.map(([name,alias]) => type(name, 'MinValue MaxValue ' + scalar,
@@ -62,6 +68,13 @@ export const catalog = [
       type('TimeSpan', 'Zero Ticks Parse TryParse ToString FromTicks FromDays FromHours FromMinutes FromSeconds FromMilliseconds Days Hours Minutes Seconds Milliseconds TotalDays TotalHours TotalMinutes TotalSeconds TotalMilliseconds',
         'Use the From methods to create a duration. Tick counts use JavaScript numbers.'),
       type('Guid', 'NewGuid Empty Parse TryParse ToString Equals', 'Values are strings. ToString("N") removes hyphens. NewGuid requires crypto.randomUUID in the host.'),
+      type('Uri', 'TryCreate EscapeDataString IsWellFormedUriString OriginalString IsAbsoluteUri AbsoluteUri AbsolutePath Host HostNameType Scheme UserInfo Port IsDefaultPort Authority Query Fragment PathAndQuery ToString',
+        'Parses URI text without network or file access. Host, scheme and path properties require an absolute URI.'),
+      type('UriKind', 'RelativeOrAbsolute Absolute Relative'),
+      type('UriHostNameType', 'Unknown Basic Dns IPv4 IPv6'),
+      type('UriFormatException', 'Name Message'),
+      type('Version', 'Parse TryParse Major Minor Build Revision CompareTo Equals ToString',
+        'Use two to four nonnegative integers. Missing build and revision numbers have the value -1.'),
       type('Array', 'Empty Copy Resize Exists IndexOf ConvertAll Clone Length LongLength Rank GetLength GetValue SetValue',
         'Copy supports overlapping ranges of arrays with the same rank.'),
       type('ArraySegment<T>', 'Array Offset Count GetEnumerator', 'Enumerates a range of the original array.'),
@@ -69,23 +82,32 @@ export const catalog = [
       type('BitConverter', 'IsLittleEndian ToBoolean ToInt16 ToUInt16 ToInt32 ToUInt32 ToInt64 ToUInt64 ToDouble ToSingle',
         'Reads little-endian values from a byte array at an optional offset.'),
       type('Object', 'GetType', 'GetType returns a description of a script or runtime type.'),
-      type('Type', 'GetTypeCode Name FullName Namespace BaseType IsArray IsEnum IsPrimitive IsValueType IsInterface IsClass GetTypeInfo AsType GetElementType GetArrayRank GetField GetFields GetProperty GetProperties GetEnumNames GetEnumValues GetEnumName IsEnumDefined ToString Equals',
+      type('Type', 'GetTypeCode Name FullName Namespace BaseType DeclaringType IsArray IsEnum IsPrimitive IsValueType IsInterface IsClass IsGenericType IsConstructedGenericType IsGenericTypeDefinition IsGenericParameter ContainsGenericParameters GenericParameterPosition GenericTypeArguments GenericTypeParameters GetGenericArguments GetGenericTypeDefinition MakeGenericType GetTypeInfo AsType GetElementType GetArrayRank GetField GetFields GetProperty GetProperties GetEnumNames GetEnumValues GetEnumName IsEnumDefined ToString Equals',
         'Use typeof(T) or GetType() to inspect a type. Host object members are outside the metadata model.'),
       type('Enum', 'IsDefined GetName GetNames GetValues GetUnderlyingType Parse TryParse HasFlag ToString',
         'Script enums support numeric values, named values and comma-separated flags.'),
       type('TypeCode', 'Empty Object DBNull Boolean Char SByte Byte Int16 UInt16 Int32 UInt32 Int64 UInt64 Single Double Decimal DateTime String'),
-      ...exceptions.map(name => type(name, 'Name Message InnerException',
-        'Script exceptions support a message and an optional inner exception. Execution limits bypass script catch blocks.')),
+      ...exceptions.map(name => type(name, 'Name Message InnerException StackTrace GetBaseException ToString' +
+        (name.startsWith('Argument') ? ' ParamName' : ''),
+        'StackTrace records script method names. Execution limits bypass script catch blocks.')),
+    ],
+  },
+  {
+    name:'System.Collections',
+    description:'A resizable list of untyped values.',
+    types:[
+      type('ArrayList', listMembers, 'Add returns the index of the inserted item.'),
     ],
   },
   {
     name:'System.Collections.Generic',
     description:'Collections and iterator interfaces. Generic type arguments do not enforce element types at runtime.',
     types:[
-      type('List<T>', 'Count Add AddRange AsReadOnly Clear Contains ConvertAll CopyTo Exists IndexOf FindIndex Find FindAll Insert Remove RemoveAt RemoveAll RemoveRange Sort TrueForAll ForEach ToArray',
+      type('List<T>', listMembers,
         'Supports indexing. Find returns null when no element matches.'),
       type('Dictionary<TKey, TValue>', dictionaryMembers,
-        'Supports indexing. Keys and Values return snapshots. TryGetValue writes null for missing keys.'),
+        'Supports indexing and string comparers. Keys and Values return snapshots.'),
+      type('CollectionExtensions', 'GetValueOrDefault'),
       type('SortedList<TKey, TValue>', dictionaryMembers, 'Enumerates entries in key order.'),
       type('KeyValuePair<TKey, TValue>', 'Key Value'),
       type('HashSet<T>', 'Count Add Clear Contains Remove CopyTo ExceptWith IntersectWith'),
@@ -94,6 +116,32 @@ export const catalog = [
       type('IEnumerator<T>', 'Current MoveNext Dispose', 'Dispose closes a suspended script iterator and runs its cleanup blocks.'),
       type('IAsyncEnumerable<T>', 'GetAsyncEnumerator', 'Use await foreach to consume an asynchronous script iterator.'),
       type('IAsyncEnumerator<T>', 'Current MoveNextAsync DisposeAsync'),
+    ],
+  },
+  {
+    name:'System.Collections.Concurrent',
+    description:'Operations run on the interpreter thread. These collections do not share data across workers.',
+    types:[
+      type('ConcurrentDictionary<TKey, TValue>', dictionaryMembers + ' TryAdd TryRemove'),
+      type('ConcurrentQueue<T>', 'Enqueue TryDequeue Count GetEnumerator'),
+      type('BlockingCollection<T>', 'Add TryTake Count GetEnumerator', 'The collection is unbounded. TryTake returns immediately.'),
+    ],
+  },
+  {
+    name:'System.Collections.Immutable',
+    description:'Create read-only dictionaries from sequences of key-value pairs.',
+    types:[
+      type('ImmutableDictionary', 'CreateRange ToImmutableDictionary GetValueOrDefault'),
+      type('ImmutableDictionary<TKey, TValue>', 'Count Keys Values ContainsKey TryGetValue GetValueOrDefault GetEnumerator',
+        'The indexer supports reads only.'),
+    ],
+  },
+  {
+    name:'System.Collections.Specialized',
+    description:'Store several string values under a case-insensitive key.',
+    types:[
+      type('NameValueCollection', 'Add Set Get GetValues AllKeys Remove Clear Count GetEnumerator',
+        'Get and the indexer join values with commas. GetValues returns an array.'),
     ],
   },
   {
@@ -109,7 +157,7 @@ export const catalog = [
     description:'Build strings and convert between text and byte arrays in memory.',
     types:[
       type('StringBuilder', 'Length Append AppendLine AppendFormat Insert Remove Clear ToString',
-        'AppendLine adds a line feed. The maximum length is 1,048,576 UTF-16 code units.'),
+        'AppendLine uses Environment.NewLine. The maximum length is 1,048,576 UTF-16 code units.'),
       type('Encoding', 'UTF8 ASCII Unicode BigEndianUnicode Latin1 GetBytes GetByteCount GetString GetChars GetCharCount',
         'Unicode and BigEndianUnicode use UTF-16. ASCII and Latin1 replace unsupported characters with a question mark.'),
     ],
@@ -161,12 +209,25 @@ export const catalog = [
     ],
   },
   {
+    name:'System.Threading',
+    description:'Use cancellation tokens and event signals on the interpreter thread. Native threads and blocking waits are unavailable.',
+    types:[
+      type('CancellationToken', 'None CanBeCanceled IsCancellationRequested ThrowIfCancellationRequested'),
+      type('CancellationTokenSource', 'Token IsCancellationRequested Cancel CancelAfter Dispose',
+        'CancelAfter schedules cancellation on the host timer queue.'),
+      type('AutoResetEvent', 'Set Reset WaitOne Dispose',
+        'WaitOne consumes a pending signal. Use WaitOne(0) to poll without blocking.'),
+      type('Interlocked', 'Increment', 'Accepts a writable integer reference.'),
+    ],
+  },
+  {
     name:'System.Threading.Tasks',
     description:'Cooperative asynchronous work uses promises and host timers on the current thread.',
     types:[
-      type('Task', 'CompletedTask FromResult Yield Delay Run WhenAll ConfigureAwait',
-        'Run schedules a callback. ConfigureAwait returns the same task. Disposal cancels pending delays. Each script can have up to 64 outstanding delays.'),
-      type('ValueTask', 'CompletedTask FromResult ConfigureAwait', 'Uses the same promise representation as Task.'),
+      type('Task', taskMembers + ' Yield Delay Run WhenAll Status',
+        'Run and Delay accept cancellation tokens. Await a pending task before reading Result. Disposal cancels outstanding delays.'),
+      type('TaskStatus', 'Created WaitingForActivation WaitingToRun Running WaitingForChildrenToComplete RanToCompletion Canceled Faulted'),
+      type('ValueTask', taskMembers, 'Uses the same promise representation as Task.'),
     ],
   },
   {
@@ -178,9 +239,33 @@ export const catalog = [
       type('XDeclaration', 'Version Encoding Standalone'),
       type('XElement', 'Name Attribute Elements Element Descendants Add ToString',
         'Use Add and ToString on constructed elements. Parsed elements support navigation and attribute edits.'),
-      type('XName', 'LocalName NamespaceName', 'NamespaceName is available on constructed elements.'),
+      type('XName', 'LocalName NamespaceName Namespace ToString', 'Parsed names resolve namespace prefixes in their XML scope.'),
       type('XNamespace', 'Get None Xml Xmlns'),
       type('XAttribute', 'Name Value SetValue ToString', 'Use SetValue to change an existing attribute. Constructed attributes also support ToString.'),
+    ],
+  },
+  {
+    name:'System.Diagnostics',
+    description:'Measure elapsed time and write diagnostic messages. Process controls are unavailable.',
+    types:[
+      type('Stopwatch', 'StartNew Start Stop Restart Reset IsRunning Elapsed ElapsedMilliseconds',
+        'Elapsed returns a TimeSpan measured with a monotonic clock.'),
+      type('Debug', 'WriteLine', 'Messages go to the configured output callback or console.debug.'),
+    ],
+  },
+  {
+    name:'System.Drawing',
+    description:'Read the names and packed values of two predefined colors.',
+    types:[
+      type('Color', 'Black Yellow Name ToArgb', 'ToArgb returns a signed 32-bit integer.'),
+    ],
+  },
+  {
+    name:'System.ComponentModel',
+    description:'Create property change arguments and report invalid enumeration arguments.',
+    types:[
+      type('PropertyChangedEventArgs', 'PropertyName'),
+      type('InvalidEnumArgumentException', 'Name Message InnerException ParamName ToString'),
     ],
   },
   {
@@ -209,8 +294,4 @@ export const catalog = [
     ['File','Directory','Path','FileInfo','DirectoryInfo','DriveInfo','FileStream','MemoryStream','StreamReader','StreamWriter','BinaryReader']),
   unavailable('System.Net.Sockets', 'The runtime provides no socket access.',
     'TCP connections and network streams are unavailable.', ['TcpClient','NetworkStream']),
-  unavailable('System.Diagnostics', 'The runtime provides no process controls.',
-    'Scripts cannot launch operating system processes.', ['Process','ProcessStartInfo']),
-  unavailable('System.Threading', 'Native threads and blocking waits are unavailable.',
-    'Use System.Threading.Tasks for cooperative delays.', ['Thread','Monitor']),
 ];

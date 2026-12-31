@@ -229,3 +229,82 @@ test('qualified calls and using static share LINQ semantics including known defa
   try { assert.deepEqual(instance.invoke('Run',[1,3,2]),[3,2,0,0,0,6]); }
   finally { instance.dispose(); }
 });
+
+test('typed LINQ materialization preserves runtime array types and empty sequence defaults', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      bool Types() {
+        var list = Enumerable.Range(1,3).ToList();
+        object values = Enumerable.ToArray(list);
+        object instanceValues = list.ToArray();
+        return values is int[] && !(values is string[]) && !(instanceValues is string[]);
+      }
+      int[] Defaults() => new[] {
+        Enumerable.Repeat<int>(123, 0).FirstOrDefault(),
+        Enumerable.Select<string, int>(new string[0], s => s.Length).FirstOrDefault(),
+        new int[0].Where(x => x > 0).OrderBy(x => x).ToList().LastOrDefault(),
+        new int[0].FirstOrDefault(x => x > 0, 7)
+      };
+    }`);
+  try {
+    assert.equal(instance.invoke('Types'),true);
+    assert.deepEqual(instance.invoke('Defaults'),[0,0,0,7]);
+  } finally { instance.dispose(); }
+});
+
+test('LINQ checks integer bounds, null unboxing and null arguments at the proper time', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      int Run() {
+        int checks = 0;
+        try { Enumerable.Range(int.MaxValue,2); }
+        catch (ArgumentOutOfRangeException) { checks++; }
+        try { new int[] { int.MaxValue, 1 }.Sum(); }
+        catch (OverflowException) { checks++; }
+        var cast = new object[] { 1, null }.Cast<int>();
+        checks += cast.First();
+        try { cast.Last(); }
+        catch (NullReferenceException) { checks++; }
+        try { Enumerable.Count<int>(null); }
+        catch (ArgumentNullException) { checks++; }
+        return checks;
+      }
+    }`);
+  try { assert.equal(instance.invoke('Run'),5); }
+  finally { instance.dispose(); }
+});
+
+test('numeric aggregates handle nullable inputs, NaN and empty sequences', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      object[] Measure(double?[] values) =>
+        new object[] { values.Average(), values.Min(), values.Max(), values.Sum() };
+      double[] Bounds(double[] values) => new[] { values.Min(), values.Max() };
+    }`);
+  try {
+    assert.deepEqual(instance.invoke('Measure',[2,null,4]),[3,2,4,6]);
+    assert.deepEqual(instance.invoke('Measure',[null]),[null,null,null,0]);
+    assert.deepEqual(instance.invoke('Bounds',[NaN,2,4,NaN]),[NaN,4]);
+  } finally { instance.dispose(); }
+});
+
+test('indexed projection groups records, filters by type and short-circuits predicates', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      int[] Run(object[] readings) {
+        var rows = readings.OfType<int>().Select((n,i) => new { Value = n, Index = i }).ToList();
+        var latest = rows.FirstOrDefault(x => x.Value > 100, rows.Last());
+        var counts = rows.GroupBy(x => x.Index % 2).OrderByDescending(g => g.Key)
+                         .Select(g => g.Count(x => x.Value > 0));
+        return counts.Concat(new[] { latest.Index, rows.Any() && rows.All(x => x.Value != 0) ? 1 : 0 })
+                     .ToArray();
+      }
+    }`);
+  try { assert.deepEqual(instance.invoke('Run',[10,'x',-2,null,5,4,8]),[1,3,4,1]); }
+  finally { instance.dispose(); }
+});

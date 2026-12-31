@@ -2,6 +2,42 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter, isReference, createRectangularArray, arrayDimensions } from '../src/index.js';
 
+test('scalar operator binding uses only registered conversions and writes through host setters once',()=>{
+  const box={Value:7}, writes=[];
+  const sensor={get Value(){return box;},set Value(n){writes.push(n);box.Value=n;}};
+  const plain={Value:7,valueOf(){throw new Error('must never be called');}};
+  const hostConversions=new WeakMap([[box,t=>t==='int'?box.Value:undefined]]);
+  const app=new CSharpInterpreter({globals:{sensor,plain},hostConversions}).create(`
+    class App {
+      int Direct()=>(int)sensor.Value;
+      int Add()=>sensor.Value+1;
+      bool Equal()=>sensor.Value==7 && 7==sensor.Value && sensor.Value!=null;
+      int Divide()=>15/sensor.Value;
+      int Update(){sensor.Value+=2; return sensor.Value++;}
+      int Prefix()=>++sensor.Value;
+      int Denied()=>plain+1;
+      bool Different()=>plain!=7;
+    }`,'App');
+  for(const [name,value] of Object.entries({Direct:7,Add:8,Equal:true,Divide:2,Update:9,Prefix:11,Different:true}))
+    assert.equal(app.invoke(name),value);
+  assert.deepEqual(writes,[9,10,11]);
+  assert.throws(()=>app.invoke('Denied'),/scalar operand/);
+});
+
+test('preferred scalar types preserve fractional values and boolean short circuiting',()=>{
+  const a={}, b={}, flag={};
+  const hostScalarTypes=new WeakMap([[a,'double'],[b,'double'],[flag,'bool']]);
+  const hostConversions=new WeakMap([[a,t=>t==='double'?2.5:undefined],
+    [b,t=>t==='double'?1.25:undefined],[flag,t=>t==='bool'?false:undefined]]);
+  const app=new CSharpInterpreter({globals:{a,b,flag},hostConversions,hostScalarTypes}).create(`
+    class App {
+      double Result()=>a+b+1;
+      bool Test()=>!(flag && Missing()) && !flag;
+    }`);
+  assert.equal(app.invoke('Result'),4.75);
+  assert.equal(app.invoke('Test'),true);
+});
+
 test('unknown plain objects cannot match arbitrary host types', async () => {
   const script=await new CSharpInterpreter({globals:{Items:[{Name:'a'},{Name:'b'}]}}).createAsync(`
     using System.Linq;

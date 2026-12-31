@@ -219,3 +219,85 @@ test('a custom MoveNextAsync awaiter shares its caller budget across all resumpt
   assert.equal(await script.invoke('Read',4),4);
   await assert.rejects(script.invoke('Read',10000),/Step limit/);
 });
+
+test('Task properties expose status and completed results without blocking', async () => {
+  const script = await create(`
+    async Task<int> Read() {
+      var ready = Task.FromResult(11);
+      if (!ready.IsCompleted || ready.Status != TaskStatus.RanToCompletion) return -1;
+      var pending = Task.Run(() => ready.Result + 1);
+      if (pending.IsCompleted || pending.Status != TaskStatus.WaitingToRun) return -2;
+      await pending.ConfigureAwait(false);
+      return pending.IsCompletedSuccessfully ? pending.Result : -3;
+    }
+    int Pending() => Task.Delay(10000).Result;
+    async Task<bool> Fault() {
+      var job = Task.Run(() => { throw new Exception("failed"); });
+      try { await job; }
+      catch (Exception) { return job.IsFaulted && job.Status == TaskStatus.Faulted && !job.IsCanceled; }
+      return false;
+    }`);
+  try {
+    assert.equal(await script.invoke('Read'),12);
+    assert.equal(await script.invoke('Fault'),true);
+    assert.throws(()=>script.invoke('Pending'),/pending/);
+  } finally { script.dispose(); }
+});
+
+function threaded(body,options) {
+  return new CSharpInterpreter(options).createAsync(
+    'using System; using System.Threading; using System.Threading.Tasks; class C {' + body + '}');
+}
+
+test('canceling a source interrupts a delay and prevents queued work', async () => {
+  const script = await threaded(`
+    int count;
+    async Task<bool> Read() {
+      using var source = new CancellationTokenSource();
+      var token = source.Token;
+      var delay = Task.Delay(20000,token);
+      var queue = Task.Run(() => count++,token);
+      source.Cancel();
+      if (!source.IsCancellationRequested || !token.IsCancellationRequested || !delay.IsCanceled) return false;
+      try { await delay; } catch (OperationCanceledException) { count += 10; }
+      try { await queue; } catch (TaskCanceledException) { count += 20; }
+      try { token.ThrowIfCancellationRequested(); } catch (OperationCanceledException) { count += 30; }
+      return count == 60 && queue.Status == TaskStatus.Canceled && !CancellationToken.None.CanBeCanceled;
+    }`);
+  try { assert.equal(await script.invoke('Read'),true); }
+  finally { script.dispose(); }
+});
+
+test('a timed cancellation can be rescheduled or disabled before disposal', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const script = await threaded(`
+    CancellationTokenSource source = new CancellationTokenSource(50);
+    void Set(int n) => source.CancelAfter(n);
+    bool Canceled() => source.Token.IsCancellationRequested;
+  `);
+  script.invoke('Set',-1);
+  t.mock.timers.tick(100);
+  assert.equal(script.invoke('Canceled'),false);
+  script.invoke('Set',5);
+  t.mock.timers.tick(5);
+  assert.equal(script.invoke('Canceled'),true);
+  script.dispose();
+});
+
+test('auto-reset signals are consumed once, waits never block and Increment updates its reference', async () => {
+  const script = await threaded(`
+    AutoResetEvent gate = new AutoResetEvent(false);
+    int n = 5;
+    int Poll() {
+      gate.Set();
+      if (!gate.WaitOne() || gate.WaitOne(0)) return -1;
+      gate.Set();
+      gate.Reset();
+      if (gate.WaitOne(TimeSpan.Zero)) return -2;
+      return Interlocked.Increment(ref n) + n;
+    }
+    bool Block() => gate.WaitOne();
+  `);
+  assert.equal(script.invoke('Poll'),12);
+  assert.throws(()=>script.invoke('Block'),/Blocking waits/);
+});

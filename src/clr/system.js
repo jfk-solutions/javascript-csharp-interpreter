@@ -1,7 +1,7 @@
 import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
   dateMember, newDate, temporalBinary, formatDate } from './system/dates.js';
 import { numbers, math, BitConverter, conversions } from './system/numbers.js';
-import { Thrown } from '../runtime/errors.js';
+import { Thrown, exceptionNames, isException, makeException } from '../runtime/errors.js';
 import { isReference } from '../runtime/references.js';
 import { format, composite, strings, StringComparison, StringSplitOptions,
   MemoryExtensions, stringMember, newString, StringComparer } from './system/strings.js';
@@ -13,12 +13,33 @@ export { format, composite };
 const emptyObject = () => Object.create(null);
 const classes = { Random: random, DateTime: newDate, TimeSpan: TimeSpan.FromTicks,
   object: emptyObject, Object: emptyObject };
-for (const name of ['Exception', 'ArgumentException', 'ArgumentNullException', 'ArgumentOutOfRangeException',
-  'FormatException', 'InvalidOperationException', 'NotImplementedException', 'NotSupportedException',
-  'IndexOutOfRangeException', 'DivideByZeroException', 'OverflowException', 'NullReferenceException', 'TimeoutException']) {
-  classes[name] = (message = name, inner = null) => ({
-    Name: name, Message: format(message), InnerException: inner,
-  });
+const messages = {
+  ArgumentException:'Value does not fall within the expected range.',
+  ArgumentNullException:'Value cannot be null.',
+  ArgumentOutOfRangeException:'Specified argument was out of the range of valid values.',
+  InvalidProgramException:'Common Language Runtime detected an invalid program.',
+  PlatformNotSupportedException:'Operation is not supported on this platform.',
+  MissingMethodException:'Attempted to access a missing method.',
+  InvalidCastException:'Specified cast is not valid.'
+};
+for (const name of exceptionNames) {
+  classes[name] = (message, inner = null, third = null) => {
+    let parameter;
+    if (name === 'MissingMethodException' && typeof inner === 'string') {
+      message = "Method '" + format(message) + '.' + inner + "' not found.";
+      inner = null;
+    } else if (name === 'ArgumentException' && typeof inner === 'string') {
+      parameter = inner;
+      inner = third;
+    } else if ((name === 'ArgumentNullException' || name === 'ArgumentOutOfRangeException') && !isException(inner)) {
+      parameter = message ?? null;
+      message = third ?? inner;
+      inner = null;
+    }
+    let text = format(message ?? messages[name] ?? "Exception of type 'System." + name + "' was thrown.");
+    if (parameter) text = format(text + " (Parameter '" + format(parameter) + "')");
+    return makeException(name,text,inner,parameter);
+  };
 }
 
 const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,17 +89,20 @@ const types = {
 };
 for (const type of Object.values(types)) Object.freeze(type);
 
-export function system({ write = text => console.log(text.replace(/\r?\n$/, '')), tick = () => {},
+export function system({ write, writeError, tick = () => {},
   environment = captureEnvironment() } = {}) {
   const Environment = environmentMembers(environment);
-  function output(suffix, value, ...args) {
+  function output(sink, suffix, value, ...args) {
     const text = args.length ? composite(value, ...args) : format(value);
-    write(text + suffix);
+    sink(text + suffix);
   }
-  const Console = Object.freeze({
-    Write: (...args) => output('', ...args),
-    WriteLine: (...args) => output(Environment.NewLine, ...args),
+  const writer = sink => Object.freeze({
+    Write: (...args) => output(sink, '', ...args),
+    WriteLine: (...args) => output(sink, Environment.NewLine, ...args),
   });
+  const Out = writer(write ?? (text => console.log(text.replace(/\r?\n$/, ''))));
+  const errorWriter = writer(writeError ?? write ?? (text => console.error(text.replace(/\r?\n$/, ''))));
+  const Console = Object.freeze({ ...Out, Out, Error:errorWriter });
   const string = strings(tick);
   const makeString = (...args) => newString(tick, ...args);
   return {

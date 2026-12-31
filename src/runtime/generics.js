@@ -1,4 +1,4 @@
-import {simple,typeArguments} from './types.js';
+import {simple,typePath} from './types.js';
 
 export function canonical(type) {
   return type.replace(/[\w.]+/g,name=>{
@@ -9,18 +9,28 @@ export function canonical(type) {
 
 // Keep specializations local to one script. A generic method or type can
 // appear with several argument lists and each closed type owns its statics.
-export function generics(tick) {
-  const cache = new WeakMap();
-  function specialize(template,args) {
-    if (!template.generic?.length || !args?.length) return template;
-    if (args.length !== template.generic.length) throw new Error('Wrong generic argument count');
+export function generics(tick,declaring) {
+  const cache = new WeakMap(), originals = new WeakMap();
+  function specialize(template,args = [],enclosing) {
+    if (!template || template instanceof Map) return template;
+    const params = template.generic ?? [];
+    if (args.length !== params.length) throw new Error('Wrong generic argument count');
+    const open = !args.length || args.every(value=>!value);
+    if (!enclosing && open) return template;
+    if (!open && args.some(value=>!value)) throw new Error('Incomplete generic argument list');
     args = args.map(canonical);
-    const key = JSON.stringify(args);
+    const key = JSON.stringify([enclosing?.closedName,args]);
     let entries = cache.get(template);
     if (!entries) cache.set(template,entries = new Map());
     if (entries.has(key)) return entries.get(key);
     if (entries.size >= 256 || key.length > 4096) throw new RangeError('Generic instantiation limit');
-    const mapping = new Map(template.generic.map((name,i)=>[name,args[i]]));
+    // Outer parameters are in scope even in a non-generic nested class.
+    // The closest declaration wins when a type parameter shadows its parent.
+    const mapping = new Map(params.map((name,i)=>[name,args[i] || name]));
+    for (let parent=enclosing;parent;parent=parent.enclosing)
+      parent.generic?.forEach((name,i)=>{
+        if (!mapping.has(name)) mapping.set(name,parent.closedTypes?.[i] ?? name);
+      });
     const seen = new WeakMap();
     let remaining = 1_000_000;
     function substitute(value) {
@@ -56,9 +66,35 @@ export function generics(tick) {
       return copy;
     }
     const result = visit(template);
-    result.closedTypes = [...args];
+    if (!open) result.closedTypes = args;
+    if (enclosing) result.enclosing = enclosing;
+    if (!template.parameters) {
+      const owner = enclosing?.closedName ?? [template.namespace,template.declaringType].filter(Boolean).join('.');
+      result.closedName = (owner ? owner + '.' : '') + template.name +
+        (args.length ? '<' + args.join(',') + '>' : '');
+    }
+    originals.set(result,template);
     entries.set(key,result);
     return result;
+  }
+
+  function close(cls,name,context) {
+    if (!cls) return;
+    const parts = typePath(name.replace(/\?$/,''));
+    // A reference such as Inner<U> inside Outer<T> reuses the actual
+    // enclosing instance of Outer<T>. A qualified reference provides its own.
+    function bind(type,index) {
+      const part = parts[index];
+      if (!part || part.name !== type.name) {
+        for (let owner=context;owner;owner=owner.enclosing)
+          if ((originals.get(owner) ?? owner) === type) return owner;
+      }
+      const parent = declaring?.(type);
+      const enclosing = parent && bind(parent,index-1);
+      const args = part?.name === type.name ? part.args : (type.generic ?? []).map(()=>'');
+      return specialize(type,args,enclosing);
+    }
+    return bind(cls,parts.length-1);
   }
 
   function method(template,types,values,names,scriptType) {
@@ -67,16 +103,25 @@ export function generics(tick) {
     const inferred = new Map();
     const hints = values[Symbol.for('csharp.hints')];
     function infer(formal,actual) {
-      if (formal.endsWith('[]') && actual.endsWith('[]'))
-        return infer(formal.slice(0,-2),actual.slice(0,-2));
+      while (formal.endsWith(']')) {
+        const start = formal.lastIndexOf('[');
+        if (start < 0 || !actual.endsWith(formal.slice(start))) return;
+        tick();
+        actual = actual.slice(0,start-formal.length);
+        formal = formal.slice(0,start);
+      }
       if (template.generic.includes(formal)) {
         const rank = ['byte','short','int','long','float','double'];
         const previous = inferred.get(formal);
         if (rank.includes(actual) && rank.indexOf(previous) > rank.indexOf(actual)) return;
         inferred.set(formal,actual);
-      } else if (formal.includes('<') && simple(formal) === simple(actual)) {
-        const params = typeArguments(formal), args = typeArguments(actual);
-        if (params.length === args.length) params.forEach((p,i)=>infer(p,args[i]));
+      } else if (formal.includes('<')) {
+        const expected = typePath(formal), provided = typePath(actual);
+        while (expected.length && provided.length) {
+          const param = expected.pop(), arg = provided.pop();
+          if (param.name !== arg.name || param.args.length !== arg.args.length) break;
+          param.args.forEach((p,i)=>infer(p,arg.args[i]));
+        }
       }
     }
     for (let i=0;i<values.length;i++) {
@@ -85,7 +130,7 @@ export function generics(tick) {
       if (!param) continue;
       const hint = hints?.[i]?.type;
       const cls = scriptType(arg);
-      const scriptName = cls?.closedTypes ? cls.name+'<'+cls.closedTypes.join(',')+'>' : cls?.name;
+      const scriptName = cls?.closedName ?? cls?.name;
       const actual = (hint && hint !== 'var' ? hint : null) ?? scriptName ?? arg?.[Symbol.for('csharp.arrayType')] ??
         ({string:'string',boolean:'bool',number:Number.isInteger(arg)?'int':'double'})[typeof arg];
       if (actual && param.type) infer(param.type,canonical(actual));
@@ -94,5 +139,5 @@ export function generics(tick) {
     return specialize(template,template.generic.map(name=>inferred.get(name)));
   }
 
-  return {method,specialize,close:(cls,name)=>cls?.generic?.length ? specialize(cls,typeArguments(name)) : cls};
+  return {method,specialize,close};
 }

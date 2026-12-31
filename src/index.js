@@ -15,8 +15,9 @@ function limit(n, fallback) {
 }
 
 export class CSharpInterpreter {
-  constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, onError, symbols = [], environment,
-    hostTypes = new WeakMap(), hostConversions = new WeakMap() } = {}) {
+  constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment,
+    hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap() } = {}) {
+    this.hostScalarTypes = hostScalarTypes;
     this.hostTypes = hostTypes;
     this.hostConversions = hostConversions;
     this.onError = onError;
@@ -25,6 +26,7 @@ export class CSharpInterpreter {
     this.globals = globals;
     this.classes = classes;
     this.write = write;
+    this.writeError = writeError;
     this.maxSteps = limit(maxSteps, 100000);
     this.maxDepth = limit(maxDepth, 64);
   }

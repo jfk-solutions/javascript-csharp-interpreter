@@ -241,3 +241,90 @@ test('partial constructors, events and properties bind to their implementations'
   assert.ok(counter.fields[1].add);
   assert.ok(counter.fields[2].get);
 });
+
+test('semicolon type bodies and partial unions retain constructors and case types', () => {
+  const {classes:[tag,marker,empty,phase,derived,result]} = parse(`
+    public interface ITag;
+    public readonly struct Marker : ITag;
+    public enum Empty : byte;
+    public closed class Phase;
+    public sealed class Countdown(int seconds) : Phase;
+    public partial union Result { public bool IsText => Value is string; }
+    public partial union Result(int, string);
+  `);
+  assert.equal(tag.kind,'interface');
+  assert.deepEqual(marker.bases,['ITag']);
+  assert.equal(empty.fields.length,0);
+  assert.ok(phase.closed);
+  assert.deepEqual(derived.methods[0].params,['seconds']);
+  assert.deepEqual(result.caseTypes,['int','string']);
+  assert.equal(result.methods.length,2);
+  assert.ok(result.fields.some(f=>f.name === 'IsText' && f.get));
+});
+
+test('generic method parameter attributes and alias-qualified explicit conversions', () => {
+  const {classes:[,converter]} = parse(`
+    namespace Values;
+    interface IConvert<T> {
+      static abstract explicit operator int(T x);
+      void Map<K, V>(K key, V value);
+    }
+    struct Converter : IConvert<Converter> {
+      static explicit global::Values.IConvert<Converter>.operator int(Converter x) => 0;
+      void IConvert<Converter>.Map<K, [Marker] V>(K key, V value) {}
+    }
+    class MarkerAttribute : System.Attribute;
+  `);
+  assert.equal(converter.methods[0].explicitInterface,'global.Values.IConvert<Converter>');
+  assert.equal(converter.methods[1].explicitInterface,'IConvert<Converter>');
+  assert.deepEqual(converter.methods[1].generic,['K','V']);
+  assert.throws(()=>parse('class Bad { void M<T, [A]>() {} }'),SyntaxError);
+});
+
+test('qualified top-level resources and using aliases coexist with partial Program', () => {
+  const {usings,classes:[program]} = parse(`
+    using var = System.Int32;
+    using global::System.IDisposable? item = null;
+    using System.Collections.Generic.IEnumerator<int> cursor = Open();
+    public partial class Program {
+      static System.Collections.Generic.IEnumerator<int> Open() => throw new System.Exception();
+    }
+  `);
+  assert.equal(usings.length,1);
+  assert.equal(usings[0].alias,'var');
+  const main = program.methods.find(m=>m.name === 'Main');
+  assert.deepEqual(main.body.items.map(s=>s.resource.type),[
+    'System.IDisposable?','System.Collections.Generic.IEnumerator<int>'
+  ]);
+  assert.ok(program.methods.some(m=>m.name === 'Open'));
+});
+
+test('contextual type names and extended parameter modifiers are distinguished', () => {
+  const {classes:[methods]} = parse(`
+    static class Methods {
+      public static void Read(params scoped System.ReadOnlySpan<int> values) {}
+      public static void Keep(scoped[] values, scoped<int> value) {}
+      public static T Identity<T>(T value) where T : allows => value;
+      extension([Marker] scoped ref int counter) { public void Add(int step) => counter += step; }
+    }
+    class @scoped;
+    class @scoped<T>;
+    interface allows;
+    class MarkerAttribute : System.Attribute;
+  `);
+  const [read,keep] = methods.methods;
+  assert.ok(read.parameters[0].scoped);
+  assert.equal(read.parameters[0].modifier,'params');
+  assert.deepEqual(keep.parameters.map(x=>x.type),['scoped[]','scoped<int>']);
+  assert.ok(methods.extensions[0].receiver.scoped);
+  assert.equal(methods.extensions[0].receiver.attributes[0].name,'Marker');
+});
+
+test('partial nested types remain separate across enclosing generic arities', () => {
+  const {classes} = parse(`
+    class Container { public partial class State { public int Id; } }
+    class Container<T> { public partial class State { public T Data; } }
+  `);
+  const nested = classes.filter(c=>c.declaringType === 'Container');
+  assert.deepEqual(nested.map(c=>c.fields.map(f=>f.name)),[['Id'],['Data']]);
+});

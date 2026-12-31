@@ -1,5 +1,6 @@
-import { Thrown } from '../runtime/errors.js';
+import { Thrown, exceptionBase, exceptionNames, exceptionTypeName, isException } from '../runtime/errors.js';
 import { isReference } from '../runtime/references.js';
+import { typeArguments } from '../runtime/types.js';
 
 const aliases = new Map(Object.entries({
   object:'Object', string:'String', int:'Int32', uint:'UInt32', short:'Int16', ushort:'UInt16',
@@ -13,16 +14,52 @@ const TypeCode = Object.freeze({
 const BindingFlags = Object.freeze({
   Default:0, IgnoreCase:1, DeclaredOnly:2, Instance:4, Static:8, Public:16, NonPublic:32, FlattenHierarchy:64
 });
-const systemNames = new Set([...Object.keys(TypeCode),...aliases.values(),
-  'Type','TypeCode','Enum','Array','ValueType','TimeSpan','Guid','Exception','Math','Console',
-  'ArgumentException','ArgumentNullException','ArgumentOutOfRangeException','FormatException',
-  'InvalidOperationException','NotImplementedException','NotSupportedException','IndexOutOfRangeException',
-  'DivideByZeroException','OverflowException','NullReferenceException','TimeoutException']);
+const systemNames = new Set([...Object.keys(TypeCode),...aliases.values(),...exceptionNames,
+  'Type','TypeCode','Enum','Array','ValueType','TimeSpan','Guid','Math','Console']);
 const read = value => ({get:()=>value});
 
-function className(cls) {
-  const nested = [cls.declaringType?.replaceAll('.','+'), cls.name].filter(Boolean).join('+');
-  return cls.namespace ? cls.namespace + '.' + nested : nested;
+const genericCollections = new Set([
+  'Dictionary','List','HashSet','KeyValuePair','IEnumerable','IEnumerator','IReadOnlyList',
+  'ICollection','IList','IReadOnlyCollection','IDictionary','IReadOnlyDictionary','ISet',
+  'Queue','Stack','Comparer','EqualityComparer','IComparer','IEqualityComparer'
+]);
+function genericNamespace(name) {
+  if (genericCollections.has(name)) return 'System.Collections.Generic';
+  if (name === 'Task' || name === 'ValueTask') return 'System.Threading.Tasks';
+  if (['Action','Func','Nullable','Tuple','ValueTuple','Predicate','EventHandler','IComparable','IEquatable'].includes(name))
+    return 'System';
+}
+
+function typeShape(raw,cls) {
+  if (!cls) {
+    const base = raw.split('<',1)[0];
+    const args = typeArguments(raw);
+    const name = aliases.get(base) ?? base.split('.').at(-1);
+    const namespace = base.includes('.') ? base.slice(0,base.lastIndexOf('.'))
+      : args.length ? genericNamespace(name) : systemNames.has(name) ? 'System' : null;
+    const params = args.map((_,i)=>args.length === 1 ? 'T' : 'T'+(i+1));
+    if (args.length === 2 && ['Dictionary','KeyValuePair','IDictionary','IReadOnlyDictionary'].includes(name))
+      params.splice(0,2,'TKey','TValue');
+    return {namespace:namespace ?? null,parts:[{name,args,params}]};
+  }
+  const parts = [];
+  for (let current=cls;current;current=current.enclosing) {
+    if (parts.length >= 128) throw new RangeError('Nested type limit');
+    const params = current.generic ?? [];
+    parts.unshift({name:current.name,params,args:current.closedTypes ?? []});
+    if (!current.enclosing && current.declaringType)
+      parts.unshift(...current.declaringType.split('.').map(name=>({name,params:[],args:[]})));
+  }
+  return {namespace:cls.namespace || null,parts};
+}
+
+function sourceName(shape,args = []) {
+  let offset = 0;
+  const nested = shape.parts.map(({name,params})=>{
+    if (!params.length) return name;
+    return name+'<'+params.map(()=>args[offset++] ?? '').join(',')+'>';
+  });
+  return [shape.namespace,...nested].filter(Boolean).join('.');
 }
 
 // Metadata is instance-local and derived from declarations and known CLR types.
@@ -30,6 +67,8 @@ function className(cls) {
 export function metadata(context = {}) {
   const {tick = () => {}, scriptType, lookupType, staticObject} = context;
   const cache = new Map(), declarations = new WeakMap(), codes = new WeakMap(), enumValues = new WeakMap();
+  const sourceNames = new WeakMap();
+  let descriptionDepth = 0;
   const Type = Object.freeze({GetTypeCode: value => value == null ? TypeCode.Empty : codes.get(value) ?? TypeCode.Object});
   const MethodBase = Object.freeze({
     GetCurrentMethod: () => Object.freeze({Name:context.currentMethod?.() ?? ''})
@@ -137,9 +176,12 @@ export function metadata(context = {}) {
         if (!(flags & (field.public ? BindingFlags.Public : BindingFlags.NonPublic))) continue;
         if (name !== undefined && name !== field.name &&
             (!(flags & BindingFlags.IgnoreCase) || name.toUpperCase() !== field.name.toUpperCase())) continue;
-        const type = describe(field.type,cls);
+        const declaringType = describe(cls);
+        const parameter = declaringType.IsGenericTypeDefinition &&
+          declaringType.GetGenericArguments().findLast(t=>t.Name === field.type);
+        const type = parameter || describe(field.type,cls);
         const info = {
-          Name:field.name, DeclaringType:describe(cls), IsStatic:!!field.static, IsPublic:!!field.public,
+          Name:field.name, DeclaringType:declaringType, IsStatic:!!field.static, IsPublic:!!field.public,
           GetValue(target) {
             tick();
             if (field.static) target = staticObject(declaring);
@@ -163,7 +205,13 @@ export function metadata(context = {}) {
   }
 
   function describe(type, owner) {
-    let raw = typeof type === 'string' ? type : type.name;
+    if (descriptionDepth >= 128) throw new RangeError('Metadata nesting limit');
+    descriptionDepth++;
+    try { return createDescriptor(type,owner); }
+    finally { descriptionDepth--; }
+  }
+  function createDescriptor(type, owner) {
+    let raw = typeof type === 'string' ? type : type.closedName ?? type.name;
     if (typeof type === 'string' && owner?.usings) {
       const prefix = raw.split(/[.<[?]/,1)[0];
       const alias = owner.usings.findLast(u=>u.alias === prefix);
@@ -172,23 +220,82 @@ export function metadata(context = {}) {
     const array = /\[,*\]$/.exec(raw);
     const suffix = /(?:\[,*\])+$/.exec(raw)?.[0] ?? '';
     const element = raw.slice(0,raw.length-suffix.length);
-    const declared = typeof type === 'object' ? type : aliases.has(element) ? undefined : lookupType?.(element,owner);
-    const cls = array ? undefined : declared;
-    const canonical = aliases.get(element) ?? element;
-    const basename = declared ? className(declared) : systemNames.has(canonical) ? 'System.' + canonical : canonical;
-    const fullname = basename + suffix;
-    const key = cls ?? fullname;
-    if (cache.has(key)) return cache.get(key);
-    const name = fullname.split(/[.+]/).at(-1);
+    if (element.endsWith('?')) {
+      const underlying = element.slice(0,-1);
+      return describe((describe(underlying,owner).IsValueType ? 'System.Nullable<'+underlying+'>' : underlying)+suffix,owner);
+    }
+    const cls = array ? undefined : typeof type === 'object' ? type :
+      aliases.has(element) ? undefined : lookupType?.(element,owner);
+    const item = array ? describe(element,owner) : null;
+    const shape = array ? null : typeShape(element,cls);
+    const names = shape?.parts.map(({name,params})=>name+(params.length ? '`'+params.length : ''));
+    const namespace = array ? item.Namespace : shape.namespace;
+    const name = array ? item.Name+suffix : names.at(-1);
+    const params = shape?.parts.flatMap(part=>part.params) ?? [];
+    const args = shape?.parts.flatMap(part=>part.args) ?? [];
+    const generic = params.length > 0;
+    const open = generic && !args.some(Boolean);
+    let argumentLength = 0;
+    const argumentsList = open ? [] : args.map(arg=>{
+      tick();
+      const argument = describe(arg,owner ?? cls);
+      if ((argumentLength += argument.FullName.length) > 65536) throw new RangeError('Metadata name limit');
+      return argument;
+    });
+    const basename = array ? item.FullName+suffix : [namespace,names.join('+')].filter(Boolean).join('.');
+    // This runtime has no assemblies. Preserve CLR nesting and arity without
+    // inventing assembly identities for the arguments of a constructed type.
+    const fullname = generic && !open ? basename+'['+argumentsList.map(t=>t.FullName).join(',')+']' : basename;
+    if (cache.has(fullname)) return cache.get(fullname);
+    const source = array ? sourceNames.get(item)+suffix : sourceName(shape,argumentsList.map(t=>sourceNames.get(t)));
+    if (source.length > 65536 || fullname.length > 65536) throw new RangeError('Metadata name limit');
     const isEnum = cls?.kind === 'enum' || fullname === 'System.TypeCode';
+    const isInterface = cls?.kind === 'interface' || (!cls && generic && /^I[A-Z]/.test(name) &&
+      (namespace === 'System' || namespace === 'System.Collections.Generic'));
     const primitiveCode = fullname === 'System.' + name && Object.hasOwn(TypeCode,name) ? TypeCode[name] : 1;
     const isPrimitive = primitiveCode >= 3 && primitiveCode <= 14 || ['System.IntPtr','System.UIntPtr'].includes(fullname);
     const isValue = isPrimitive || isEnum || cls?.kind === 'struct' || cls?.recordStruct ||
+      basename === 'System.Nullable`1' || basename === 'System.Collections.Generic.KeyValuePair`2' ||
       ['System.Decimal','System.DateTime','System.TimeSpan','System.Guid','System.Void'].includes(fullname);
+    const parameters = open ? params.map((label,position)=>Object.freeze({
+      Name:label, FullName:null, Namespace:namespace, IsGenericParameter:true,
+      IsGenericType:false, IsGenericTypeDefinition:false, ContainsGenericParameters:true,
+      GenericParameterPosition:position, get DeclaringType() { return descriptor; },
+      ToString:()=>label, GetGenericArguments:()=>[]
+    })) : [];
     const descriptor = Object.freeze({
-      Name:name, FullName:fullname, Namespace:fullname.includes('.') ? fullname.slice(0,fullname.lastIndexOf('.')) : null,
+      Name:name, FullName:fullname, Namespace:namespace,
       IsArray:!!array, IsEnum:isEnum, IsPrimitive:isPrimitive, IsValueType:isValue,
-      IsInterface:cls?.kind === 'interface', IsClass:!isValue && cls?.kind !== 'interface',
+      IsInterface:isInterface, IsClass:!isValue && !isInterface,
+      IsGenericType:generic, IsConstructedGenericType:generic && !open, IsGenericTypeDefinition:open,
+      IsGenericParameter:false, ContainsGenericParameters:array ? item.ContainsGenericParameters : open,
+      get GenericTypeArguments() { return argumentsList.slice(); },
+      get GenericTypeParameters() { return parameters.slice(); },
+      get DeclaringType() {
+        if (!cls?.declaringType) return null;
+        return describe(sourceName({...shape,parts:shape.parts.slice(0,-1)}),cls);
+      },
+      GetGenericArguments:()=>(open ? parameters : argumentsList).slice(),
+      GetGenericTypeDefinition() {
+        if (!generic) throw new Thrown({Name:'InvalidOperationException',Message:'Expected a generic type'});
+        return open ? descriptor : describe(sourceName(shape),cls);
+      },
+      MakeGenericType(...types) {
+        if (!open) throw new Thrown({Name:'InvalidOperationException',Message:'Expected a generic type definition'});
+        if (types.length === 1 && Array.isArray(types[0])) types = types[0];
+        if (types.length !== params.length) invalid('Wrong number of generic arguments');
+        const values = [];
+        let length = 0;
+        for (let i=0;i<types.length;i++) {
+          tick();
+          const value = Object.hasOwn(types,i) && types[i];
+          const arg = sourceNames.get(value);
+          if (!arg || value.ContainsGenericParameters || arg === 'System.Void') invalid('Expected a closed type');
+          if ((length += arg.length) > 65536) throw new RangeError('Metadata name limit');
+          values.push(arg);
+        }
+        return describe(sourceName(shape,values),cls);
+      },
       GetTypeInfo:()=>descriptor, AsType:()=>descriptor, ToString:()=>fullname, Equals:other=>other === descriptor,
       GetElementType:()=>array ? describe(raw.slice(0,-array[0].length),owner) : null,
       GetArrayRank:()=>array ? array[0].length-1 : 0,
@@ -201,15 +308,17 @@ export function metadata(context = {}) {
       GetEnumName:value=>Enum.GetName(descriptor,value),
       IsEnumDefined:value=>Enum.IsDefined(descriptor,value),
       get BaseType() {
-        if (fullname === 'System.Object' || cls?.kind === 'interface') return null;
+        if (fullname === 'System.Object' || isInterface) return null;
         if (isEnum) return describe('System.Enum');
         if (array) return describe('System.Array');
         if (isValue) return describe('System.ValueType');
-        if (!cls && fullname !== 'System.Exception' && fullname.endsWith('Exception')) return describe('System.Exception');
+        if (!cls && namespace === 'System' && exceptionBase(name)) return describe('System.'+exceptionBase(name));
         return describe(cls?.base ?? 'object',cls);
       }
     });
-    cache.set(key,descriptor);
+    cache.set(fullname,descriptor);
+    sourceNames.set(descriptor,source);
+    for (const parameter of parameters) codes.set(parameter,TypeCode.Object);
     if (cls) declarations.set(descriptor,cls);
     codes.set(descriptor,isEnum ? Type.GetTypeCode(describe(cls?.base ?? 'int',cls)) : primitiveCode);
     return descriptor;
@@ -229,13 +338,14 @@ export function metadata(context = {}) {
       }
     }
     if (key === 'GetType' && value != null) {
+      if (isException(value)) return read(()=>describe('System.'+exceptionTypeName(value)));
       if (codes.has(value)) return read(()=>describe('System.Type'));
       const actualArray = Array.isArray(value) && value[Symbol.for('csharp.arrayType')];
       if (actualArray) return read(()=>describe(actualArray));
       const inferred = typeof value === 'string' ? 'string' : typeof value === 'boolean' ? 'bool' :
         typeof value === 'number' ? Number.isInteger(value) ? 'int' : 'double' :
         value instanceof Date ? 'DateTime' : Array.isArray(value) ? 'object[]' : 'object';
-      const hint = receiverType?.replace(/\?$/,'');
+      const hint = /^(?:System\.)?Nullable<(.+)>$/.exec(receiverType)?.[1] ?? receiverType?.replace(/\?$/,'');
       return read(()=>describe(scriptType?.(value) ?? (hint && !['object','Object','System.Object','dynamic','var'].includes(hint)
         ? hint : inferred)));
     }

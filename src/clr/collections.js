@@ -2,12 +2,14 @@ import { deferred, integer, isArray, iterate, method, read } from './sequence.js
 import { makeKeySelector } from './keys.js';
 import { isReference } from '../runtime/references.js';
 import { stringComparerKey } from './system/strings.js';
+import { typeArguments } from '../runtime/types.js';
 
 const lists = new WeakSet();
 const setSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
 const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
 const stacks = new WeakMap();
 const views = new WeakSet();
+const legacyLists = new WeakSet();
 
 // Keep original key spelling in enumeration, even when lookup ignores case.
 function keyIndex(comparer, tick) {
@@ -90,13 +92,14 @@ class KeyedSet extends Set {
   clear() { this.#lookup.clear(); super.clear(); }
 }
 
-export function list(values) {
+export function list(values, legacy = false) {
   const result = Array.from(values);
   lists.add(result);
+  if (legacy) legacyLists.add(result);
   return result;
 }
 
-export function collections({ tick }) {
+export function collections({ tick, defaultValue = () => null }) {
   function contents(input) {
     if (typeof input === 'number') {
       integer(input); // Capacity is only a hint for JavaScript containers.
@@ -197,8 +200,11 @@ export function collections({ tick }) {
         }, key);
       }
       if (key === 'Keys' || key === 'Values') {
-        return read(Array.from(iterate(value, tick), pair => key === 'Keys' ? pair.Key : pair.Value));
+        const view = Array.from(iterate(value, tick), pair => key === 'Keys' ? pair.Key : pair.Value);
+        views.add(view);
+        return read(Object.freeze(view));
       }
+      const missing = () => defaultValue(typeArguments(context.receiverType ?? '')[1]);
       return method({
         Add(k, item) {
           if (k == null) throw new TypeError('Null dictionary key');
@@ -206,12 +212,12 @@ export function collections({ tick }) {
           prototype.set.call(value, k, item);
         },
         ContainsKey: k => prototype.has.call(value, k),
-        GetValueOrDefault: (k, fallback = null) =>
-          prototype.has.call(value, k) ? prototype.get.call(value, k) : fallback,
+        GetValueOrDefault: (k, fallback) =>
+          prototype.has.call(value, k) ? prototype.get.call(value, k) : fallback === undefined ? missing() : fallback,
         TryGetValue(k, output) {
           if (!isReference(output) || output.modifier !== 'out') throw new TypeError('Expected out argument');
           const exists = prototype.has.call(value, k);
-          output.set(exists ? prototype.get.call(value, k) : null);
+          output.set(exists ? prototype.get.call(value, k) : missing());
           return exists;
         }
       }, key);
@@ -235,7 +241,10 @@ export function collections({ tick }) {
       }, key);
     }
     return method({
-      Add(item) { value.push(item); },
+      Add(item) {
+        const index = value.push(item) - 1;
+        if (legacyLists.has(value)) return index;
+      },
       AddRange(source) {
         const items = source === value ? list(iterate(value, tick)) : iterate(source, tick);
         for (const item of items) value.push(item);
@@ -295,11 +304,24 @@ export function collections({ tick }) {
       ForEach(action) {
         for (const item of iterate(value, tick)) action(item);
       },
-      ToArray: () => Array.from(iterate(value, tick))
+      ToArray() {
+        const result = Array.from(iterate(value, tick));
+        const element = value[Symbol.for('csharp.elementType')] ?? typeArguments(context.receiverType ?? '')[0];
+        if (element) Object.defineProperty(result, Symbol.for('csharp.arrayType'), {value: element + '[]'});
+        return result;
+      }
     }, key);
   }
 
   return {
+    globals: {
+      CollectionExtensions: Object.freeze({
+        GetValueOrDefault(dictionary, key, fallback) {
+          if (!(dictionary instanceof Map)) throw new TypeError('Expected dictionary');
+          return member(dictionary, 'GetValueOrDefault').get()(key, fallback);
+        }
+      })
+    },
     classes: {
       List: input => list(contents(input)),
       Dictionary,

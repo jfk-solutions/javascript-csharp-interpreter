@@ -104,6 +104,8 @@ Register a wrapper by identity in `hostTypes`. List its concrete type first, fol
 
 The optional `hostConversions` map holds a converter for each wrapper. It receives the target type and either `'explicit'` or `'implicit'`. Return `undefined` to leave the value unchanged. The interpreter never automatically unwraps a property named `Value`.
 
+Arithmetic and comparisons request an implicit conversion to the other operand's scalar type. For example, `sensor.Value + 1` and `sensor.Value == 7` request `int` from the converter registered for `sensor.Value`. For two wrappers or a preferred numeric type, supply `hostScalarTypes: new WeakMap([[reading, 'double']])` alongside the converter. Increment and decrement default to `int`. Updates such as `sensor.Value++` write the scalar result to the host property. Use a setter to keep the original wrapper and its registrations.
+
 ```js
 import {
   CSharpInterpreter, arrayDimensions, createRectangularArray, createReference, isReference
@@ -202,6 +204,13 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult` and `WhenAll` |
 | `System.Timers` | `Timer` with `Elapsed`, `Start`, `Stop`, `AutoReset` and instance cleanup. The `onError` option receives uncaught timer errors. |
 | `System.Reflection` | In-memory descriptions of script types, fields and properties |
+| `System.Threading` | Cooperative cancellation, immediate event polling and single-threaded `Interlocked.Increment` |
+| `System.Collections`, `System.Collections.Specialized` | `ArrayList` and `NameValueCollection` |
+| `System.Collections.Concurrent`, `System.Collections.Immutable` | Queue and dictionary operations within one interpreter, nonblocking collection access and immutable dictionary snapshots |
+| `System.Diagnostics` | `Stopwatch` and `Debug.WriteLine` |
+| `System.ComponentModel`, `System.Drawing` | Property change arguments, invalid enum exceptions and selected named colors |
+
+Core types also include `Version` and `Uri`. URI parsing uses the JavaScript URL implementation and performs no network requests. Unusual schemes and file paths may differ from .NET. Pass `writeError` to capture `Console.Error` separately. It falls back to `write` and then the JavaScript error console. Exception stack traces contain script frames only.
 
 ### Compatibility limits
 

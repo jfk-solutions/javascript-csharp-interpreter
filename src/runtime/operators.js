@@ -1,5 +1,6 @@
 import { Thrown } from './errors.js';
 import { temporalBinary } from '../clr/system/dates.js';
+import { versionBinary } from '../clr/version.js';
 
 export function scalar(value) {
   if (value !== null && !['number','string','boolean'].includes(typeof value))
@@ -44,6 +45,8 @@ function delegate(op, a, b) {
 export function binary(op,a,b,format,integral = false) {
   const time = temporalBinary(op,a,b);
   if (time !== undefined) return time;
+  const version = versionBinary(op,a,b);
+  if (version !== undefined) return version;
   if (op === '==') return a === b;
   if (op === '!=') return a !== b;
   if (op === '+' && (typeof a === 'string' || typeof b === 'string'))

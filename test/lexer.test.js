@@ -22,6 +22,20 @@ test('escaped keywords stay identifiers and format controls do not change their 
   assert.deepEqual(words('// comment\u0085x\u2028// comment\u2029y'), ['x', 'y']);
 });
 
+test('Roslyn identifier character categories, escapes and source positions', () => {
+  const ids = ['\\u2164', '字\u0301', 'a\u203fb', 'क\u093e', '名٣'];
+  // Enclosing marks (Me) are not spacing or non-spacing identifier marks.
+  assert.throws(() => tokenize('a\u20dd'), SyntaxError);
+  assert.deepEqual(words(ids.join('\u001a')), ['@Ⅴ', '字\u0301', 'a\u203fb', 'का', '名٣']);
+  assert.deepEqual(words('@\\u0069f a\\uFEFFb @var \\U00000061bc'), ['@if', '@ab', '@var', '@abc']);
+  assert.deepEqual(tokenize('a\u200Db;'), [
+    { text: '@ab', index: 0 }, { text: ';', index: 3 }, { text: '', index: 4 },
+  ]);
+  for (const bad of ['\\u0040C', '\\u0031x', '𝒜', '\\U0001d49c', '\\uD800', '\\uDC00'])
+    assert.throws(() => tokenize(bad), SyntaxError, bad);
+  assert.deepEqual(stringParts('"\\U0001d49c"'), ['𝒜']);
+});
+
 test('UTF-8 suffix belongs to the literal only when adjacent and not interpolated', () => {
   assert.deepEqual(words('"x"U8 @"y"u8 """z"""u8 "x" u8 $"hi"u8'),
     ['"x"U8', '@"y"u8', '"""z"""u8', '"x"', 'u8', '$"hi"', 'u8']);
@@ -61,6 +75,39 @@ test('directive placement, balancing and skipped conditional syntax are validate
   ]) assert.throws(() => tokenize(bad), SyntaxError, bad);
 });
 
+test('Unicode directive boundaries and conditional symbols follow identifier spelling', () => {
+  assert.deepEqual(words('\ufeff#!/usr/bin/env dotnet\n#define\u001aΔ\n#if Δ\u001a&& true\nclass A {}\n#endif'),
+    ['class', 'A', '{', '}']);
+  assert.deepEqual(words('#define \\u0066alse\n#if \\u0066alse\nx\n#else\ny\n#endif'), ['y']);
+  assert.deepEqual(words('#define f\u200coo\n#if foo\nx\n#endif'), ['x']);
+  for (const bad of [
+    '#ifα\n#endif', '#if\\u0061\n#endif', '#regionα\n#endregion', '#define \\u0040A',
+    '#if false\n#define true\n#endif', '#if false\n#undef A B\n#endif',
+  ]) assert.throws(() => tokenize(bad), SyntaxError, bad);
+});
+
+test('line maps and nullable directives accept valid spans, targets and quoted paths', () => {
+  const directives = [
+    '#line 1', '#line 100 "https://example.invalid/source.cs" // mapped',
+    '#line (1, 1) - (1, 65536) 65536 "src.cs"', '#line (12,3)-(12,54) "src.cs"',
+    '#line hidden', '#line default', '#nullable disable warnings', '#nullable enable annotations',
+    '#nullable restore', '#if false', '#nullable invalid', '#line 0', '#endif',
+  ].join('\n');
+  assert.deepEqual(words(directives + '\nclass C {}'), ['class', 'C', '{', '}']);
+  for (const bad of [
+    '#line 0', '#line 2147483648', '#line default "file"', '#line 1"file"',
+    '#line (2,1)-(1,1) "file"', '#line (1,1)-(1,65537) "file"', '#line (1,2)-(1,1) "file"',
+    '#line (1,1)-(1,1) 0 "file"', '#line (1,1)-(1,1)', '#nullable', '#nullable enable ignored',
+  ]) assert.throws(() => tokenize(bad), SyntaxError, bad);
+});
+
+test('script reference syntax preserves quoted slashes and never resolves a reference', () => {
+  const script = '#!/usr/bin/env dotnet\n#r ""\n#load "https://example.invalid/a.csx" // test\nRun();';
+  assert.deepEqual(words(script), ['Run', '(', ')', ';']);
+  for (const bad of ['#r 123', '#load @"file.csx"', 'Run();\n#r "Example.dll"'])
+    assert.throws(() => tokenize(bad), SyntaxError, bad);
+});
+
 test('nested interpolation, quotes, alignment, formatting and escaped braces', () => {
   const text = '$"{{a}} {Get(\"name\", $\"{id}\"),-6:X2} {a /* } */ + 1}"';
   assert.deepEqual(words(text), [text]);
@@ -73,6 +120,18 @@ test('nested interpolation, quotes, alignment, formatting and escaped braces', (
   assert.deepEqual(stringParts("'\\''"), ["'"]);
 });
 
+test('interpolation recognizes formats and alignment only at the outer expression level', () => {
+  assert.deepEqual(stringParts('$"{x // comment, 3\n:N2}"'), [{ source: 'x // comment, 3', format: 'N2' }]);
+  assert.deepEqual(stringParts('$"{(global::System.String.Empty)} {x::mm}"'),
+    [{ source: '(global::System.String.Empty)' }, ' ', { source: 'x', format: ':mm' }]);
+  assert.deepEqual(stringParts('$$"""{{{(flag ? f(1,2) : 0),-5:X2}}}"""'),
+    ['{', { source: '(flag ? f(1,2) : 0)', alignment: -5, format: 'X2' }, '}']);
+  assert.deepEqual(stringParts('$"{x, Width + 2:000}"'), [{ source: 'x, Width + 2', format: '000' }]);
+  assert.deepEqual(stringParts('$@"{x:a\nb}"'), [{ source: 'x', format: 'a\nb' }]);
+  for (const bad of ['$$"""{{x:0}a}}"""', '$$"""{{x:"quoted"}}"""', '$"{\n#if true\nx\n#endif\n}"'])
+    assert.throws(() => tokenize(bad), SyntaxError, bad);
+});
+
 test('raw strings preserve backslashes and strip multiline indentation', () => {
   assert.deepEqual(stringParts('"""C:\\tmp\\"file" x"""'), ['C:\\tmp\\"file" x']);
   assert.deepEqual(stringParts('$$"""\n    {"a": {{n}}}\n      extra\n    """'),
@@ -80,6 +139,8 @@ test('raw strings preserve backslashes and strip multiline indentation', () => {
 });
 
 test('raw strings distinguish empty content lines, interpolation margins and mismatched whitespace', () => {
+  for (const margin of ['\u001a', '\ufeff', '\u00a0'])
+    assert.deepEqual(stringParts('"""' + margin + '\n' + margin + 'A\n' + margin + '"""'), ['A']);
   assert.deepEqual(stringParts('"""\n\n    """'), ['']);
   assert.deepEqual(stringParts('"""\r\n    a\r\n \r\n    """'), ['a\r\n']);
   assert.deepEqual(stringParts('$$"""\n   a{{b}}\n\n   """'), ['a', { source: 'b' }, '\n']);

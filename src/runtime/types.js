@@ -8,6 +8,21 @@ const aliases = new Map(Object.entries({
 }));
 const integers = new Set(['byte','sbyte','short','ushort','int','uint','long','ulong','nint','nuint']);
 const floating = new Set(['float','double','decimal']);
+// Only top-level dots separate namespaces and nested types.
+export function typePath(name) {
+  const parts = [];
+  let start = 0, depth = 0;
+  for (let i=0;i<=name.length;i++) {
+    const c = name[i];
+    if (i === name.length || !depth && c === '.') {
+      const segment = name.slice(start,i);
+      parts.push({name:segment.split('<',1)[0],args:typeArguments(segment)});
+      start = i+1;
+    } else if ('<(['.includes(c)) depth++;
+    else if ('>)]'.includes(c)) depth--;
+  }
+  return parts;
+}
 export function typeArguments(name) {
   const start = name.indexOf('<');
   if (start < 0) return [];

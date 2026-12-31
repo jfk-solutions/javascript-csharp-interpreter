@@ -73,11 +73,15 @@ export interface InterpreterOptions {
   };
   hostTypes?: Pick<WeakMap<object, readonly string[]>, 'get'>;
   hostConversions?: Pick<WeakMap<object, HostConverter>, 'get'>;
+  /** Preferred scalar type for operators on an explicitly convertible wrapper. */
+  hostScalarTypes?: Pick<WeakMap<object, 'int' | 'uint' | 'long' | 'ulong' | 'short' | 'ushort' |
+    'byte' | 'sbyte' | 'float' | 'double' | 'decimal' | 'bool' | 'string'>, 'get'>;
   onError?: (error: unknown) => void;
   symbols?: readonly string[];
   globals?: Record<string, unknown>;
   classes?: Record<string, (...args: any[]) => object>;
   write?: (text: string) => void;
+  writeError?: (text: string) => void;
   maxSteps?: number;
   maxDepth?: number;
 }

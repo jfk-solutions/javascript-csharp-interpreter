@@ -67,10 +67,27 @@ export function declarations(p) {
       do {
         if (take('new')) { expect('('); expect(')'); }
         else if (take('class')) take('?');
-        else if (take('allows')) { expect('ref'); expect('struct'); }
+        else if (peek() === 'allows' && peek(1) === 'ref') { next(); next(); expect('struct'); }
         else if (!take('struct') && !take('default')) type();
       } while (take(','));
     }
+  }
+
+  function parameterModifiers(close) {
+    let extension = false, scoped = false, modifier = null, readonly = false;
+    // Both "this ref" and "ref this" occur in extension signatures. A scoped
+    // modifier can also follow params, while "scoped[]" can be a type name.
+    while (true) {
+      if (!extension && take('this')) extension = true;
+      else if (!scoped && peek() === 'scoped' &&
+          (['this','ref','in','out','params','delegate','('].includes(peek(1)) ||
+           (p.identifier(peek(1)) && ![close,',','='].includes(peek(2))))) scoped = take('scoped');
+      else if (!modifier && ['in','out','ref','params'].includes(peek())) {
+        modifier = next();
+        readonly = modifier === 'ref' && take('readonly');
+      } else break;
+    }
+    return {extension,scoped,modifier,readonly};
   }
 
   function parameters(open = '(', close = ')') {
@@ -84,16 +101,12 @@ export function declarations(p) {
           parameters.push({name:'__arglist',type:'object[]',modifier:'params',attributes:attrs});
           break;
         }
-        let extension = take('this');
-        const scoped = ![close,',','='].includes(peek(2)) && take('scoped');
-        const modifier = ['in', 'out', 'ref', 'params'].includes(peek()) ? next() : null;
-        const readonly = modifier === 'ref' && take('readonly');
-        if (!extension && modifier) extension = take('this');
+        const flags = parameterModifiers(close);
         const paramType = type(), name = id();
         if (seen.has(name)) fail('Duplicate parameter');
         seen.add(name);
         params.push(name);
-        parameters.push({name,type:paramType,modifier,extension,scoped,readonly,attributes:attrs,
+        parameters.push({name,type:paramType,...flags,attributes:attrs,
           init:take('=') ? p.expression() : null});
       } while (take(','));
       expect(close);
@@ -186,11 +199,8 @@ export function declarations(p) {
     expect('extension');
     const generic = typeParameters();
     expect('(');
-    attributes();
-    take('scoped');
-    const modifier = ['in','ref'].includes(peek()) ? next() : null;
-    if (modifier === 'ref') take('readonly');
-    const receiver = {type:type(),name:peek() === ')' ? null : id(),modifier,extension:true};
+    const attrs = attributes(), flags = parameterModifiers(')');
+    const receiver = {type:type(),name:peek() === ')' ? null : id(),...flags,attributes:attrs,extension:true};
     expect(')');
     constraints();
     expect('{');
@@ -241,14 +251,18 @@ export function declarations(p) {
       const name = id();
       if (peek() === '<') {
         const start = mark();
-        if (peek(1) !== '[') {
-          const args = p.typeArgs();
-          if (take('.')) {
-            qualifier.push(name + '<' + args.join(',') + '>');
-            continue;
-          }
-          reset(start);
+        // Any type parameter can have an attribute, not just the first one.
+        // A constructed interface qualifier instead accepts type arguments.
+        let args;
+        try { args = p.typeArgs(); }
+        catch (error) {
+          if (!(error instanceof SyntaxError) || /limit/i.test(error.message)) throw error;
         }
+        if (args && take('.')) {
+          qualifier.push(name + '<' + args.join(',') + '>');
+          continue;
+        }
+        reset(start);
         return {name,generic:typeParameters(),explicitInterface};
       }
       if (!take('.') && !take('::')) return {name,generic:[],explicitInterface};
@@ -276,7 +290,7 @@ export function declarations(p) {
           let part = id();
           if (peek() === '<') part += '<' + p.typeArgs().join(',') + '>';
           parts.push(part);
-          expect('.');
+          if (!take('::')) expect('.');
         } while (peek() !== 'operator');
         explicitInterface = parts.join('.');
       }
@@ -333,11 +347,12 @@ export function declarations(p) {
     const result = kind === 'delegate' ? type() : null;
     const name = id(), generic = typeParameters(), bases = [];
     const declaringType = parent && [parent.declaringType,parent.name].filter(Boolean).join('.');
-    const cls = {kind,name,namespace,declaringType,generic,arity:generic.length,usings:visibleUsings,...metadata(flags),
+    const declaringArities = parent ? [...(parent.declaringArities ?? []),parent.arity] : [];
+    const cls = {kind,name,namespace,declaringType,declaringArities,generic,arity:generic.length,usings:visibleUsings,...metadata(flags),
       bases,base:null,fields:[],methods:[],
       static:flags.has('static'),partial:flags.has('partial'),closed:flags.has('closed'),recordStruct};
     classes.push(cls);
-    if (kind === 'union') unionCases(cls);
+    if (kind === 'union' && (peek() === '(' || !cls.partial)) unionCases(cls);
     const signature = kind !== 'union' && peek() === '(' ? parameters() : null;
     let initializer;
     if (take(':')) {
@@ -353,11 +368,10 @@ export function declarations(p) {
       cls.methods.push({name:'Invoke',result,...signature,refReturn,readonlyReturn,body:null});
       expect(';');
     } else if (kind === 'enum') {
-      enumBody(cls);
-      take(';');
+      if (!take(';')) { enumBody(cls); take(';'); }
     } else {
       if (signature) primaryConstructor(cls,signature,initializer);
-      if (!['record','union'].includes(kind) || !take(';')) {
+      if (!take(';')) {
         expect('{');
         while (!take('}')) member(cls);
         take(';');
@@ -381,14 +395,22 @@ export function declarations(p) {
         expect(';');
         continue;
       }
-      if (peek() === 'using' && !['(', 'var'].includes(peek(1)) &&
-          !(p.identifier(peek(1)) && p.identifier(peek(2)) && peek(3) === '=')) {
+      if (peek() === 'using' && peek(1) !== '(') {
+        const start = mark();
         next();
         const isStatic = take('static');
         const unsafe = take('unsafe');
         let alias;
         if (peek(1) === '=') { alias = id(); expect('='); }
         const directive = {name:type(),alias,static:isStatic,unsafe,namespace,global};
+        // A top-level using declaration has a declarator after its complete
+        // type, including type arguments and qualification.
+        if (root && !namespace && !classes.length && !alias && !isStatic && !global &&
+            p.identifier() && peek(1) === '=') {
+          reset(start);
+          topLevel.push(p.statement());
+          continue;
+        }
         usings.push(directive);
         visibleUsings.push(directive);
         expect(';');
@@ -415,6 +437,7 @@ export function declarations(p) {
     contents('',true);
     if (topLevel.length) classes.push({
       name:'Program',kind:'class',namespace:'',usings:visibleUsings,fields:[],base:null,bases:[],
+      partial:true,generic:[],arity:0,declaringArities:[],
       methods:[{name:'Main',result:'object',static:true,params:[],parameters:[],
         body:{kind:'block',items:topLevel,async:containsAwait(topLevel)}}],
     });
@@ -442,11 +465,12 @@ function mergePartials(classes) {
   const partials = new Map();
   const merged = classes.filter(cls => {
     if (!cls.partial) return true;
-    const key = [cls.namespace,cls.declaringType,cls.name,cls.generic.length].join(':');
+    const key = [cls.namespace,cls.declaringType,cls.declaringArities,cls.name,cls.generic.length].join(':');
     const first = partials.get(key);
     if (!first) { partials.set(key,cls); return true; }
     if (first.kind !== cls.kind) throw new SyntaxError('Conflicting partial declarations of ' + cls.name);
     first.base ??= cls.base;
+    if (cls.caseTypes) first.caseTypes = cls.caseTypes;
     first.bases.push(...cls.bases);
     first.fields.push(...cls.fields);
     first.methods.push(...cls.methods);
