@@ -1,4 +1,5 @@
 import { names } from './names.js';
+import { canonical,generics } from './generics.js';
 import { hostBindings,hostCall } from './host.js';
 import { getInvocationList } from './operators.js';
 import { library } from '../clr/index.js';
@@ -11,7 +12,9 @@ import { blocked, own, read, scope, cell, declare, hostReference, select, bind }
 
 export function instantiate(unit,className,options,extra) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
-  const {root,lookupType,namespace,expand,imports,fullName} = names(unit);
+  const {root,lookupType:definition,namespace,expand,imports,fullName} = names(unit);
+  const generic = generics(tick);
+  const lookupType = (name,owner)=>generic.close(definition(name,owner),name && expand(name,owner));
   const entry = root(className);
   const host = hostBindings();
 
@@ -61,7 +64,9 @@ export function instantiate(unit,className,options,extra) {
   function isType(value,name) {
     const info = objects.get(value);
     if (info) return simple(name) === 'object' || info.chain.some(c =>
-      c.name === simple(name) || c.bases.some(b=>simple(b) === simple(name)));
+      (c.name === simple(name) && (!c.closedTypes || !name.includes('<') ||
+        c.closedTypes.join(',') === typeArguments(name).map(canonical).join(','))) ||
+      c.bases.some(b=>b === name || !name.includes('<') && simple(b) === simple(name)));
     if (value == null) return false;
     const allowed = hostTypes.get(value);
     if (allowed?.includes(name.replace(/\?$/,''))) return true;
@@ -73,7 +78,7 @@ export function instantiate(unit,className,options,extra) {
   isType.hostTypes = hostTypes;
   isType.hostConversions = options.hostConversions;
   const execution = {tick,run,resume,capture,running:()=>depth>0,signal:lifetime.signal};
-  const clr = library({...execution,write,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
+  const clr = library({...execution,write,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     tag:(value,...types)=>runtimeTypes.set(value,types),
     defaultValue,staticObject,currentMethod:()=>currentMethod,
     scriptType:value=>objects.get(value)?.chain[0]},extra);
@@ -113,6 +118,7 @@ export function instantiate(unit,className,options,extra) {
   function invoke(receiver,methods,args,names,context = {}) {
     return run(()=>{
       if (context.types?.length) methods = methods.filter(m=>m.generic?.length === context.types.length);
+      methods = methods.map(m=>generic.method(m,context.types,args,names,p.scriptType));
       const selection = select(methods,args,names,isType,p.scriptType);
       const {method} = selection;
       context.type = method.result;
@@ -184,7 +190,7 @@ export function instantiate(unit,className,options,extra) {
     if (!['string','number'].includes(typeof key) || blocked.has(key))
       throw new Error('Unavailable member');
     const namespace = namespaceObjects.get(target);
-    if (namespace?.has(key)) return namespaceRef(namespace.get(key));
+    if (namespace?.has(key)) return namespaceRef(generic.specialize(namespace.get(key),context.types));
     const info = objects.get(target);
     if (context.index && (Array.isArray(target) || typeof target === 'string')) {
       if (!Number.isInteger(key) || key < 0 || key >= target.length) throw new RangeError('Index out of range');
@@ -199,6 +205,7 @@ export function instantiate(unit,className,options,extra) {
       }
       if (key === 'GetType') return read(()=>clr.describe(info.chain[0]));
     } else {
+      if (key === 'GetType' && target != null && own(target,key)) return hostReference(target,key,host);
       const ref = clr.member(target,key,context) ?? hostReference(target,key,host);
       if (ref) return ref;
     }
@@ -229,7 +236,7 @@ export function instantiate(unit,className,options,extra) {
   function reference(node,locals) {
     if (node.kind === 'index') return indexReference(node,locals);
     const key = node.name;
-    if (node.kind === 'member') return member(evaluate(node.target,locals),key);
+    if (node.kind === 'member') return member(evaluate(node.target,locals),key,{types:node.typeArgs});
     if (node.kind !== 'name' || blocked.has(key)) throw new Error('Unavailable member: ' + key);
     if (key === 'this') return read(locals.receiver);
     for (let frame=locals;frame;frame=frame.parent)
@@ -247,7 +254,7 @@ export function instantiate(unit,className,options,extra) {
     const path = expand(key,context);
     const nodeAtPath = namespace(path);
     if (nodeAtPath) return namespaceRef(nodeAtPath);
-    const type = lookupType(key,context);
+    const type = lookupType(node.typeArgs?.length ? key+'<'+node.typeArgs.join(',')+'>' : key,context);
     if (type) return read(staticObject(type));
     const alias = path.split('.').pop();
     if (own(clr.globals,alias)) return read(clr.globals[alias]);

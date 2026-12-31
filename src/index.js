@@ -1,5 +1,5 @@
 import { parse } from './parser.js';
-import { loadNamespaces } from './clr/index.js';
+import { captureEnvironment, loadNamespaces } from './clr/index.js';
 import { instantiate } from './runtime/instance.js';
 
 export { parse };
@@ -15,11 +15,12 @@ function limit(n, fallback) {
 }
 
 export class CSharpInterpreter {
-  constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, onError, symbols = [],
+  constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, onError, symbols = [], environment,
     hostTypes = new WeakMap(), hostConversions = new WeakMap() } = {}) {
     this.hostTypes = hostTypes;
     this.hostConversions = hostConversions;
     this.onError = onError;
+    this.environment = captureEnvironment(environment);
     this.symbols = [...symbols];
     this.globals = globals;
     this.classes = classes;

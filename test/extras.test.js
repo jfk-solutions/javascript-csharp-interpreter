@@ -187,3 +187,34 @@ test('in-memory SVG attribute updates preserve other markup and escape inserted 
   assert.throws(() => script.invoke('Render','<!DOCTYPE svg><svg/>','x'),/Invalid XML/);
   assert.throws(() => script.invoke('Load'),/Unavailable/);
 });
+
+test('XML name lookup resolves scoped prefixes and default namespaces, independent of attribute order',async () => {
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Xml.Linq;
+    class Test {
+      int Count(string text,string uri) {
+        XNamespace ns = uri;
+        return XDocument.Parse(text).Descendants(ns + "circle").Length;
+      }
+      string Edit(string text) {
+        var doc = XDocument.Parse(text);
+        var ns = doc.Root.Name.Namespace;
+        var circle = doc.Root.Element(ns + "circle");
+        var label = circle.Attribute(XNamespace.Get("urn:labels") + "id");
+        label.Value = circle.Name.NamespaceName + "-" + circle.Attribute("id").Value;
+        return doc.ToString();
+      }
+      string Language(string text) => XDocument.Parse(text).Root.Attribute(XNamespace.Xml + "lang").Value;
+    }`);
+  const xml = '<svg xmlns="urn:one" xmlns:s="urn:one" xml:lang="de"><circle l:id="old" id="1" xmlns:l="urn:labels"/>' +
+    '<g xmlns:s="urn:two" xmlns=""><circle/><s:circle/></g><s:circle/><circle/></svg>';
+  assert.equal(script.invoke('Count',xml,'urn:one'),3);
+  assert.equal(script.invoke('Count',xml,'urn:two'),1);
+  assert.equal(script.invoke('Count',xml,''),1);
+  assert.equal(script.invoke('Language',xml),'de');
+  assert.equal(script.invoke('Edit',xml),xml.replace('"old"','"urn:one-1"'));
+  for (const malformed of [
+    '<a:circle/>','<circle p:id="1"/>','<circle xmlns:xml="invalid"/>',
+    '<circle a:id="1" b:id="2" xmlns:a="urn:a" xmlns:b="urn:a"/>',
+  ]) assert.throws(()=>script.invoke('Count',malformed,''),/XML/);
+});

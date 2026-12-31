@@ -176,6 +176,12 @@ try {
 
 ## Language and library coverage
 
+The [C# 15 fixture suite](test/syntax) checks parser acceptance and selected syntax tree structures. Run `npm run test:syntax` with the .NET 11 SDK to check the same inputs with Roslyn. The 22 valid fixtures exercise 247 of 250 concrete Roslyn node classes, including structured comments and directives. The other three appear in the malformed fixture. This inventory measures the diversity of the inputs. It cannot establish full grammar or execution compatibility.
+
+Closed script types such as `Box<int>` and `Box<string>` have separate static storage. Generic methods support explicit arguments and inference from common primitive, array and constructed types.
+
+Set `environment: { machineName: 'demo', platform: 'Unix' }` in the interpreter options to supply virtual values for `Environment.MachineName` and `Environment.OSVersion.Platform`. Reading either value without its corresponding option throws. The interpreter never queries the operating system. Windows platform names select CRLF for `Environment.NewLine`, `Console.WriteLine` and `StringBuilder.AppendLine`. The default is LF.
+
 The [parser](src/language) and [evaluator](src/runtime) implement a growing subset of modern C#. Parsing a construct does not guarantee full execution semantics or access to the APIs it references.
 
 | Area | Examples with execution support |

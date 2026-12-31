@@ -3,7 +3,7 @@ import { integer, isArray, itemAt } from './sequence.js';
 
 const limit = 1048576;
 
-function StringBuilder(initial = '', capacity = 0) {
+function StringBuilder(initial = '', capacity = 0, newLine = '\n') {
   integer(capacity, limit);
   let text = typeof initial === 'number' ? '' : format(initial);
   if (typeof initial === 'number') integer(initial, limit);
@@ -21,7 +21,7 @@ function StringBuilder(initial = '', capacity = 0) {
       text = text.slice(0, length).padEnd(length, '\0');
     },
     Append: value => append(format(value)),
-    AppendLine: value => append(format(value) + '\n'),
+    AppendLine: value => append(format(value) + newLine),
     AppendFormat: (...args) => append(composite(...args)),
     Remove(start, count) {
       integer(start, text.length);
@@ -112,9 +112,11 @@ function encoding(name, tick) {
   });
 }
 
-export function text({ tick = () => {} } = {}) {
+export function text({ tick = () => {}, environment } = {}) {
   const Encoding = Object.freeze(Object.fromEntries(
     ['ASCII', 'UTF8', 'Unicode', 'BigEndianUnicode', 'Latin1'].map(name => [name, encoding(name, tick)])
   ));
-  return { globals: { Encoding }, classes: { StringBuilder } };
+  return { globals: { Encoding }, classes: {
+    StringBuilder: (initial,capacity)=>StringBuilder(initial,capacity,environment?.newLine)
+  } };
 }

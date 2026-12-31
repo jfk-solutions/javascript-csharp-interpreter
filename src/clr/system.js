@@ -6,6 +6,7 @@ import { isReference } from '../runtime/references.js';
 import { format, composite, strings, StringComparison, StringSplitOptions,
   MemoryExtensions, stringMember, newString, StringComparer } from './system/strings.js';
 import { random } from './system/random.js';
+import { captureEnvironment, environmentMembers, PlatformID } from './system/environment.js';
 
 export { format, composite };
 
@@ -67,19 +68,21 @@ const types = {
 };
 for (const type of Object.values(types)) Object.freeze(type);
 
-export function system({ write = text => console.log(text.replace(/\n$/, '')), tick = () => {} } = {}) {
+export function system({ write = text => console.log(text.replace(/\r?\n$/, '')), tick = () => {},
+  environment = captureEnvironment() } = {}) {
+  const Environment = environmentMembers(environment);
   function output(suffix, value, ...args) {
     const text = args.length ? composite(value, ...args) : format(value);
     write(text + suffix);
   }
   const Console = Object.freeze({
     Write: (...args) => output('', ...args),
-    WriteLine: (...args) => output('\n', ...args),
+    WriteLine: (...args) => output(Environment.NewLine, ...args),
   });
   const string = strings(tick);
   const makeString = (...args) => newString(tick, ...args);
   return {
-    globals: { ...types, Convert: conversions(tick), Console, String: string, string },
+    globals: { ...types, Convert: conversions(tick), Console, String: string, string, PlatformID, Environment },
     classes: { ...classes, String: makeString, string: makeString },
     member: (value, key) => member(value, key, tick),
   };

@@ -4,6 +4,63 @@ import { CSharpInterpreter } from '../src/index.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
 
+test('qualified closed types use canonical primitive aliases and respect shadowing', () => {
+  assert.equal(run(`
+    namespace N { class Box<T> { public static int N; public TItem Get<TItem>()=>default(TItem);
+      public T Read<T>()=>default(T); } }
+    class Test {
+      string Run(){
+        N.Box<int>.N=1; N.Box<string>.N=2;
+        var a=new N.Box<int>();
+        return $"{N.Box<System.Int32>.N} {N.Box<string>.N} {a.Read<string>() == null}";
+      }
+    }`),'1 2 True');
+});
+
+test('generic inference accounts for script objects and numeric widening', () => {
+  assert.equal(run(`
+    class Thing {}
+    class Wrapper<T> {}
+    class Test {
+      string Join<T>(T a,T b)=>typeof(T).Name;
+      string Item<T>(T x)=>typeof(T).Name;
+      string Inner<T>(Wrapper<Wrapper<T>> value)=>typeof(T).Name;
+      string Run()=>$"{Join(2.5,2)} {Item(new Thing())} {Inner(new Wrapper<Wrapper<bool>>())}";
+    }`),'Double Thing Boolean');
+});
+
+test('explicit host metadata can override the default object description', () => {
+  const e = new CSharpInterpreter({globals:{item:{GetType:()=>({FullName:'Controls.Button'})}}});
+  assert.equal(e.create('class Test { string Run()=>item.GetType().FullName; }').invoke('Run'),'Controls.Button');
+});
+
+test('closed generic classes isolate statics and retain runtime type arguments', () => {
+  assert.equal(run(`
+    class Box<T> {
+      static int created;
+      public T Value;
+      public Box(){created++;}
+      public static int Count=>created;
+      public string Type()=>typeof(T).Name;
+    }
+    class Test {
+      string Run(){
+        var a=new Box<int>(); var b=new Box<string>(); var c=new Box<int>();
+        object item=a;
+        return $"{a.Type()} {b.Type()} {Box<int>.Count} {Box<string>.Count} {a.Value} {item is Box<string>}";
+      }
+    }`),'Int32 String 2 1 0 False');
+});
+
+test('generic methods substitute explicit and inferred types independently', () => {
+  assert.equal(run(`
+    class Test {
+      T Empty<T>()=>default(T);
+      string What<T>(T value)=>typeof(T).Name;
+      string Run()=>$"{Empty<int>()} {What(3)} {What("hello")} {What<double>(1)}";
+    }`),'0 Int32 String Double');
+});
+
 test('computed properties, overloads, inheritance and named optional arguments', () => {
   assert.equal(run(`
     class Counter(int seed) {

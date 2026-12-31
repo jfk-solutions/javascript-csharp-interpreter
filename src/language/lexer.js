@@ -102,6 +102,11 @@ export function tokenize(source, predefined = []) {
         case 'endregion':
           if (regions.pop() !== branches.length) invalid('Unexpected #endregion', index);
           break;
+        case 'load': case 'r':
+          // Script references are syntax only. Never open a file or resolve a package.
+          if (active && (tokens.length || !/^\s*"[^"]+"\s*(?:\/\/.*)?$/.test(rest)))
+            invalid('Expected a quoted script reference before code',index);
+          break;
         case 'line': case 'nullable':
         case 'warning': case 'pragma': break;
         case 'error': if (active) invalid(arg || '#error', index); break;

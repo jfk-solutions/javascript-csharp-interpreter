@@ -5,6 +5,15 @@ import { format, system } from '../src/clr/system.js';
 import { stringComparerKey } from '../src/clr/system/strings.js';
 import { text } from '../src/clr/text.js';
 
+test('StringBuilder.AppendLine follows the configured platform', async () => {
+  const engine = new CSharpInterpreter({environment:{platform:'Win32NT'}});
+  const app = await engine.createAsync(`
+    using System.Text;
+    class App { string Run()=>new StringBuilder().AppendLine("first").AppendLine("second").ToString(); }
+  `,'App');
+  assert.equal(app.invoke('Run'),'first\r\nsecond\r\n');
+});
+
 const { globals, member } = system();
 const method = (value, name) => member(value, name).get();
 const { globals: { Encoding }, classes: { StringBuilder } } = text();

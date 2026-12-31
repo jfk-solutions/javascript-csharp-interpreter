@@ -1,4 +1,5 @@
 import {convert, simple} from './types.js';
+import {canonical} from './generics.js';
 import {isReference} from './references.js';
 
 export const blocked = new Set(['constructor','prototype','__proto__','caller','callee','arguments']);
@@ -51,28 +52,44 @@ const constantRanges = new Map(Object.entries({
   uint:[0,4294967295],ulong:[0,Number.MAX_SAFE_INTEGER],nuint:[0,4294967295]
 }));
 
-function argumentType(value,hint,scriptType) {
+// simple() deliberately returns the open type name for CLR dispatch. Binding
+// also needs the arguments, including those of nested constructed types.
+function bindingType(name) {
+  const start = name.indexOf('<');
+  if (start < 0) return simple(name);
+  return simple(name) + canonical(name.slice(start).replace(/\?$/,''));
+}
+
+function argumentType(value,hint,scriptType,isType) {
   const declared = hint?.type ?? (isReference(value) ? value.type : undefined);
-  if (declared && declared !== 'var' && declared !== 'dynamic') return simple(declared);
+  if (declared && declared !== 'var' && declared !== 'dynamic') return bindingType(declared);
   if (typeof value === 'string') return 'string';
   if (typeof value === 'boolean') return 'bool';
   if (typeof value === 'number') return !Number.isInteger(value) ? 'double'
     : value >= -2147483648 && value <= 2147483647 ? 'int' : 'long';
   if (value instanceof Date) return 'DateTime';
-  return scriptType?.(value)?.name;
+  const type = scriptType?.(value);
+  if (type?.closedTypes?.length) return bindingType(type.name+'<'+type.closedTypes.join(',')+'>');
+  if (type) return type.name;
+  const registered = isType.hostTypes?.get(value)?.[0];
+  if (registered?.includes('<')) return bindingType(registered);
 }
 
 // Lower ranks are better. Unknown wrapper types are opaque, so a host can
 // keep passing untyped objects to methods declared against its interfaces.
 function conversion(value,source,target,isType,declared) {
-  const type = simple(target);
+  const type = bindingType(target);
   const allowed = isType.hostTypes?.get(value);
   if (allowed?.includes(target.replace(/\?$/,'')))
     return allowed[0] === target.replace(/\?$/,'') ? 0 : 1;
+  // Distinct closed instantiations of the same generic type are not
+  // interchangeable. In particular, both may be backed by JS arrays.
+  if (source?.includes('<') && type.includes('<') && simple(source) === simple(type) &&
+      source !== type) return;
   if (value != null && typeof value === 'object' && type !== 'object' && type !== 'dynamic' &&
       !isType(value,target) && !source) {
     if (isType.hostConversions?.get(value)) return 2;
-    if (allowed || !/^(?:Action|Func|Task|ValueTask)$/.test(type)) return;
+    if (allowed || !/^(?:Action|Func|Task|ValueTask)$/.test(simple(target))) return;
   }
   const nullableSource = declared?.endsWith('?') && (widening.has(source) || source === 'bool' || source === 'DateTime');
   const nullableTarget = target.endsWith('?') && (widening.has(type) || type === 'bool' || type === 'DateTime');
@@ -129,12 +146,12 @@ function candidate(method,args,names,isType,scriptType) {
         target = target.endsWith('[]') ? target.slice(0,-2) : target.match(/<(.+)>$/)?.[1] ?? 'object';
       }
     }
-    const source = argumentType(value,hint,scriptType);
+    const source = argumentType(value,hint,scriptType,isType);
     if (method.generic?.includes(target) && source) target = source;
-    if (byRef && source && source !== simple(target)) return;
+    if (byRef && source && source !== bindingType(target)) return;
     const rank = byRef ? 0 : conversion(value,source,target,isType,hint?.type);
     if (rank == null) return;
-    conversions.push({rank,type:simple(target),implicitIn:readOnly && !mode});
+    conversions.push({rank,type:bindingType(target),implicitIn:readOnly && !mode});
     if (expanded) values[last].push(value);
     else values[index] = value;
     supplied.add(index);

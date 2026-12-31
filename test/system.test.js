@@ -260,3 +260,47 @@ test('Calendar methods cooperate with optional globalization metadata', async ()
     }`);
   assert.equal(script.invoke('Run'), true);
 });
+
+const environmentSource = `
+  using System;
+  class HostInfo {
+    string Name() => Environment.MachineName;
+    string Line() => System.Environment.NewLine;
+    bool Unix() => Environment.OSVersion.Platform == PlatformID.Unix;
+    int Platform() => (int)System.Environment.OSVersion.Platform;
+    void Print() => Console.WriteLine(Name());
+    object Invalid() => Environment.GetEnvironmentVariable("SECRET");
+    void Rename() { Environment.MachineName = "replacement"; }
+    void ChangePlatform() { Environment.OSVersion.Platform = PlatformID.Unix; }
+  }`;
+
+test('Environment exposes only configured virtual host properties and a portable newline', () => {
+  const script = new CSharpInterpreter().create(environmentSource);
+  assert.equal(script.invoke('Line'), '\n');
+  assert.throws(() => script.invoke('Name'), /environment\.machineName/);
+  assert.throws(() => script.invoke('Unix'), /environment\.platform/);
+  assert.throws(() => script.invoke('Invalid'), /Unavailable/);
+  assert.throws(() => new CSharpInterpreter({environment:{machineName:42}}), /machineName/);
+  for (const platform of ['constructor', '__proto__', 'Linux', false, null])
+    assert.throws(() => new CSharpInterpreter({environment:{platform}}), /environment\.platform/);
+});
+
+test('Environment is immutable per interpreter and determines Console.WriteLine terminators', async () => {
+  const environment = { machineName: 'HMI-01', platform: 'Win32NT' };
+  const writes = [];
+  const windows = new CSharpInterpreter({environment, write: s => writes.push(s)});
+  environment.platform = 'Unix';
+  environment.machineName = 'HMI-02';
+  const first = windows.create(environmentSource);
+  const second = await new CSharpInterpreter({environment, write: s => writes.push(s)}).createAsync(environmentSource);
+  assert.equal(first.invoke('Unix'), false);
+  assert.equal(first.invoke('Platform'), 2);
+  assert.equal(first.invoke('Line'), '\r\n');
+  assert.equal(second.invoke('Unix'), true);
+  assert.equal(second.invoke('Platform'), 4);
+  assert.throws(() => first.invoke('Rename'), /Read-only/);
+  assert.throws(() => first.invoke('ChangePlatform'), /Read-only/);
+  first.invoke('Print');
+  second.invoke('Print');
+  assert.deepEqual(writes, ['HMI-01\r\n', 'HMI-02\n']);
+});

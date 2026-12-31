@@ -392,7 +392,7 @@ export function expressions(p) {
         return write(ref,checked(value,ref.type,locals));
       }
       case 'unary': {
-        if (node.op === '*' || node.op === '&') throw new Error('Unsafe memory access is unavailable');
+        if (node.op === '*' || node.op === '&' || node.op === 'unsafe') throw new Error('Unsafe memory access is unavailable');
         if (node.op === 'checked' || node.op === 'unchecked') {
           const inner = scope(locals);
           inner.checked = node.op === 'checked';

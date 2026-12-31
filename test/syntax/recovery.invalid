@@ -1,0 +1,7 @@
+#unknown
+class Broken
+{
+    public int ;
+    public int Property { invalid; }
+    public void M() { int value = 5 6; }
+}

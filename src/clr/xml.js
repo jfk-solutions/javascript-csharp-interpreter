@@ -5,9 +5,55 @@ const entities = new Map([['amp','&'],['lt','<'],['gt','>'],['quot','"'],['apos'
 const escapes = new Map([...entities].map(([key, value]) => [value, '&' + key + ';']));
 const limit = 1048576;
 const illegal = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u;
+const xmlUri = 'http://www.w3.org/XML/1998/namespace';
+const xmlnsUri = 'http://www.w3.org/2000/xmlns/';
 
 function invalid(message = 'Invalid XML') {
   throw new Thrown({Name:'XmlException', Message:message});
+}
+
+function namespace(uri) {
+  if (typeof uri !== 'string' || uri.includes('}') || illegal.test(uri)) invalid('Invalid XML namespace');
+  return uri ? '{' + uri + '}' : '';
+}
+
+function xname(NamespaceName,LocalName) {
+  return Object.freeze({
+    NamespaceName,LocalName,
+    get Namespace() { return namespace(NamespaceName); },
+    ToString: () => namespace(NamespaceName) + LocalName,
+  });
+}
+
+function named(key,expanded = false) {
+  if (typeof key !== 'string') invalid('Invalid XML name');
+  const end = expanded && key.startsWith('{') ? key.indexOf('}') : -1;
+  const uri = end < 0 ? '' : key.slice(1,end);
+  const local = key.slice(end+1);
+  if (illegal.test(uri) || !/^[\p{L}_][\p{L}\p{N}\p{M}_.-]*$/u.test(local)) invalid('Invalid XML name');
+  return xname(uri,local);
+}
+
+// Keep declarations local to the start tag. Prefixes resolve against ancestors
+// without copying the complete in-scope namespace map for each descendant.
+function declareNamespace(scope,prefix,uri) {
+  if (prefix === 'xmlns' || uri === xmlnsUri || (prefix === 'xml') !== (uri === xmlUri) ||
+      (prefix && !uri) || uri.includes('}')) invalid('Invalid XML namespace binding');
+  scope.bindings.set(prefix,uri);
+}
+
+function resolve(scope,key,isAttribute) {
+  const colon = key.indexOf(':');
+  if (colon === -1 && isAttribute) return xname('',key);
+  const prefix = colon === -1 ? '' : key.slice(0,colon);
+  const local = key.slice(colon+1);
+  if (prefix === 'xml') return xname(xmlUri,local);
+  if (prefix === 'xmlns' && isAttribute) return xname(xmlnsUri,local);
+  for (let frame = scope; frame; frame = frame.parent) {
+    if (frame.bindings.has(prefix)) return xname(frame.bindings.get(prefix),local);
+  }
+  if (prefix) invalid('Undeclared XML namespace prefix');
+  return xname('',local);
 }
 
 function decode(source) {
@@ -39,11 +85,13 @@ function parseDocument(source, tick) {
   function name() {
     return scan(/[\p{L}_][\p{L}\p{N}\p{M}_.-]*(?::[\p{L}_][\p{L}\p{N}\p{M}_.-]*)?/uy) ?? invalid();
   }
-  function attribute(key, start, raw) {
+  function attribute(Name, start, raw, initial) {
     const span = {start, end:start + raw.length, text:raw};
     spans.push(span);
-    let value = decode(raw.replace(/\r\n|[\r\n\t]/g,' '));
+    let value = initial;
     function SetValue(next) {
+      if (Name.NamespaceName === xmlnsUri || (!Name.NamespaceName && Name.LocalName === 'xmlns'))
+        invalid('Namespace declarations are read-only');
       if (!['string','number','boolean'].includes(typeof next)) invalid('Expected a scalar attribute');
       const string = String(next);
       if (string.length > limit) throw new RangeError('XML length limit exceeded');
@@ -55,15 +103,17 @@ function parseDocument(source, tick) {
       value = string;
       span.text = text;
     }
-    const Name = Object.freeze({LocalName:key.split(':').pop()});
     return Object.freeze({Name, get Value() { return value; }, set Value(v) { SetValue(v); }, SetValue});
   }
   function select(record, tag, direct, first = false) {
+    const filter = tag === undefined ? null : named(tag,true);
     const result = [];
     for (let i = record.index + 1; i < record.end; i++) {
       tick();
       const node = elements[i];
-      if ((!direct || node.depth === record.depth + 1) && (tag === undefined || node.tag === tag)) {
+      const {LocalName,NamespaceName} = node.element.Name;
+      if ((!direct || node.depth === record.depth + 1) &&
+          (!filter || (LocalName === filter.LocalName && NamespaceName === filter.NamespaceName))) {
         if (first) return node.element;
         result.push(node.element);
       }
@@ -87,15 +137,9 @@ function parseDocument(source, tick) {
       continue;
     }
     if (!scan(/</y) || (!stack.length && elements.length)) invalid();
-    const tag = name(), attributes = new Map();
-    const Name = Object.freeze({LocalName:tag.split(':').pop()});
-    const record = {tag,index:elements.length,end:elements.length + 1,depth:stack.length};
-    record.element = Object.freeze({
-      Name, Attribute: key => attributes.get(key) ?? null,
-      Descendants: key => select(record,key,false),
-      Elements: key => select(record,key,true),
-      Element: key => select(record,key,true,true),
-    });
+    const tag = name(), pending = new Map(), attributes = new Map();
+    const scope = {parent:stack.at(-1)?.scope, bindings:new Map()};
+    const record = {tag,scope,index:elements.length,end:elements.length + 1,depth:stack.length};
     elements.push(record);
     for (;;) {
       tick();
@@ -108,11 +152,33 @@ function parseDocument(source, tick) {
       }
       if (!spaces) invalid();
       const key = name();
-      if (attributes.has(key) || !scan(/\s*=\s*/y)) invalid();
+      if (pending.has(key) || !scan(/\s*=\s*/y)) invalid();
       const start = pos + 1;
       const quoted = scan(/"[^"<]*"|'[^'<]*'/y) ?? invalid();
-      attributes.set(key,attribute(key,start,quoted.slice(1,-1)));
+      const raw = quoted.slice(1,-1), value = decode(raw.replace(/\r\n|[\r\n\t]/g,' '));
+      pending.set(key,{start,raw,value});
+      if (key === 'xmlns') declareNamespace(scope,'',value);
+      if (key.startsWith('xmlns:')) declareNamespace(scope,key.slice(6),value);
     }
+    // Namespace declarations apply to the entire start tag, even attributes
+    // appearing earlier. Distinct prefixes can resolve to the same name.
+    for (const [key,{start,raw,value}] of pending) {
+      const Name = resolve(scope,key,true);
+      if (!attributes.has(Name.NamespaceName)) attributes.set(Name.NamespaceName,new Map());
+      const group = attributes.get(Name.NamespaceName);
+      if (group.has(Name.LocalName)) invalid('Duplicate XML attribute');
+      group.set(Name.LocalName,attribute(Name,start,raw,value));
+    }
+    record.element = Object.freeze({
+      Name:resolve(scope,tag,false),
+      Attribute(key) {
+        const {NamespaceName,LocalName} = named(key,true);
+        return attributes.get(NamespaceName)?.get(LocalName) ?? null;
+      },
+      Descendants: key => select(record,key,false),
+      Elements: key => select(record,key,true),
+      Element: key => select(record,key,true,true),
+    });
   }
   if (stack.length || !elements.length) invalid();
   return Object.freeze({
@@ -133,18 +199,6 @@ function parseDocument(source, tick) {
 
 export function xml({tick}) {
   const nodes = new WeakMap(), declarations = new WeakSet();
-  function namespace(uri) {
-    if (typeof uri !== 'string' || uri.includes('}') || illegal.test(uri)) invalid('Invalid XML namespace');
-    return uri ? '{' + uri + '}' : '';
-  }
-  function named(key,expanded = false) {
-    if (typeof key !== 'string') invalid('Invalid XML name');
-    const end = expanded && key.startsWith('{') ? key.indexOf('}') : -1;
-    const NamespaceName = end < 0 ? '' : key.slice(1,end);
-    const LocalName = key.slice(end+1);
-    if (illegal.test(NamespaceName) || !/^[\p{L}_][\p{L}\p{N}\p{M}_.-]*$/u.test(LocalName)) invalid('Invalid XML name');
-    return Object.freeze({LocalName,NamespaceName});
-  }
   function scalar(value) {
     if (!['boolean','string','number'].includes(typeof value)) invalid('Expected XML text or node');
     const text = String(value);
@@ -266,7 +320,7 @@ export function xml({tick}) {
   return {
     globals: {
       XDocument:Object.freeze({Parse:source => parseDocument(source,tick)}),
-      XNamespace:Object.freeze({Get:namespace,None:''}),
+      XNamespace:Object.freeze({Get:namespace,None:'',Xml:namespace(xmlUri),Xmlns:namespace(xmlnsUri)}),
     },
     convert(value,type) {
       if (typeof value !== 'string' || !['XNamespace','System.Xml.Linq.XNamespace'].includes(type)) return;

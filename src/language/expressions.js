@@ -267,7 +267,7 @@ export function expressions(p) {
       if (!arg.name) fail('Expected named expression');
       return literal(arg.name);
     }
-    if (take('checked') || take('unchecked')) {
+    if (take('unsafe') || take('checked') || take('unchecked')) {
       expect('(');
       const arg = expression();
       expect(')');

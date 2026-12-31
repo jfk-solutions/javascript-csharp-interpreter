@@ -65,6 +65,12 @@ export function hostEvent<T extends unknown[]>(
 ): object;
 export type HostConverter = (targetType: string, mode: 'explicit' | 'implicit') => unknown;
 export interface InterpreterOptions {
+  /** Virtual System.Environment values. Undefined machine and platform properties throw when accessed. */
+  environment?: {
+    machineName?: string;
+    /** Windows platforms use CRLF. Unspecified and other platforms use LF. */
+    platform?: 'Win32S' | 'Win32Windows' | 'Win32NT' | 'WinCE' | 'Unix' | 'Xbox' | 'MacOSX' | 'Other';
+  };
   hostTypes?: Pick<WeakMap<object, readonly string[]>, 'get'>;
   hostConversions?: Pick<WeakMap<object, HostConverter>, 'get'>;
   onError?: (error: unknown) => void;

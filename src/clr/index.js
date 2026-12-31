@@ -1,6 +1,7 @@
 import { system, format } from './system.js';
 import { array } from './array.js';
 import { metadata } from './metadata.js';
+export { captureEnvironment } from './system/environment.js';
 
 // Literal imports allow browser bundlers to split these namespaces. A script
 // cannot supply a URL or module specifier.
