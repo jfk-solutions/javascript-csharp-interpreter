@@ -92,6 +92,25 @@ test('list and property patterns, guards, spread, slice and throw expressions', 
   assert.equal(c.expr.expr.args[0].value,'xs');
 });
 
+test('array creation accepts nullable array elements before sized or initialized ranks',()=>{
+  const methods = parse(`
+    class C {
+      int[]?[] Sized(int n) => new int[]?[n];
+      string?[]?[] Strings() => new string?[]?[] { null, ["x"] };
+      int[]?[,] Grid() => new int[]?[,] { { null } };
+      (int,int)[]?[] Rows() => new (int,int)[]?[] { null };
+      int[][]?[] Nested() => new int[][]?[] { null };
+      int? Length() => new int[2][]?.Length;
+    }
+  `).classes[0].methods.map(m=>m.body.expr);
+  assert.deepEqual(methods.slice(0,5).map(e=>e.name),
+    ['int[]?[]','string?[]?[]','int[]?[,]','(int,int)[]?[]','int[][]?[]']);
+  assert.equal(methods[0].sizes[0].name,'n');
+  assert.equal(methods[1].init[1].items[0].value,'x');
+  assert.equal(methods[5].optional,true);
+  assert.equal(methods[5].target.name,'int[][]');
+});
+
 test('collection expressions can start either conditional branch', () => {
   const [m] = parse('class C { int[] M(bool b) => b ? [1] : []; }').classes[0].methods;
   assert.equal(m.body.expr.yes.items[0].value,1);

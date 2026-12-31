@@ -162,6 +162,14 @@ export function encodingClasses(tick = () => {}) {
   };
 }
 
+// A stream or converter must always charge its own interpreter's budget,
+// even if a trusted host passes an encoding created by another interpreter.
+export function localEncoding(value,tick) {
+  const info = instances.get(value);
+  if (!info) throw new TypeError('Expected encoding');
+  return info.tick === tick ? value : encoding(info.definition,tick,info.emitBom,info.strict);
+}
+
 export function encodings(tick = () => {}) {
   const lookup = new Map(), result = {};
   for (const definition of definitions) {
@@ -172,15 +180,8 @@ export function encodings(tick = () => {}) {
   }
   result.Default = encoding(definitions[1],tick,false);
   lookup.set(0,result.Default);
-  function local(value) {
-    // Conversion must always charge this interpreter's budget, even if a
-    // trusted host passes an encoding constructed by another interpreter.
-    const info = instances.get(value);
-    if (!info) throw new TypeError('Expected encoding');
-    return info.tick === tick ? value : encoding(info.definition,tick,info.emitBom,info.strict);
-  }
   result.Convert = (source,target,bytes,start,count) => {
-    return local(target).GetBytes(local(source).GetString(bytes,start,count));
+    return localEncoding(target,tick).GetBytes(localEncoding(source,tick).GetString(bytes,start,count));
   };
   result.GetEncoding = key => {
     const value = lookup.get(typeof key === 'string' ? key.toLowerCase() : key);

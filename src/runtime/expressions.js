@@ -73,6 +73,9 @@ export function expressions(p) {
   const evaluate = p.diagnostics ? located(evaluateNode) : evaluateNode;
   const {tick,reference,scope,invokeBody,construct,convert,isType,declare,member,format,defaultValue} = p;
   const rowTypes = new WeakMap();
+  // Anonymous projections can carry a declared type and a different boxed
+  // type for every property. Keep both out of the visible structural key.
+  const projectionTypes = new WeakMap();
 
   function stored(node,locals,expectedType,hint = {}) {
     const value = evaluate(node,locals,expectedType,hint);
@@ -242,13 +245,16 @@ export function expressions(p) {
   // lazy so a getter is evaluated for each assignment or Add, and not at all
   // for an empty initializer. Index arguments are evaluated once.
   function populate(receiver,items,locals,anonymous = false) {
+    const fields = anonymous && Object.create(null);
     for (const item of items ?? []) {
       tick();
       if (anonymous) {
         const value = receiver();
         const key = item.kind === 'assign' ? item.left.name : item.name;
         if (!key || Object.hasOwn(value,key)) throw new Error('Invalid anonymous member');
-        value[key] = evaluate(item.kind === 'assign' ? item.right : item,locals);
+        const hint = {};
+        value[key] = stored(item.kind === 'assign' ? item.right : item,locals,undefined,hint);
+        fields[key] = {type:hint.type,boxedType:hint.boxedType};
       } else if (item.kind === 'assign') {
         const {left,right} = item;
         if (right.kind === 'array' && right.initializer) {
@@ -271,6 +277,7 @@ export function expressions(p) {
         p.call(add,argumentsList(args,locals),args.map(arg=>arg.argName));
       }
     }
+    if (anonymous) projectionTypes.set(receiver(),fields);
   }
 
   const match = patterns(p,evaluate);
@@ -360,7 +367,13 @@ export function expressions(p) {
         if (typeof target === 'function' && node.name === 'Invoke') return finish(target);
         const spanMember = spanAccess(target,access.receiverType)?.member(node.name);
         if (spanMember) return finish(read(spanMember));
-        return finish(read(member(target,node.name,{...access,call:context.call,types:node.typeArgs ?? []})));
+        const value = read(member(target,node.name,{...access,call:context.call,types:node.typeArgs ?? []}));
+        const field = projectionTypes.get(target)?.[node.name];
+        if (field) {
+          context.type = field.type;
+          context.boxedType = field.boxedType;
+        }
+        return finish(value);
       }
       case 'new': {
         const type = node.name || expectedType;
@@ -433,6 +446,8 @@ export function expressions(p) {
           const value = stored(item,locals,fields[i]?.type,hint);
           const name = item.argName ?? (['name','member'].includes(item.kind) ? item.name : null);
           fields[i] ??= {type:hint.type,name};
+          if (['object','dynamic','ValueType'].includes(simple(fields[i].type)))
+            fields[i].boxedType = hint.boxedType ?? hint.type;
           return value;
         });
         return makeTuple(tuple,fields,p.copyValue);

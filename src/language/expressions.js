@@ -96,7 +96,7 @@ export function expressions(p) {
       return peek() === '[' ? tuple : null;
     }) ?? '' : ['{', '['].includes(peek()) ? '' : type({array:false, pointer:true});
     let sizes;
-    if (take('[')) {
+    while (take('[')) {
       sizes = [];
       let rank = 1;
       if ([',',']'].includes(peek())) {
@@ -108,6 +108,11 @@ export function expressions(p) {
       }
       name += '[' + ','.repeat(rank - 1) + ']';
       name = arraySuffix(name,false);
+      // In "new int[]?[n]" the first rank is part of the nullable
+      // element type. The size belongs to the rank after the question
+      // mark. A sized rank already completes the creation expression.
+      if (sizes.length || peek() !== '?' || peek(1) !== '[') break;
+      name += next();
     }
     const hasArgs = peek() === '(';
     const values = hasArgs ? args() : [];

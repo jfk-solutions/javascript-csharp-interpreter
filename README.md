@@ -375,7 +375,8 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Collections.Generic`, `System.Linq` | `List<T>`, `LinkedList<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`, `GroupBy`, `ToLookup`, `CountBy`, `AggregateBy`, `LeftJoin` and `RightJoin` |
 | `System.Text`, `System.Globalization` | `StringBuilder`, UTF-8, ASCII and `CultureInfo.InvariantCulture` |
 | `System.Text.Json`, `System.Text.RegularExpressions`, `System.Xml.Linq` | Selected `JsonSerializer` operations, bounded regex matching, splitting and replacement, in-memory `XDocument.Parse` and attribute updates |
-| `System.IO`, `System.Xml.Serialization` | `StringReader`, `StringWriter`, `IOException`, `InvalidDataException` and writing script objects with `XmlSerializer.Serialize`. No file access or XML deserialization |
+| `System.IO` | `MemoryStream`, `BinaryReader`, `BinaryWriter`, `StreamReader`, `StreamWriter`, `StringReader`, `StringWriter`, `IOException`, `EndOfStreamException`, `InvalidDataException`. In-memory data only |
+| `System.Xml.Serialization` | Write script objects with `XmlSerializer.Serialize` to a `StringWriter`. No XML deserialization |
 | `System.Net.Http`, `System.Net.NetworkInformation` | Text requests through a host callback and read-only interface snapshots supplied by the host |
 | `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult`, `WhenAll`, `WhenAny` and `TaskCompletionSource<T>` |
 | `System.Timers` | `Timer` with `Elapsed`, `Start`, `Stop`, `AutoReset` and instance cleanup. The `onError` option receives uncaught timer errors. |
@@ -459,6 +460,10 @@ For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ 
 The interpreter tracks primitive types in script-created `object[]` and `List<object>` containers. For example, `new object[] { 1, 1L }.OfType<long>().Count()` returns one. Unbox a value to its original type before converting it. For a boxed `long`, use `(int)(long)value`. Host callbacks still receive ordinary JavaScript values. Host-created numbers alone cannot communicate the original integer width.
 
 ### Compatibility limits
+
+The stream readers and writers accept a `MemoryStream` created in the same interpreter session. Pass an encoding and `leaveOpen` set to true to reuse a stream after disposing its reader or writer. A stream holds up to 1 MiB and the normal execution budget still applies. A supplied byte array provides fixed-size backing storage. The text reader decodes the remaining buffer on first access, so the stream position can advance ahead of the characters returned.
+
+`Task.WaitAsync` supports cancellation tokens, timeouts up to 2,147,483,647 milliseconds and combinations of both. Canceling a wait leaves the original task running. Custom time providers are unavailable.
 
 `RuntimeInformation` reads the supplied `environment` options only. For example, set `{ platform: 'Unix', osPlatform: 'Linux', osArchitecture: 'Arm64' }` to distinguish Linux from other Unix systems. Additional options include `processArchitecture`, `osDescription`, `runtimeIdentifier` and `frameworkDescription`. Unspecified details can throw on access. Layout calculations assume default packing of 8 bytes and ANSI characters. Explicit layouts and native memory operations are unavailable.
 

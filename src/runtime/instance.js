@@ -20,7 +20,7 @@ import {scriptAssignable} from './assignability.js';
 import {satisfiesConstraints} from './constraints.js';
 import {extensions} from './extensions.js';
 import {scriptValues} from './values.js';
-import {isTuple,makeTuple,tupleField,tupleFields} from './tuples.js';
+import {isTuple,makeTuple,tupleReference,tupleFields} from './tuples.js';
 import {conditions} from './conditions.js';
 import {dispatchTable} from './dispatch.js';
 
@@ -159,7 +159,16 @@ export function createSession(unit,options,extra,perEntry=true) {
     return copyValue(result,mode==='explicit' && !['object','dynamic'].includes(simple(type)) ? type : sourceType);
   }
   function local(frame,key,value,type,constant,elementType,sourceType) {
-    if (elementType) value = value.map((v,i)=>implicit(v,elementType,sourceType?.[i]));
+    if (elementType) {
+      value = value.map((v,i)=>implicit(v,elementType,sourceType?.[i]));
+      // Only expanded params need a fresh collection. Use the already loaded
+      // CLR factory so a script or host class named List is never invoked.
+      if (/^(?:System\.Collections\.Generic\.)?List<.*>\??$/.test(type) &&
+          own(clr.classes,'List') && !lookupType(type,frame.owner)) {
+        value = clr.classes.List(value);
+        runtimeTypes.set(value,[type]);
+      }
+    }
     return declare(frame,key,implicit(value,type,elementType ? undefined : sourceType),type,constant,coerce);
   }
   local.copyValue = copyValue;
@@ -417,9 +426,8 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (!['string','number'].includes(typeof key) || blocked.has(key))
       throw new Error('Unavailable member');
     if (isTuple(target) && typeof key === 'string') {
-      const field = tupleField(context.receiverType,key);
-      if (field && own(target,field.key))
-        return {...hostReference(target,field.key,host),type:field.type};
+      const field = tupleReference(target,context.receiverType,key);
+      if (field) return field;
     }
     const namespace = namespaceObjects.get(target);
     if (namespace) {

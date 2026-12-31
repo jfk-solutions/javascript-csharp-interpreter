@@ -155,7 +155,7 @@ export const catalog = [
     description:'Create read-only dictionaries from sequences of key-value pairs.',
     types:[
       type('ImmutableDictionary', 'CreateRange ToImmutableDictionary GetValueOrDefault'),
-      type('ImmutableDictionary<TKey, TValue>', 'Count Keys Values ContainsKey TryGetValue GetValueOrDefault GetEnumerator',
+      type('ImmutableDictionary<TKey, TValue>', 'Count Keys Values ContainsKey TryGetValue GetValueOrDefault GetEnumerator Add SetItem Remove Clear',
         'The indexer supports reads only.'),
     ],
   },
@@ -268,7 +268,7 @@ export const catalog = [
     types:[
       type('TaskCompletionSource<T>', 'Task SetResult TrySetResult SetException TrySetException SetCanceled TrySetCanceled', 'Also available without a type parameter. Supply one exception at a time.'),
       type('TaskCreationOptions','None RunContinuationsAsynchronously'),
-      type('Task', taskMembers + ' AsyncState CreationOptions Yield Delay Run WhenAll WhenAny Status',
+      type('Task', taskMembers + ' AsyncState CreationOptions Yield Delay Run WhenAll WhenAny WaitAsync Status',
         'Run and Delay accept cancellation tokens. WhenAny returns the first completed task. GetAwaiter exposes IsCompleted, GetResult, OnCompleted and UnsafeOnCompleted.'),
       type('TaskStatus', 'Created WaitingForActivation WaitingToRun Running WaitingForChildrenToComplete RanToCompletion Canceled Faulted'),
       type('ValueTask', taskMembers + ' AsTask', 'Uses the same promise representation as Task.'),
@@ -342,8 +342,15 @@ export const catalog = [
   },
   {
     name:'System.IO',
-    description:'Write text in memory and handle I/O errors. File, Directory and Path are unavailable.',
+    description:'Read and write text and binary buffers in memory. Streams accept local memory only. No filesystem access.',
     types:[
+      type('MemoryStream','CanRead CanSeek CanWrite Capacity Length Position GetBuffer ToArray Seek SetLength Read ReadByte Write WriteByte WriteTo CopyTo Flush Close Dispose','Synchronous operations on up to 1 MiB. Byte array constructors use fixed-size backing storage.'),
+      type('SeekOrigin','Begin Current End'),
+      type('BinaryReader','BaseStream PeekChar Read ReadByte ReadSByte ReadBytes ReadBoolean ReadInt16 ReadUInt16 ReadInt32 ReadUInt32 ReadInt64 ReadUInt64 ReadSingle ReadDouble ReadDecimal ReadChar ReadString Read7BitEncodedInt Read7BitEncodedInt64 Close Dispose'),
+      type('BinaryWriter','BaseStream Seek Write Write7BitEncodedInt Write7BitEncodedInt64 Flush Close Dispose'),
+      type('StreamReader','BaseStream CurrentEncoding EndOfStream Peek Read ReadBlock ReadLine ReadToEnd ReadAsync ReadBlockAsync ReadLineAsync ReadToEndAsync DiscardBufferedData Close Dispose'),
+      type('StreamWriter','BaseStream Encoding AutoFlush NewLine Write WriteLine Flush WriteAsync WriteLineAsync FlushAsync Close Dispose DisposeAsync'),
+      type('EndOfStreamException','Message InnerException ToString'),
       type('StringWriter','Encoding NewLine Write WriteLine Flush Close Dispose ToString GetStringBuilder'),
       type('StringReader','Peek Read ReadBlock ReadLine ReadToEnd ReadAsync ReadBlockAsync ReadLineAsync ReadToEndAsync Close Dispose'),
       type('IOException','Message InnerException ToString'),

@@ -295,6 +295,29 @@ var levels = from line in lines
 
 foreach (var (level, count) in levels.CountBy(s => s))
     Console.WriteLine($"{level,-6} {new string('█', count)} {count}");`
+  },
+  {
+    title: 'Binary round trip',
+    file: 'Packet.cs',
+    source: `using System;
+using System.IO;
+using System.Text;
+
+using var buffer = new MemoryStream();
+using (var writer = new BinaryWriter(buffer, Encoding.UTF8, true))
+{
+    writer.Write((ushort)42);
+    writer.Write("Oslo");
+    writer.Write(18.75m);
+}
+
+Console.WriteLine($"{buffer.Length} bytes");
+buffer.Position = 0;
+using var reader = new BinaryReader(buffer);
+var id = reader.ReadUInt16();
+var city = reader.ReadString();
+var temp = reader.ReadDecimal();
+Console.WriteLine($"#{id}  {city}  {temp} °C");`
   }
 ];
 

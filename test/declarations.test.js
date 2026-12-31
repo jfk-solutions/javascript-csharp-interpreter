@@ -621,6 +621,31 @@ test('contextual modifier pairs can still be an alias and a method name', () => 
   assert.deepEqual(type.methods.map(m=>[m.result,m.name]),[['async','partial'],['async','safe']]);
 });
 
+test('record and union can name members after a contextual type alias beside nested declarations', () => {
+  const [container,data,choice,named] = parse(`
+    using async = System.String;
+    partial class Container {
+      public async record(int x) => "ok";
+      public async union<T>(T value) => "ok";
+      public partial record Data(int Number);
+      public partial union Choice(int, string);
+    }
+    partial class Named {
+      public partial async record { get; }
+      public partial async record => "ok";
+      public async union = "ok";
+    }
+  `).classes;
+  assert.deepEqual(container.methods.map(m=>[m.name,m.result,m.generic]),[
+    ['record','async',[]],['union','async',['T']]
+  ]);
+  assert.deepEqual([data,choice].map(t=>[t.kind,t.declaringType,t.partial]),[
+    ['record','Container',true],['union','Container',true]
+  ]);
+  assert.deepEqual(named.fields.map(f=>[f.name,f.type]),[['record','async'],['union','async']]);
+  assert.ok(named.fields[0].get);
+});
+
 test('extension blocks allow semicolon bodies, trailing semicolons and extern accessor declarations', () => {
   const [type] = parse(`
     static class Extensions {

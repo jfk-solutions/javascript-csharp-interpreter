@@ -8,7 +8,7 @@ const groups = {
   'Core runtime': ['system','dates','encoding','json','math','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address'],
   'Collections & LINQ': ['arrays','collections','collections-decimal','collections-runtime','collections-namespaces','query','query-runtime'],
   'Async & host APIs': ['api','async','http','locations','interpreter','host','host-types','references','timers','network-information','session'],
-  'Text & I/O': ['io-errors','xml-serializer','virtual-files']
+  'Text & I/O': ['io-errors','xml-serializer','virtual-files','memory-stream','stream-text','binary-reader','binary-writer']
 };
 const files = Object.values(groups).flat().map(name=>'test/'+name+'.test.js');
 const counts = Object.fromEntries(Object.keys(groups).map(label=>[label,0]));

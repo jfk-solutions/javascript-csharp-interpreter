@@ -285,3 +285,30 @@ test('errors in nested interpolation expressions, alignments and raw text use ab
   errorAt(start + '"""\n    first\n \tx\n    """; }', ' \tx');
   errorAt(start + '"""\n text"""; }', '"""');
 });
+
+test('interpolation widths follow the integer parser beyond safe JS integers', () => {
+  const start = 'class C { string M() => ';
+  const literal = '$"{Get<A,B>(),18446744073709551615:X2}"';
+  const [part] = parse(start + literal + '; }').classes[0].methods[0].body.expr.parts;
+  assert.deepEqual(part.expr.types, ['A','B']);
+  assert.equal(part.alignment.value, 18446744073709551615n);
+  assert.equal(part.alignment.numericType, 'ulong');
+  assert.equal(part.format, 'X2');
+  assert.deepEqual(stringParts('$"{x,0}"'), [{source:'x', alignment:0}]);
+  errorAt(start + '$"{x,-18446744073709551616:D}"; }', '18446744073709551616');
+  errorAt(start + '$$"""{{x,18446744073709551616}}"""; }', '18446744073709551616');
+  errorAt(start + '$"{F<int,string>(1,$"{x,18446744073709551616}")}"; }', '18446744073709551616');
+});
+
+test('raw delimiter and multiline format errors identify the affected span', () => {
+  const start = 'class C { string M() => ';
+  for (const literal of ['"""unfinished', '"""\r\n text\r\n', '$$"""prefix {{x}}']) {
+    const source = start + literal;
+    errorAt(source, source.length);
+  }
+  errorAt(start + '$$"""prefix {{x} text"""; }', '{{x');
+  errorAt(start + '$$"""prefix {{{x} text"""; }', '{{{x');
+  errorAt(start + '$$$"""{{{x:0}} text"""; }', '{{{x');
+  errorAt(start + '$$"""prefix {{x:"quoted"}}"""; }', '{{x');
+  errorAt(start + '$"prefix {x,5:0\r\n1}"; }', ':0');
+});

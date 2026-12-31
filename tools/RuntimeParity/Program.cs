@@ -17,7 +17,7 @@ object[] fixtures = [
     new DecimalArithmetic(), new DecimalConversions(), new DecimalFormatting(), new UserConversions(),
     new GenericConstraints(), new StructValues(), new ExtensionMembers(), new ConditionalOperators(),
     new NullableOperators(), new QueryExpressions(), new Tuples(), new References(), new Deconstruction(),
-    new Dispatch(), new Patterns(), new Boxing(), new HotLoops()
+    new Dispatch(), new Patterns(), new Boxing(), new HotLoops(), new OverloadSelection()
 ];
 foreach (object fixture in fixtures)
 {

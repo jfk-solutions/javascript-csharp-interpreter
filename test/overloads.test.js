@@ -7,6 +7,68 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('expanded List params use fresh CLR lists and preserve ordinary list arguments',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Sample {
+      int Count(params List<int> values) => values.Count;
+      int Append(params List<int> values) { values.Add(4); return values.Count; }
+      string Describe<T>(params List<T> values) => typeof(T).Name + values.Count;
+      string Boxes(params List<object> values) => values[0].GetType().Name + values[1].GetType().Name;
+      int Rows(params List<int[]> values) => values.Count;
+      string Run() {
+        var existing = new List<int>() {1,2};
+        return $"{Count(1,2,3)},{Append()},{Append()},{Append(existing)},{existing.Count},"
+             + Describe(existing) + Describe(1U,2U) + Boxes(1U,1L) + Rows(new int[] {1,2});
+      }
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'3,1,1,3,3,Int323UInt322UInt32Int641');
+});
+
+test('open templates with missing inference bounds do not participate in overload selection',t=>{
+  const script = create(`
+    string Pick<T>(T value) => "T";
+    string Pick(object value) => "O";
+    string ArrayOrObject<T>(T[] data) => "A";
+    string ArrayOrObject(object data) => "O";
+    string Unused<T>(int value) => "I";
+    string Unused(long value) => "L";
+    string Run() => Pick(null) + Pick<string>(null) + ArrayOrObject(null)
+                 + ArrayOrObject((byte[])null) + Unused(1) + Unused<bool>(1);
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'OTOALI');
+});
+
+test('generic params infer declared array elements even for null and respect object casts',t=>{
+  const script = create(`
+    string Read<T>(params T[] args) => typeof(T).Name + (args == null ? "-" : args.Length.ToString());
+    string Run() {
+      uint[]? empty = null;
+      return Read((int[])null) + Read(empty) + Read((object)new int[] {1,2}) + Read((object)null);
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int32-UInt32-Object1Object1');
+});
+
+test('jagged params distinguish an expanded array element from a normal argument array',t=>{
+  const script = create(`
+    int Size(params int[][] rows) => rows == null ? -1 : rows.Length;
+    int Count<T>(params T[] rows) => rows == null ? -1 : rows.Length;
+    string Run() {
+      int[] row = new int[] { 1, 2 };
+      int[][] data = new int[][] { row,row };
+      return $"{Size(row)},{Size((int[])null)},{Size(data)},{Size((int[][])null)}"
+           + $",{Count<int[]>(row)},{Count<int[]>((int[])null)},{Count<int[]>(data)}";
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'1,1,2,-1,1,1,2');
+});
+
 test('object parameters retain numeric identity across casts, named arguments and forwarding', t=>{
   const script = create(`
     string Name(object value) => value.GetType().Name;

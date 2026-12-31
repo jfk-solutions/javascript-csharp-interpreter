@@ -2,6 +2,8 @@ import {cell} from './bindings.js';
 import {composite,compositeKinds} from './composites.js';
 import {simple} from './types.js';
 import {makeKeySelector} from './keys.js';
+import {tupleSlot} from './tuples.js';
+import {boxedAt,markBox} from './boxing.js';
 
 // Script value semantics use storage cells. Copying must not invoke accessors,
 // constructors, conversions or arbitrary host properties.
@@ -39,8 +41,14 @@ export function scriptValues(objects,lookupType,coerce,tick) {
     for (const key of Object.getOwnPropertyNames(value)) {
       if (key==='length') continue;
       const descriptor = Object.getOwnPropertyDescriptor(value,key);
-      if ('value' in descriptor) descriptor.value = copyValue(descriptor.value,undefined,depth+1);
+      const index = Number(key);
+      const slot = Number.isInteger(index) && tupleSlot(value,'Item'+(index+1));
+      if ('value' in descriptor) descriptor.value = copyValue(descriptor.value,slot?.type,depth+1);
       Object.defineProperty(result,key,descriptor);
+      if (slot) {
+        const boxed = boxedAt(value,index);
+        if (boxed) markBox(result,index,boxed);
+      }
     }
     return composite(result,'tuple');
   }

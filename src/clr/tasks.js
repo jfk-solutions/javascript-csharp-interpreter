@@ -259,12 +259,13 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
     let resolve, reject;
     const task = new Promise((ok,fail) => { resolve = ok; reject = fail; });
     const state = track(task);
-    function finish(status,value) {
+    function finish(status,value,boxedType) {
       if (!pending.delete(cancel)) return false;
       release?.();
       state.status = status;
       if (status === TaskStatus.RanToCompletion) {
         state.value = value;
+        if (boxedType) resultBoxes.set(task,boxedType);
         resolve(preserveTask(value));
       } else {
         state.error = value;
@@ -289,10 +290,12 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
     const {task,state,finish} = deferredTask();
     state.asyncState = hasState ? args[0] : null;
     state.options = options;
-    function TrySetResult(...values) {
+    function complete([hint],values) {
       if (values.length !== (item ? 1 : 0)) throw new TypeError('Invalid SetResult argument count');
-      return finish(TaskStatus.RanToCompletion,copyValue(values[0],item));
+      return finish(TaskStatus.RanToCompletion,copyValue(values[0],item),
+        boxes(item) ? hint?.boxedType ?? hint?.type : undefined);
     }
+    const TrySetResult = (...values)=>complete([],values);
     function TrySetException(exception) {
       return finish(TaskStatus.Faulted,failure(exception));
     }
@@ -302,11 +305,6 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
     }
     function check(success) {
       if (!success) throw new Thrown({Name:'InvalidOperationException',Message:'Task has already completed.'});
-    }
-    function complete([hint],values) {
-      const success = TrySetResult(...values);
-      if (success && boxes(item)) resultBoxes.set(task,hint?.boxedType ?? hint?.type);
-      return success;
     }
     const SetResult = (...values)=>check(TrySetResult(...values));
     withCallContext(TrySetResult,(_,hints,...values)=>complete(hints,values));
@@ -321,6 +319,8 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
     return source;
   });
   function taskList(args) {
+    if (args.length === 1 && args[0] == null)
+      throw new Thrown({Name:'ArgumentNullException',Message:'Expected a task sequence.'});
     const list = args.length === 1 && (Array.isArray(args[0]) || isDeferred(args[0])) ? args[0] : args;
     const values = [];
     for (const task of iterate(list,tick)) {
@@ -330,6 +330,46 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
       values.push(task);
     }
     return values;
+  }
+  // Only the wait is canceled. Release both losing registrations immediately
+  // even when a host promise never settles.
+  function waitAsync(task,state,timeout,token) {
+    tick();
+    let ms = -1;
+    if (controls.has(timeout) && token === undefined) token = timeout;
+    else {
+      if (!isTimeSpan(timeout)) throw new TypeError('Expected TimeSpan or CancellationToken');
+      ms = Math.trunc(timeout.TotalMilliseconds);
+      if (!Number.isInteger(ms) || ms < -1 || ms > 2147483647)
+        throw new Thrown({Name:'ArgumentOutOfRangeException',Message:'Invalid wait timeout.'});
+    }
+    const source = control(token);
+    if (state.status >= TaskStatus.RanToCompletion || ms === -1 && !source?.canCancel) return task;
+    if (source?.canceled) return canceled(token);
+    const timeoutError = () => new Thrown({Name:'TimeoutException',Message:'The operation has timed out.'});
+    if (ms === 0) return FromException(timeoutError().value);
+    if (ms > 0 && timers.size >= 64) throw new RangeError('Outstanding timer limit');
+    let handle;
+    const wait = deferredTask(() => {
+      if (handle !== undefined) {
+        clearTimeout(handle);
+        timers.delete(handle);
+      }
+      state.listeners.delete(complete);
+      source?.subscriptions?.delete(cancel);
+    });
+    function complete() {
+      wait.finish(state.status,state.status === TaskStatus.RanToCompletion ? state.value : state.error,
+        resultBoxes.get(task));
+    }
+    function cancel() { wait.finish(TaskStatus.Canceled,cancellation(tag,token)); }
+    (state.listeners ??= new Set()).add(complete);
+    source?.subscriptions?.add(cancel);
+    if (ms > 0) {
+      handle = setTimeout(()=>wait.finish(TaskStatus.Faulted,timeoutError()),ms);
+      timers.set(handle,()=>clearTimeout(handle));
+    }
+    return wait.task;
   }
   // Detach losing callbacks as soon as one task completes. Promise.race
   // would retain one callback per call on every unfinished input promise.
@@ -343,6 +383,42 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
     });
     function win(task) { outer.finish(TaskStatus.RanToCompletion,task); }
     for (const task of list) (states.get(task).listeners ??= new Set()).add(win);
+    return outer.task;
+  }
+  function WhenAll(...args) {
+    const values = taskList(args);
+    // Register once per distinct pending task, but preserve duplicates and
+    // input order in the result. A failure still waits for all other inputs.
+    const remaining = new Set(values.filter(task=>states.get(task).status < TaskStatus.RanToCompletion));
+    function collect() {
+      const fault = values.find(task=>states.get(task).status === TaskStatus.Faulted);
+      const failed = fault ?? values.find(task=>states.get(task).status === TaskStatus.Canceled);
+      if (failed) {
+        const {status,error} = states.get(failed);
+        return [status,error];
+      }
+      const output = values.map(task=>states.get(task).value);
+      for (let i=0; i<output.length; i++) {
+        const box = resultBoxes.get(values[i]);
+        if (box) markBox(output,i,box);
+      }
+      return [TaskStatus.RanToCompletion,output];
+    }
+    if (!remaining.size) {
+      const [status,value] = collect();
+      if (status === TaskStatus.RanToCompletion) return FromResult(value);
+      const failed = Promise.reject(value);
+      track(failed,status).error = value;
+      return failed;
+    }
+    const outer = deferredTask(()=>{
+      for (const task of remaining) states.get(task).listeners.delete(done);
+    });
+    function done(task) {
+      remaining.delete(task);
+      if (!remaining.size) outer.finish(...collect());
+    }
+    for (const task of remaining) (states.get(task).listeners ??= new Set()).add(done);
     return outer.task;
   }
   function awaiter(state,task,receiverType) {
@@ -379,7 +455,7 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
   }
   const Task = Object.freeze({
     CompletedTask: FromResult(),
-    FromResult, FromException, FromCanceled, WhenAny,
+    FromResult, FromException, FromCanceled, WhenAny, WhenAll,
     Yield: () => Promise.resolve(),
     Delay(delay,token) {
       tick();
@@ -426,27 +502,6 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
       });
       const state = track(task,TaskStatus.WaitingToRun);
       return task;
-    },
-    WhenAll(...args) {
-      const values = taskList(args);
-      if (!values.length) return FromResult([]);
-      // Unlike Promise.all, a fault does not complete WhenAll early.
-      const all = Promise.allSettled(values).then(results => {
-        const failed = results.find((item,index) => item.status === 'rejected' &&
-          states.get(values[index]).status === TaskStatus.Faulted);
-        if (failed) throw failed.reason;
-        const output = results.map(item => {
-          if (item.status === 'rejected') throw item.reason;
-          return taskValue(item.value);
-        });
-        for (let i=0; i<output.length; i++) {
-          const box = resultBoxes.get(values[i]);
-          if (box) markBox(output,i,box);
-        }
-        return output;
-      });
-      track(all);
-      return all;
     }
   });
   const ValueTask = Object.freeze({CompletedTask:Task.CompletedTask,FromResult,FromException,FromCanceled});
@@ -489,6 +544,7 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
       if (!(value instanceof Promise)) return;
       const state = track(value);
       switch (key) {
+        case 'WaitAsync': return {get:()=> (timeout,token)=>waitAsync(value,state,timeout,token),result:receiverType};
         case 'AsTask': return {get:()=>()=>value,result:receiverType?.replace('ValueTask','Task')};
         case 'GetAwaiter': return {get:()=>()=>awaiter(state,value,receiverType)};
         case 'ConfigureAwait': return {get:()=>()=>value,result:receiverType};

@@ -363,7 +363,7 @@ function scanString(source, index, depth, captureSpans = false) {
       if (count >= 2 * width) invalid('Ambiguous interpolation', i - count);
       value += '{'.repeat(count - width);
       if (value) pushText(i - width);
-      const hole = scanHole(source, i, width, depth + 1, raw, verbatim, captureSpans);
+      const hole = scanHole(source, i, width, depth + 1, raw, verbatim, captureSpans, i - count);
       parts.push(hole.part);
       i = hole.end;
     } else if (width && char === '}') {
@@ -377,7 +377,7 @@ function scanString(source, index, depth, captureSpans = false) {
       i += run.length;
     }
   }
-  invalid('Unterminated literal', index);
+  invalid('Unterminated literal', raw ? i : index);
 }
 
 function stripIndent(parts, starts, closing) {
@@ -415,7 +415,7 @@ function stripIndent(parts, starts, closing) {
 
 // Skip quoted literals, comments and nested argument lists before looking for
 // the optional alignment, format and closing brace of an interpolation.
-function scanHole(source, start, width, depth, raw, verbatim, captureSpans) {
+function scanHole(source, start, width, depth, raw, verbatim, captureSpans, opening) {
   const close = '}'.repeat(width);
   const stack = [];
   let i = start, commaAt, formatAt, format = '';
@@ -424,8 +424,11 @@ function scanHole(source, start, width, depth, raw, verbatim, captureSpans) {
       // Only a comma encountered outside comments and nested expressions
       // can start an alignment. Leave non-literal widths for the parser.
       const end = formatAt ?? i;
-      const alignment = commaAt !== undefined && /^\s*([+-]?\d+)\s*$/.exec(source.slice(commaAt + 1, end));
-      const boundary = alignment ? commaAt : end;
+      const literalWidth = commaAt === undefined ? null : /^\s*([+-]?\d+)\s*$/.exec(source.slice(commaAt + 1, end));
+      // Decimal widths that cannot be represented exactly by Number must
+      // go through the ordinary integer parser, including overflow checks.
+      const alignment = literalWidth ? Number(literalWidth[1]) : undefined;
+      const boundary = Number.isSafeInteger(alignment) ? commaAt : end;
       const fragment = source.slice(start, boundary).trimStart();
       const part = { source: trimCodeEnd(fragment) };
       if (!part.source) invalid('Empty interpolation', boundary);
@@ -433,10 +436,13 @@ function scanHole(source, start, width, depth, raw, verbatim, captureSpans) {
       if (captureSpans) Object.defineProperty(part, 'span', {
         value: { start: boundary - fragment.length, end: boundary },
       });
-      if (alignment) part.alignment = Number(alignment[1]);
+      if (boundary === commaAt) part.alignment = alignment;
       if (formatAt !== undefined) part.format = format;
       return { end: i + width, part };
     }
+    // At the outer level a shorter closing run cannot be part of the
+    // expression or format. Report the brace run that opened this hole.
+    if (!stack.length && source[i] === '}') invalid('Too few closing interpolation braces', opening);
     if (formatAt !== undefined) {
       if (!raw && !verbatim && source[i] === '\\') {
         const escape = readEscape(source, i, true);
@@ -446,8 +452,9 @@ function scanHole(source, start, width, depth, raw, verbatim, captureSpans) {
         format += '"';
         i += 2;
       } else {
-        if (source[i] === '{' || source[i] === '}' || source[i] === '"' ||
-            (!raw && !verbatim && newline.test(source[i]))) invalid('Invalid format', i);
+        if (raw && source[i] === '"') invalid('Unterminated interpolation', opening);
+        if (source[i] === '{' || source[i] === '"') invalid('Invalid format', i);
+        if (!raw && !verbatim && newline.test(source[i])) invalid('Newline in format', formatAt);
         format += source[i++];
       }
       continue;

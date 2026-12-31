@@ -67,7 +67,10 @@ export function declarations(p) {
   }
 
   function isContextualType(owner) {
-    if (kinds.has(peek(1)) || (peek() === 'partial' && constructorName(owner,1))) return false;
+    if (peek() === 'partial' && constructorName(owner,1)) return false;
+    // A contextual type keyword can also be the member name in
+    // "async record()" when async denotes a type. A nested declaration
+    // such as "partial record Item" instead has a type name after record.
     if (['.', '::', '<', '[', '?', '*', 'this', 'operator'].includes(peek(1))) return true;
     if (!p.identifier(peek(1))) return false;
     // "required partial (int X, int Y) P" has two modifiers, whereas

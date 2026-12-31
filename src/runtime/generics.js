@@ -284,8 +284,10 @@ export function generics(tick,declaring) {
     }
     function infer(formal,actual,cls) {
       if (!formal || !actual) return;
-      formal = nullableSyntax(formal);
-      actual = nullableSyntax(actual);
+      // Nullable array annotations do not change the rank or element type.
+      // Preserve nullable elements (e.g. int?[]) while stripping only []?.
+      formal = nullableSyntax(formal).replace(/\]\?/g,']');
+      actual = nullableSyntax(actual).replace(/\]\?/g,']');
       while (formal.endsWith(']')) {
         const start = formal.lastIndexOf('[');
         if (start < 0 || !actual.endsWith(formal.slice(start))) return;
@@ -314,10 +316,18 @@ export function generics(tick,declaring) {
         : template.parameters[rest ? Math.min(i,last) : i];
       if (!param) continue;
       let formal = param.type;
-      if (param.modifier === 'params' && (values.length > template.parameters.length || !Array.isArray(arg)))
-        formal = formal.endsWith('[]') ? formal.slice(0,-2) : typeArguments(formal)[0];
-      if (!formal) continue;
       const hint = hints?.[i]?.type ?? (isReference(arg) ? arg.type : undefined);
+      if (param.modifier === 'params') {
+        formal = formal.replace(/\?$/,'');
+        // A typed null array still contributes its declared element type.
+        // Conversely a cast to object hides an underlying JavaScript array.
+        const normal = hint && hint !== 'var' && hint !== 'dynamic'
+          ? formal.endsWith('[]') ? /\[\]\??$/.test(hint) : simple(hint) === simple(formal)
+          : Array.isArray(arg);
+        if (values.length > template.parameters.length || !normal)
+          formal = formal.endsWith('[]') ? formal.slice(0,-2) : typeArguments(formal)[0];
+      }
+      if (!formal) continue;
       const lambda = hints?.[i]?.lambda;
       if (lambda) {
         const args = typeArguments(formal);

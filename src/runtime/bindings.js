@@ -251,19 +251,30 @@ function elementType(type) {
   return type.endsWith('[]') ? type.slice(0,-2) : type.match(/<(.+)>$/)?.[1] ?? 'object';
 }
 
-// A params object[] can accept string[] directly via array covariance.
-// int[], an object cast and even a typed (string)null are single elements.
-function singleObjectArgument(target,declared,value,isType) {
+// A single array may itself be one expanded element. Resolve the normal
+// form first, including array covariance and typed nulls, before packing.
+function singleParamsElement(target,declared,value,isType) {
   const array = target.replace(/\?$/,'');
-  if (!array.endsWith('[]') || !objectSlot(elementType(array))) return false;
+  if (simple(array) === 'List' && array.endsWith('>')) {
+    if (declared && declared !== 'var' && declared !== 'dynamic')
+      return declared.endsWith(']') || simple(declared) !== 'List';
+    return Array.isArray(value) && !!value[arrayTag];
+  }
+  if (!array.endsWith('[]')) return false;
+  const element = elementType(array);
   if (declared && declared !== 'var' && declared !== 'dynamic') {
     const type = declared.replace(/\?$/,'');
-    return !type.endsWith('[]') || valueType(type.slice(0,-2),isType);
+    if (!type.endsWith('[]')) return true;
+    if (type === array) return false;
+    return !referenceElement(bindingType(type.slice(0,-2)),bindingType(element),isType);
   }
   return Array.isArray(value) && !isType(value,array,declared);
 }
 
 export function candidate(method,args,names,isType,scriptType) {
+  // An unclosed template did not acquire all its type arguments. It cannot
+  // compete with a real overload using an erased T as a catch-all.
+  if (method.generic?.length && !method.closedTypes) return;
   const params = method.parameters;
   const last = params.length - 1;
   const rest = params[last]?.modifier === 'params';
@@ -291,7 +302,7 @@ export function candidate(method,args,names,isType,scriptType) {
     if (!byRef && !readOnly && ['ref','out'].includes(param.modifier)) return;
     if (rest && index === last) {
       if (args.length > params.length || (value !== null && !Array.isArray(value)) ||
-          value === null && nullableSource || singleObjectArgument(target,declared,value,isType)) {
+          value === null && nullableSource || singleParamsElement(target,declared,value,isType)) {
         if (name) return;
         if (!expanded) values[last] = [];
         expanded = true;
@@ -299,7 +310,6 @@ export function candidate(method,args,names,isType,scriptType) {
       }
     }
     const source = argumentType(value,declared,scriptType,isType);
-    if (method.generic?.includes(target) && source) target = source;
     const type = bindingType(target);
     const nullableTarget = target.endsWith('?') && valueType(target,isType);
     if (byRef && source && (source !== type || nullableSource !== nullableTarget)) return;
@@ -443,11 +453,11 @@ export function bind(locals,selection,evaluate,define = declare) {
       const element = selection.expanded && modifier === 'params' && define !== declare ? elementType(type) : undefined;
       const source = selection.sourceTypes?.[i], boxes = selection.boxes?.[i];
       const ref = define(locals,name,value,type,false,element,source);
-      if (element && /\[\]\??$/.test(type)) {
+      if (element && (/\[\]\??$/.test(type) || simple(type) === 'List')) {
         // define() coerces the expanded elements into a fresh array. Store
         // metadata on that array, never on a caller's ordinary array argument.
         const array = ref.get();
-        Object.defineProperty(array,arrayTag,{value:type.replace(/\?$/,'')});
+        if (/\[\]\??$/.test(type)) Object.defineProperty(array,arrayTag,{value:type.replace(/\?$/,'')});
         if (objectSlot(element)) {
           for (let j=0;j<array.length;j++)
             if (array[j] != null) markBox(array,j,boxedType(boxes?.[j] ?? source?.[j]));

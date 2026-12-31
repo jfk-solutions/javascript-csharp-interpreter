@@ -444,3 +444,57 @@ test('multiple ranges, joins and continuations retain each boxed source type',as
     }
   `),[true,true,true,1]);
 });
+
+test('anonymous projections preserve declared and boxed fields through continuations and reordering',async ()=>{
+  assert.deepEqual(await report(`
+    int evaluations;
+    object Visit(object value) { evaluations++; return value; }
+    object Run() {
+      object[] rows = { 7,7L,7U };
+      var selected = from x in rows let item = new { Original=x, Copy=Visit(x) }
+                     where item.Original is long || item.Copy is uint
+                     orderby item.Copy is uint descending
+                     select new { item.Copy } into y select y.Copy;
+      var before = evaluations;
+      var first = selected.ToArray();
+      rows[1] = 7;
+      return new object[] { before, first is [uint,long], selected.Single() is uint, evaluations };
+    }
+  `),[0,true,true,6]);
+});
+
+test('boxed group and join keys use the actual primitive type and keep the first representative',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      object[] rows = { 1L,1,1L,'a',"a" };
+      var grouped = from x in rows let y = x group new { Value=y } by y into g
+                    orderby g.Count() descending
+                    select new { g.Key, Element=g.First().Value, Size=g.Count() };
+      var joined = from x in rows join y in rows on x equals y
+                   where y is long select new { x,y };
+      var keys = rows.GroupBy(x => x,(key,g) => key).ToArray();
+      return new object[] { grouped.Count(),grouped.First().Key is long,
+        grouped.First().Element is long,grouped.First().Size,joined.Count(),
+        joined.All(p => p.x is long && p.y is long),keys is [long,int,char,string] };
+    }
+  `),[4,true,true,2,4,true,true]);
+});
+
+test('tuple projections preserve boxed element types across copies, renamed fields and reassignment', async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      object[] rows = { 2L,2,'x',"x" };
+      var projected = (from x in rows let pair = (Value:x, Id:1U)
+                       where pair.Value is long || pair.Value is char
+                       orderby pair.Value is char descending select pair).ToArray();
+      var original = projected.Last();
+      (object Renamed,uint Other) copy = original;
+      bool before = copy.Renamed is long;
+      copy.Item1 = 2;
+      var first = projected.First();
+      first.Value = "x";
+      return new object[] { projected.Length,before,copy.Renamed is int,original.Value is long,
+        original.Id is uint,projected.First().Value is char,first.Item1 is string };
+    }
+  `),[2,true,true,true,true,true,true]);
+});

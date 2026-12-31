@@ -705,6 +705,88 @@ test('pending completion sources are bounded and disposed, completed sources fre
   await assert.rejects(waiting,/disposed/i);
 });
 
+test('Task.WaitAsync observes completion and releases timeouts without canceling the original task',async()=>{
+  const script = await threaded(`
+    async Task<int> Read() {
+      var source = new TaskCompletionSource<object>();
+      var token = new CancellationTokenSource();
+      var pending = source.Task.WaitAsync(token.Token);
+      var other = source.Task.WaitAsync(TimeSpan.FromSeconds(30),token.Token);
+      if (source.Task.WaitAsync(CancellationToken.None) != source.Task) return -1;
+      token.Cancel();
+      if (!pending.IsCanceled || !other.IsCanceled || source.Task.IsCompleted) return -2;
+      try { await pending; return -3; }
+      catch (TaskCanceledException e) { if (e.CancellationToken != token.Token) return -4; }
+      var success = source.Task.WaitAsync(TimeSpan.FromSeconds(30));
+      source.SetResult(5L);
+      if (!success.IsCompletedSuccessfully || success.Result is not long || (await success) is not long) return -5;
+      if (source.Task.WaitAsync(TimeSpan.Zero,token.Token) != source.Task) return -6;
+      return 1;
+    }
+    async Task<int> Timeout() {
+      var source = new TaskCompletionSource<int>();
+      var immediate = source.Task.WaitAsync(TimeSpan.Zero);
+      if (!immediate.IsFaulted) return -1;
+      try { await immediate; return -2; } catch (TimeoutException) {}
+      try { await source.Task.WaitAsync(TimeSpan.FromMilliseconds(1)); return -3; } catch (TimeoutException) {}
+      try { source.Task.WaitAsync(TimeSpan.FromMilliseconds(-2)); return -4; } catch (ArgumentOutOfRangeException) {}
+      source.SetResult(6);
+      return await source.Task;
+    }
+    async Task<int> Fault() {
+      var source = new TaskCompletionSource();
+      var wait = source.Task.WaitAsync(TimeSpan.FromSeconds(30));
+      source.SetException(new FormatException("bad"));
+      try { await wait; } catch (FormatException) { return 7; }
+      return -1;
+    }`);
+  try {
+    assert.equal(await script.invoke('Read'),1);
+    assert.equal(await script.invoke('Timeout'),6);
+    assert.equal(await script.invoke('Fault'),7);
+  } finally { script.dispose(); }
+});
+
+test('WaitAsync shares timer limits, recycles completed registrations and rejects outstanding waits on disposal',async()=>{
+  const script = await create(`
+    Task Pending() => new TaskCompletionSource().Task.WaitAsync(TimeSpan.FromSeconds(30));
+    void Many() {
+      for (int i=0; i<100; i++) {
+        var source = new TaskCompletionSource();
+        source.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        source.SetResult();
+      }
+    }
+    void Exhaust() { for (int i=0; i<65; i++) Pending(); }`);
+  const waiting = script.invoke('Pending');
+  try {
+    script.invoke('Many');
+    assert.throws(()=>script.invoke('Exhaust'),/Outstanding timer limit/);
+  } finally { script.dispose(); }
+  await assert.rejects(waiting,/disposed/i);
+});
+
+test('WhenAll publishes its terminal state synchronously, including duplicate inputs and late faults',async()=>{
+  const script = await threaded(`
+    async Task<int> Read() {
+      var a = Task.FromResult(1);
+      if (Task.WhenAll(a,a).Result.Length != 2) return -1;
+      var b = new TaskCompletionSource<int>();
+      var all = Task.WhenAll(b.Task,a,b.Task);
+      if (all.IsCompleted) return -2;
+      b.SetResult(7);
+      if (!all.IsCompletedSuccessfully || all.Result[2] != 7) return -3;
+      var end = new TaskCompletionSource<int>();
+      var failed = Task.WhenAll(Task.FromCanceled<int>(new CancellationToken(true)),end.Task);
+      if (failed.IsCompleted) return -4;
+      end.SetException(new FormatException());
+      if (!failed.IsFaulted) return -5;
+      try { await failed; } catch (FormatException) { return all.Result[0] + all.Result[1]; }
+      return -6;
+    }`);
+  assert.equal(await script.invoke('Read'),8);
+});
+
 test('WhenAny preserves the winning task identity and does not flatten nested results', async () => {
   const script = await create(`
     async Task<int> Read() {

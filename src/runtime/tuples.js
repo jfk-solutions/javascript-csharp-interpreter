@@ -1,7 +1,14 @@
 import {composite,compositeKinds} from './composites.js';
-import {typeArguments} from './types.js';
+import {simple,typeArguments} from './types.js';
+import {boxedAt,markBox} from './boxing.js';
 
 export const isTuple = value=>compositeKinds.get(value) === 'tuple';
+// A tuple copy shares the field accessors, but has independent positional
+// storage. Only accessors created here can supply field metadata.
+const slots = new WeakMap();
+export function tupleSlot(tuple,key) {
+  return slots.get(Object.getOwnPropertyDescriptor(tuple,key)?.get);
+}
 
 // The parser separates each element name from its type with a single space.
 // Split only top-level commas, preserving nested tuples and array ranks.
@@ -22,13 +29,37 @@ export function tupleField(type,key) {
   if (fields[index]) return {key:'Item'+(index+1),type:fields[index].type};
 }
 
+export function tupleReference(tuple,declared,key) {
+  const field = tupleField(declared,key);
+  const slot = tupleSlot(tuple,field?.key ?? key);
+  if (!slot) return;
+  const {index,copyValue} = slot;
+  const type = field?.type ?? slot.type;
+  const boxed = ['object','dynamic','ValueType'].includes(simple(type));
+  return {
+    type,
+    get:()=>tuple[index],
+    set(value,sourceType,boxedType) {
+      tuple[index] = copyValue(value,type);
+      if (boxed) markBox(tuple,index,boxedType ?? sourceType);
+    },
+    get boxedType() { return boxed ? boxedAt(tuple,index) : undefined; },
+    set boxedType(hint) { if (boxed) markBox(tuple,index,hint); }
+  };
+}
+
 export function makeTuple(items,fields,copyValue) {
-  fields.forEach(({type,name},i)=>{
+  fields.forEach(({type,name,boxedType},i)=>{
     // Access through this so copied property descriptors use the new storage.
     const access = {
       get() { return this[i]; },
-      set(value) { this[i] = copyValue(value,type); }
+      set(value) {
+        this[i] = copyValue(value,type);
+        markBox(this,i,undefined);
+      }
     };
+    slots.set(access.get,{index:i,type,copyValue});
+    if (boxedType) markBox(items,i,boxedType);
     Object.defineProperty(items,'Item'+(i+1),access);
     if (name && !/^Item\d+$/.test(name) && !(name in items))
       Object.defineProperty(items,name,access);

@@ -504,6 +504,87 @@ test('collections retain identity of script classes and opaque host values', asy
   assert.equal(instance.invoke('Identity'), host);
 });
 
+test('immutable updates preserve prior snapshots, comparer and generic metadata after Clear', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    using System.Collections.Immutable;
+    class Example {
+      string Pick(long x) => "long";
+      string Pick(int x) => "int";
+      string Run() {
+        var source = ImmutableDictionary.CreateRange<string,long>(
+          StringComparer.OrdinalIgnoreCase, new KeyValuePair<string,long>[0]);
+        var first = source.Add("Key", 1L);
+        var second = first.SetItem("KEY", 2L).SetItem("other", 3L);
+        var third = second.Remove("kEy");
+        var empty = third.Clear();
+        if (source.Count != 0 || first.Count != 1 || second.Count != 2 || third.Count != 1 || empty.Count != 0)
+          return "mutated";
+        if (!object.ReferenceEquals(first.Add("KEY",1L),first) ||
+            !object.ReferenceEquals(first.SetItem("key",1L),first) ||
+            !object.ReferenceEquals(first.Remove("unknown"),first) ||
+            !object.ReferenceEquals(empty.Clear(),empty)) return "identity";
+        var again = empty.Add("FINAL",4L);
+        if (again["final"] != 4L || third.ContainsKey("KEy")) return "comparer";
+        if (!third.TryGetValue("OTHER", out long number)) return "lookup";
+        try { first.Add("key", 8L); return "duplicate"; } catch (ArgumentException) {}
+        try { first.Remove(null); return "null"; } catch (ArgumentNullException) {}
+        return $"{first["key"]} {second["key"]} {number} {Pick(empty.GetValueOrDefault("none"))} {Pick(again["final"])}";
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), '1 2 3 long long');
+});
+
+test('immutable updates retain host key identity and boxed values without sharing mutable storage', async () => {
+  const instance = await new CSharpInterpreter({globals:{key:{},other:{}}}).createAsync(`
+    using System.Collections.Generic;
+    using System.Collections.Immutable;
+    class Example {
+      bool Run() {
+        var empty = ImmutableDictionary.CreateRange<object,object>(new KeyValuePair<object,object>[0]);
+        var first = empty.Add(key,2L);
+        var second = first.Add(other,2U);
+        var updated = second.SetItem(key,2U);
+        return first[key] is long && !first.ContainsKey(other) && second[key] is long &&
+          updated[key] is uint && updated.Remove(key)[other] is uint;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), true);
+});
+
+test('immutable updates copy struct fields, preserve custom equality and charge the step budget', async () => {
+  const source = `
+    using System.Collections.Generic;
+    using System.Collections.Immutable;
+    struct Cell { public int N; }
+    class Units : IEqualityComparer<int> {
+      public bool Equals(int x, int y) => x % 10 == y % 10;
+      public int GetHashCode(int x) => x % 10;
+    }
+    class Example {
+      int Run() {
+        var cell = new Cell { N = 1 };
+        var original = ImmutableDictionary.CreateRange<int,Cell>(new Units(), new KeyValuePair<int,Cell>[0]).Add(1,cell);
+        cell.N = 2;
+        var replaced = original.SetItem(11,cell);
+        var copy = replaced[21];
+        copy.N = 4;
+        return original[11].N * 10 + replaced[1].N;
+      }
+      int Grow() {
+        var d = ImmutableDictionary.CreateRange<int,int>(new KeyValuePair<int,int>[0]);
+        for (int i = 0; i < 80; i++) d = d.Add(i,i);
+        return d.Count;
+      }
+    }`;
+  const instance = await new CSharpInterpreter().createAsync(source, 'Example');
+  assert.equal(instance.invoke('Run'), 12);
+  assert.equal(instance.invoke('Grow'), 80);
+  const limited = await new CSharpInterpreter({maxSteps:3000}).createAsync(source, 'Example');
+  assert.throws(() => limited.invoke('Grow'), /Step limit/);
+});
+
 test('immutable indexers treat host objects and reserved names as data keys only', async () => {
   const k = {toString() { assert.fail('Unexpected key conversion'); }};
   const instance = await new CSharpInterpreter({globals:{k, other:{}}}).createAsync(`

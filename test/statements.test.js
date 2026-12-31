@@ -6,6 +6,67 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('using conditionals evaluate and dispose only the selected resource', () => {
+  const events = [];
+  const resource = name => ({ Dispose() { events.push(name); } });
+  const instance = script(`
+    void Run(bool pickLeft) {
+      using (pickLeft ? left : right) Log("body");
+      using (options.Enabled ? Open("selected") : Open("other")) {}
+      using (pickLeft ? selected = left : right) {}
+    }
+    IDisposable selected;`, {globals: {
+    left: resource('left'), right: resource('right'), options: { Enabled: true },
+    Log: event => events.push(event),
+    Open: name => { events.push("open"); return resource(name); }
+  }});
+  instance.invoke('Run',true);
+  instance.invoke('Run',false);
+  assert.deepEqual(events, [
+    'body','left','open','selected','left',
+    'body','right','open','selected','right'
+  ]);
+});
+
+test('await using distinguishes a nullable declaration from a conditional expression', () => {
+  const unit = new CSharpInterpreter().parse(`
+    class Sample {
+      async Task Run(bool active) {
+        await using (active ? await OpenAsync() : fallback) {}
+        await using (active ? providers[0] : fallback) {}
+        await using (active ? Resource<int>.Create() : fallback) {}
+        await using (Resource? selected = active ? left : right) {}
+      }
+    }`);
+  const [call, index, generic, declaration] = unit.classes[0].methods[0].body.items;
+  assert.equal(call.awaited,true);
+  assert.equal(call.resource.expr.yes.op,'await');
+  assert.equal(index.resource.expr.yes.kind,'index');
+  assert.equal(generic.resource.expr.yes.callee.target.typeArgs[0],'int');
+  assert.equal(declaration.resource.type,'Resource?');
+  assert.equal(declaration.resource.name,'selected');
+  assert.equal(declaration.resource.init.kind,'conditional');
+});
+
+test('contextual return types of generic local functions remain distinct from modifiers', () => {
+  const unit = new CSharpInterpreter().parse(`
+    class Sample {
+      void Run() {
+        static async Build<T>() => default;
+        [Marker] static scoped Read<[Marker] T>() => default;
+        safe Select<T,U>() where T : class => default;
+        async Task<T> Load<T>() => await Get<T>();
+      }
+    }`);
+  const [build, read, select, load] = unit.classes[0].methods[0].body.items;
+  assert.deepEqual([build.result,read.result,select.result],['async','scoped','safe']);
+  assert.deepEqual(build.modifiers,['static']);
+  assert.deepEqual(read.generic,['T']);
+  assert.deepEqual(select.generic,['T','U']);
+  assert.equal(load.result,'Task<T>');
+  assert.equal(load.body.async,true);
+});
+
 test('foreach and local copies retain the boxed types of equal scalar values', () => {
   const instance = script(`
     string Names() {

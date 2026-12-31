@@ -1,6 +1,10 @@
 import { makeException } from '../runtime/errors.js';
 import { stringWriter } from './string-writer.js';
 import { stringReader } from './string-reader.js';
+import { memoryStream } from './memory-stream.js';
+import { streamText } from './stream-text.js';
+import { binaryReader } from './binary-reader.js';
+import { binaryWriter } from './binary-writer.js';
 
 function constructorFor(name, fallback) {
   return (message, inner = null) => {
@@ -9,9 +13,15 @@ function constructorFor(name, fallback) {
   };
 }
 
-// The text reader and writer only operate on in-memory strings.
+// The module accepts local memory buffers only. No path or OS backends.
 export function ioErrors(context = {}) {
-  return { classes: {
+  const memory = memoryStream(context);
+  return { ...memory, classes: {
+    ...memory.classes,
+    ...streamText(context).classes,
+    BinaryReader:binaryReader(context),
+    BinaryWriter:binaryWriter(context),
+    EndOfStreamException: constructorFor('EndOfStreamException','Unable to read beyond the end of the stream.'),
     StringWriter: stringWriter(context),
     StringReader: stringReader(context),
     IOException: constructorFor('IOException','I/O error occurred.'),

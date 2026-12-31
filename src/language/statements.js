@@ -124,9 +124,21 @@ export function statements(p) {
   }
 
   function contextualModifier() {
-    return ['scoped','async','safe'].includes(peek()) &&
-      (['ref','static','unsafe','delegate','('].includes(peek(1)) ||
-        (identifier(peek(1)) && ![';', '=', ',', '(', 'in'].includes(peek(2))));
+    if (!['scoped','async','safe'].includes(peek())) return false;
+    if (['ref','static','unsafe','delegate','('].includes(peek(1))) return true;
+    if (!identifier(peek(1)) || [';', '=', ',', '(', 'in'].includes(peek(2))) return false;
+    // In "async F<T>()" async is the return type. In "async Task<T> F()"
+    // it modifies the function. Look only through the type parameter list.
+    if (peek(2) === '<') {
+      const start = mark();
+      next();
+      next();
+      const generic = attempt(localTypeParameters);
+      const functionName = generic && peek() === '(';
+      reset(start);
+      if (functionName) return false;
+    }
+    return true;
   }
 
   function localTypeParameters() {
@@ -208,6 +220,28 @@ export function statements(p) {
     if (items.every(item=>item.kind === 'expr'))
       return {kind:'expressions',items:items.map(item=>item.expr)};
     return items.length === 1 ? items[0] : {kind:'declarations',items};
+  }
+
+  function usingResource() {
+    const start = mark();
+    const resource = declaration();
+    if (!resource) return {kind:'expr',expr:expression()};
+    // A nullable declarator and a conditional can share the entire prefix
+    // "flag ? stream". Only the declaration can end at this closing paren.
+    if (peek() === ')' || !resource.type?.endsWith('?')) return resource;
+    const assignment = resource.init && peek() === ':';
+    const end = mark();
+    reset(start);
+    if (!assignment) return {kind:'expr',expr:expression()};
+    // The true branch was itself an assignment. Reuse its parsed initializer
+    // so nested lambdas containing other using statements are not reparsed.
+    const test = expression(3);
+    expect('?');
+    const left = {kind:'name',name:resource.name};
+    const yes = {kind:'assign',op:'=',left,right:resource.init};
+    reset(end);
+    expect(':');
+    return {kind:'expr',expr:{kind:'conditional',test,yes,no:expression()}};
   }
 
   function parseSwitch() {
@@ -294,7 +328,7 @@ export function statements(p) {
     }
     if (take('using')) {
       if (take('(')) {
-        const resource = declaration() ?? {kind:'expr',expr:expression()};
+        const resource = usingResource();
         expect(')');
         return {kind:'using',resource,body:statement(),awaited};
       }

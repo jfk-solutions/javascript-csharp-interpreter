@@ -10,6 +10,7 @@ import { keyedAggregates } from './linq-keyed.js';
 import { pairTypes } from './key-value-pair.js';
 import { boxedAt, markBox } from '../runtime/boxing.js';
 import { withCallContext } from '../runtime/host.js';
+import { simple } from '../runtime/types.js';
 
 const identity = item => item;
 const elementResults = new Set(['First','FirstOrDefault','Last','LastOrDefault',
@@ -144,6 +145,27 @@ export function linq(runtime) {
   const elementTypes = new WeakMap();
   const boxedQueries = new WeakMap();
   const lookups = new WeakMap();
+  const groupKeys = new WeakMap();
+  // Default equality distinguishes differently boxed scalars even when they
+  // share a JS representation. Custom comparers still see the original key.
+  function groupingKeys(comparison,comparer) {
+    const canonical = comparison.keys();
+    if (comparer != null) return canonical;
+    const typed = new Map();
+    return (value,insert,hint) => {
+      if (value == null || typeof value === 'object' ||
+          !['object','dynamic'].includes(simple(hint.declared))) return canonical(value,insert);
+      const type = simple(underlying(hint.type));
+      if (!type || type === 'object' || type === 'dynamic') return canonical(value,insert);
+      let byValue = typed.get(type);
+      if (!byValue) {
+        if (!insert) return;
+        typed.set(type,byValue = new Map());
+      }
+      if (insert && !byValue.has(value)) byValue.set(value,{});
+      return byValue.get(value);
+    };
+  }
   function index(target,key) {
     const lookup = lookups.get(target);
     if (lookup) return read(lookup.find(key) ?? lookup.empty);
@@ -177,15 +199,19 @@ export function linq(runtime) {
     const box = {};
     const preserve = project === identity || Object.getOwnPropertyDescriptor(project,resultType)?.value === 'identity';
     const output = preserve ? box : {};
-    selector = typedLambda(selector,{declared:element,box});
+    const keyHint = {};
+    selector = typedLambda(selector,{declared:element,box,output:keyHint});
     project = typedLambda(project,{declared:element,box,output:preserve ? undefined : output});
     for (const item of source(box)) {
       const selected = normalized(selector(item));
       if (skipNullKeys && selected == null) continue;
-      const key = canonical(copyValue(selected,keyType));
+      const declared = keyType ?? keyHint.declared;
+      const snapshot = copyValue(selected,declared);
+      const key = canonical(snapshot,true,keyHint);
       if (!groups.has(key)) {
         const members = [];
-        Object.defineProperty(members,'Key',{get:()=>copyValue(key,keyType)});
+        Object.defineProperty(members,'Key',{get:()=>copyValue(snapshot,declared)});
+        groupKeys.set(members,{declared,type:keyHint.type});
         if (groupType) elementTypes.set(members,groupType);
         groups.set(key,members);
       }
@@ -250,6 +276,10 @@ export function linq(runtime) {
       return;
     }
     if (!isSequence(value)) return pairTypes(value) && generic.member(value,key,context);
+    if (key === 'Key') {
+      const hint = groupKeys.get(value);
+      if (hint) return {type:hint.declared,boxedType:hint.type,get:()=>value.Key};
+    }
     const lookup = lookups.get(value);
     if (lookup) {
       if (key === 'Count' && !context.call) return read(lookup.groups.size);
@@ -322,11 +352,15 @@ export function linq(runtime) {
         lookups.set(lookup,{groups,find,empty:Object.freeze(typed([],groupType))});
         return lookup;
       }
-      const combine = result && typedLambda(result,keyType,groupType && 'IEnumerable<' + groupType + '>');
       const output = result ? context.types?.[2+args.length] ?? selectorType(result,keyType) : groupingType;
-      return typed(query(function* () {
-        for (const members of build(compare.keys()).values())
+      return typed(query(function* (box) {
+        const key = {};
+        const combine = result && typedLambda(result,{declared:keyType,box:key,output:box},
+          groupType && 'IEnumerable<' + groupType + '>');
+        for (const members of build(groupingKeys(compare,comparer)).values()) {
+          if (combine) Object.assign(key,groupKeys.get(members));
           yield combine ? copyValue(combine(members.Key,members),output) : members;
+        }
       }),output);
     }
 
@@ -490,18 +524,19 @@ export function linq(runtime) {
       return typed(query(function* (box) {
         const left = {}, right = {};
         const driving = reversed ? right : left, buffered = reversed ? left : right;
-        const select = typedLambda(key,{declared:driveType,box:driving});
+        const keyHint = {};
+        const select = typedLambda(key,{declared:driveType,box:driving,output:keyHint});
         const combine = typedLambda(project,{declared:element,box:left,output:box},
           grouped ? innerType && 'IEnumerable<'+innerType+'>' : {declared:innerType,box:right});
         let groups;
-        const canonical = comparison.keys();
+        const canonical = groupingKeys(comparison,comparer);
         const empty = Object.freeze(typed([],bufferType));
         for (const item of drive(driving)) {
           // Don't start the inner iterator until an outer item exists. An
           // ordinary join can stop immediately when there are no usable keys.
           groups ??= group(buffer,bufferKey,canonical,bufferType,identity,true,context.types?.[2]);
           if (mode === 'inner' && !groups.size) return;
-          const matches = groups.get(canonical(normalized(select(item)),false)) ?? empty;
+          const matches = groups.get(canonical(normalized(select(item)),false,keyHint)) ?? empty;
           if (grouped) yield combine(item, matches);
           else if (!matches.length && mode !== 'inner') {
             const missing = bufferType ? defaultValue(bufferType) : null;
