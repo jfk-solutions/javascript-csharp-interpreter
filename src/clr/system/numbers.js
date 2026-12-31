@@ -82,6 +82,13 @@ export const Convert = {
   ToChar: v => typeof v === 'string' ? parseChar(v) : String.fromCharCode(Convert.ToUInt16(v)),
 };
 
+const numericTypes = new WeakMap();
+export function numericConstant(target,key) {
+  const type = numericTypes.get(target);
+  if (type && Object.hasOwn(target,key) && typeof target[key] === 'number')
+    return {type,get:()=>target[key]};
+}
+
 for (const [alias, name, min, max] of [
   ['byte','Byte',0,255], ['sbyte','SByte',-128,127],
   ['short','Int16',-32768,32767], ['ushort','UInt16',0,65535],
@@ -96,6 +103,7 @@ for (const [alias, name, min, max] of [
   };
   const parse = v => checked(parseNumber(v, true));
   numbers[alias] = numbers[name] = { MinValue:min, MaxValue:max, ...parser(parse, 0) };
+  numericTypes.set(numbers[alias],alias);
   Convert['To' + name] = (v, radix) => {
     if (typeof v !== 'string') return checked(round(numeric(v)));
     if (typeof radix !== 'number' || radix === 10) return parse(v);
@@ -114,6 +122,7 @@ for (const [alias, name] of [['float','Single'], ['double','Double'], ['decimal'
     IsFinite: v => Number.isFinite(v), IsNaN: v => Number.isNaN(v), IsInfinity: v => Math.abs(v) === Infinity,
     IsPositiveInfinity: v => v === Infinity, IsNegativeInfinity: v => v === -Infinity,
   };
+  numericTypes.set(numbers[alias],alias);
   Convert['To' + name] = v => typeof v === 'string' ? parse(v) : narrow(numeric(v));
 }
 

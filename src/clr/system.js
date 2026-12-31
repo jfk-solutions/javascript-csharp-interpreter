@@ -1,6 +1,6 @@
 import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
   dateMember, newDate, temporalBinary, formatDate } from './system/dates.js';
-import { numbers, math, BitConverter, conversions } from './system/numbers.js';
+import { numbers, numericConstant, math, BitConverter, conversions } from './system/numbers.js';
 import { Thrown, exceptionNames, isException, makeException } from '../runtime/errors.js';
 import { isReference } from '../runtime/references.js';
 import { format, composite, strings, StringComparison, StringSplitOptions,
@@ -108,6 +108,6 @@ export function system({ write, writeError, tick = () => {},
   return {
     globals: { ...types, Convert: conversions(tick), Console, String: string, string, PlatformID, Environment },
     classes: { ...classes, String: makeString, string: makeString },
-    member: (value, key) => member(value, key, tick),
+    member: (value, key) => numericConstant(value,key) ?? member(value, key, tick),
   };
 }

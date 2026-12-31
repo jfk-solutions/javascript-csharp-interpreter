@@ -264,6 +264,8 @@ test('LINQ checks integer bounds, null unboxing and null arguments at the proper
         catch (ArgumentOutOfRangeException) { checks++; }
         try { new int[] { int.MaxValue, 1 }.Sum(); }
         catch (OverflowException) { checks++; }
+        try { new[] { Int32.MaxValue, 1 }.Sum(); }
+        catch (OverflowException) { checks++; }
         var cast = new object[] { 1, null }.Cast<int>();
         checks += cast.First();
         try { cast.Last(); }
@@ -273,7 +275,7 @@ test('LINQ checks integer bounds, null unboxing and null arguments at the proper
         return checks;
       }
     }`);
-  try { assert.equal(instance.invoke('Run'),5); }
+  try { assert.equal(instance.invoke('Run'),6); }
   finally { instance.dispose(); }
 });
 

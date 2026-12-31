@@ -2,7 +2,8 @@ import { patterns } from './patterns.js';
 import { isReference, referenceArgument } from './references.js';
 import { composite } from './composites.js';
 import { Thrown } from './errors.js';
-import { scalar, bounded, binary } from './operators.js';
+import { scalar, bounded } from './operators.js';
+import {checked,narrow,arithmeticResult,promotion} from './integral.js';
 
 const skipped = Symbol('null chain');
 const fromEnd = Symbol('from end');
@@ -11,22 +12,10 @@ const dimensions = Symbol.for('csharp.dimensions');
 const arrayType = Symbol.for('csharp.arrayType');
 const integralType = /^(?:s?byte|u?short|u?int|u?long|n?u?int|(?:System\.)?U?Int(?:16|32|64))$/;
 const arithmetic = new Set(['+','-','*','/','%','<<','>>','>>>','^','|','&']);
-const integerBounds = new Map([
-  ['sbyte',[-128,127]], ['byte',[0,255]], ['short',[-32768,32767]], ['ushort',[0,65535]],
-  ['int',[-2147483648,2147483647]], ['uint',[0,4294967295]]
-]);
 
-function checked(value,type,locals) {
-  const bounds = locals.checked && integerBounds.get(type);
-  if (bounds && typeof value === 'number' && !(value >= bounds[0] && value <= bounds[1]))
-    throw new Thrown({Name:'OverflowException',Message:'Arithmetic operation resulted in an overflow.'});
-  return value;
-}
-
-function commonType(left,right) {
+function commonType(left,right,node) {
   if (!integralType.test(left) || !integralType.test(right)) return;
-  for (const wide of ['ulong','long','uint']) if (left === wide || right === wide) return wide;
-  return 'int';
+  return promotion(node?.op,left,right,node?.left,node?.right);
 }
 
 function write(ref,value) {
@@ -393,8 +382,8 @@ export function expressions(p) {
         const left = {type:ref.type};
         const a = p.paired(old,rhs,left,right);
         const b = p.paired(rhs,a,right,left);
-        const value = binary(op,a,b,format,!!commonType(left.type,right.type));
-        return write(ref,checked(value,left.type,locals));
+        const value = arithmeticResult(op,a,b,format,commonType(left.type,right.type,node),locals);
+        return write(ref,narrow(value,left.type,locals));
       }
       case 'unary': {
         if (node.op === '*' || node.op === '&' || node.op === 'unsafe') throw new Error('Unsafe memory access is unavailable');
@@ -414,7 +403,7 @@ export function expressions(p) {
           context.type = ref.type;
           const previous = overloaded ? old : p.operand(old,context,'int');
           const next = overloaded ? overloaded.value : scalar(previous) + (node.op === '++' ? 1 : -1);
-          const value = write(ref,checked(next,context.type,locals));
+          const value = write(ref,narrow(next,context.type,locals));
           return node.postfix ? previous : value;
         }
         let value = evaluate(node.arg,locals,expectedType,context);
@@ -424,9 +413,13 @@ export function expressions(p) {
         if (overloaded) return overloaded.value;
         value = p.operand(value,context,node.op === '!' ? 'bool' : 'int');
         if (node.op === '!') { context.type = 'bool'; return !value; }
-        if (node.op === '-') return checked(-scalar(value),context.type,locals);
+        if (node.op === '-') {
+          if (context.type === 'uint') context.type = node.arg.kind === 'literal' && value === 2147483648 ? 'int' : 'long';
+          else if (['byte','sbyte','short','ushort'].includes(context.type)) context.type = 'int';
+          return narrow(-scalar(value),context.type,locals);
+        }
         if (node.op === '+') return +scalar(value);
-        if (node.op === '~') return ~scalar(value);
+        if (node.op === '~') return context.type === 'uint' ? ~scalar(value) >>> 0 : ~scalar(value);
         if (node.op === '^') return {[fromEnd]:offset(value,Number.MAX_SAFE_INTEGER)};
         throw new Error('Unsupported unary operator ' + node.op);
       }
@@ -444,9 +437,8 @@ export function expressions(p) {
         if (overloaded) return overloaded.value;
         a = p.paired(a,b,left,right);
         b = p.paired(b,a,right,left);
-        if (arithmetic.has(node.op)) context.type = commonType(left.type,right.type);
-        const result = binary(node.op,a,b,format,!!context.type);
-        return checked(result,context.type,locals);
+        if (arithmetic.has(node.op)) context.type = commonType(left.type,right.type,node);
+        return arithmeticResult(node.op,a,b,format,context.type,locals);
       }
       default: throw new Error('Unsupported expression ' + node.kind);
     }

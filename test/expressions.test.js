@@ -16,6 +16,21 @@ test('update operators, bitwise operations, integer division and explicit conver
   assert.equal(run('return (byte)0x1_ff;'),255);
 });
 
+test('32-bit arithmetic preserves low bits, signedness and expression results before assignment',()=>{
+  assert.equal(run('int x=int.MaxValue; return unchecked(x+1);'),-2147483648);
+  assert.equal(run('int x=int.MaxValue; return unchecked(x*x);'),1);
+  assert.equal(run('uint x=uint.MaxValue; return unchecked(x*x);'),1);
+  assert.equal(run('uint x=uint.MaxValue; return x >> 1;'),2147483647);
+  assert.equal(run('System.UInt32 x=uint.MaxValue; return x >> 1;'),2147483647);
+  assert.equal(run('uint x=uint.MaxValue; int y=1; return x+y;'),4294967296);
+  assert.equal(run('uint x=uint.MaxValue; return unchecked(x+1);'),0);
+  assert.equal(run('uint x=0; return ~x;'),4294967295);
+  assert.equal(run('byte x=255; return unchecked(++x);'),0);
+  assert.equal(run('int x=int.MinValue; try {return unchecked(x/-1);} catch (OverflowException) {return 9;}'),9);
+  assert.equal(run('int x=int.MinValue; return unchecked(-x);'),-2147483648);
+  assert.equal(run('int x=int.MaxValue; try {return checked(x*x);} catch (OverflowException) {return 9;}'),9);
+});
+
 test('checked and unchecked expressions enforce explicit numeric bounds',()=>{
   assert.equal(run('int x=256; return unchecked((byte)x);'),0);
   assert.equal(run('int x=256; try { return checked((byte)x); } catch (OverflowException) { return 7; }'),7);
