@@ -1,4 +1,6 @@
 import {scriptAssignable} from '../runtime/assignability.js';
+import {widening} from '../runtime/generics.js';
+import {simple} from '../runtime/types.js';
 
 // Only reflection can provide a constructor binding in this session.
 export function expressionNew(api) {
@@ -15,11 +17,11 @@ export function expressionNew(api) {
     }
     return args;
   }
-  function compatible(arg,type) {
-    if (arg.Type === type) return true;
-    if (arg.Type.IsValueType || type.IsValueType) return false;
+  function compatible(from,type) {
+    if (from === type) return true;
+    if (from.IsValueType || type.IsValueType) return false;
     if (type.FullName === 'System.Object') return true;
-    const actual = runtime.descriptorType(arg.Type), expected = runtime.descriptorType(type);
+    const actual = runtime.descriptorType(from), expected = runtime.descriptorType(type);
     return typeof actual==='object' && typeof expected==='object' &&
       scriptAssignable(actual,expected,runtime.lookupType);
   }
@@ -27,7 +29,7 @@ export function expressionNew(api) {
     const binding = runtime.constructorInfo(ctor);
     if (!binding || ctor.DeclaringType.ContainsGenericParameters || binding.owner.modifiers?.includes('abstract') ||
         binding.parameters.length !== args.length ||
-        !binding.parameters.every((type,i)=>compatible(args[i],type)))
+        !binding.parameters.every((type,i)=>compatible(args[i].Type,type)))
       throw error('Expected a matching script constructor');
     const node = make('New',typeName(ctor.DeclaringType),{Constructor:ctor,Arguments:list(args),Members:null});
     Object.assign(info(node),{constructorOwner:binding.owner,constructorParameters:binding.parameters.map(typeName)});
@@ -46,12 +48,40 @@ export function expressionNew(api) {
     if (!node.Constructor) throw error('A default value constructor takes no arguments');
     return construct(node.Constructor,argumentsOf([args]));
   };
-  api.sourceNew = (type,args)=>{
+  // Source calls can insert implicit conversions. The reflection overload
+  // Expression.New(ConstructorInfo, ...) requires a directly compatible tree.
+  function converts(from,to) {
+    if (from===to || to.FullName==='System.Object') return true;
+    if (!from.IsValueType || !to.IsValueType) return compatible(from,to);
+    if (from.IsEnum || to.IsEnum) return false;
+    return widening.get(simple(typeName(from)))?.has(simple(typeName(to)));
+  }
+  function better(left,right) {
+    let strict = false;
+    for (let i=0;i<left.length;i++) {
+      runtime.tick();
+      if (left[i]===right[i]) continue;
+      if (!converts(left[i],right[i])) return false;
+      if (!converts(right[i],left[i])) strict = true;
+    }
+    return strict;
+  }
+  api.sourceNew = (type,args,promote)=>{
     const owner = runtime.descriptorType(type);
     if (!owner) return;
     const ctor = typeof owner==='object' && type.GetConstructor(args.map(arg=>arg.Type));
     if (ctor) return construct(ctor,args);
     if (!args.length && type.IsValueType) return zero(type,owner);
+    if (!args.length || !promote || typeof owner!=='object') return;
+    const candidates = [];
+    for (const candidate of type.GetConstructors()) {
+      const {parameters} = runtime.constructorInfo(candidate);
+      if (parameters.length===args.length && parameters.every((p,i)=>converts(args[i].Type,p)))
+        candidates.push({candidate,parameters});
+    }
+    const selected = candidates.find(a=>candidates.every(b=>a===b || better(a.parameters,b.parameters)));
+    if (selected) return construct(selected.candidate,
+      args.map((arg,i)=>promote(arg,typeName(selected.parameters[i]))));
   };
   function New(source,...values) {
     const owner = runtime.descriptorType(source);

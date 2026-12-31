@@ -1003,6 +1003,7 @@
     "RewrittenParameter": "47",
     "StructInitializer": "89",
     "UnchangedUpdate": "True",
+    "WidenedConstructor": "6",
     "ZeroValue": "0"
   },
   "TreeCalls": {

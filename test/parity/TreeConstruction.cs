@@ -3,6 +3,15 @@ using System.Linq.Expressions;
 
 public class TreeConstruction
 {
+    public int WidenedConstructor()
+    {
+        Expression<Func<int, WideItem>> tree = x => new(x + 1);
+        var changed = (Expression<Func<int, WideItem>>)new ConstructionVisitor().Visit(tree);
+        var body = (NewExpression)changed.Body;
+        if (body.Arguments[0].Type != typeof(long)) return -1;
+        return changed.Compile()(4).Result;
+    }
+
     public int ZeroValue()
     {
         var creation = Expression.New(typeof(int));
@@ -136,6 +145,14 @@ public class TreeConstruction
         var item = changed.Compile()(4);
         return item.Seed * 10 + item.Count;
     }
+}
+
+public class WideItem
+{
+    public int Result;
+    public WideItem(long value) { Result = (int)value; }
+    public WideItem(double value) { Result = -2; }
+    public WideItem(object value) { Result = -3; }
 }
 
 public struct ConstructionPoint

@@ -215,7 +215,7 @@ export function expressionTrees(runtime) {
             {Expressions:list((expr.init ?? expr.sizes).map(x=>build(x,checked)))});
           const args = expr.args.map(x=>build(x,checked));
           const descriptor = describe(name);
-          const creation = api.sourceNew(descriptor,args);
+          const creation = api.sourceNew(descriptor,args,promote);
           if (expr.init) {
             if (!creation) break;
             const bindings = expr.init.map(item=>{
