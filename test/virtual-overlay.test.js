@@ -137,6 +137,31 @@ test('virtual watcher requires a mount and observes only successful edits under 
   assert.equal(mounted.invoke('Run'),1);
 });
 
+test('nested watcher writes share the invocation depth limit and unwind after exceptions',async t=>{
+  const instance = await new CSharpInterpreter({virtualFiles:[['/reports/']],virtualWritable:true,maxDepth:12})
+    .createAsync(`
+      using System.IO;
+      class Report {
+        int calls;
+        void Write() => File.WriteAllText("/reports/status.txt", (++calls).ToString());
+        void Loop() {
+          using var watcher = new FileSystemWatcher("/reports", "*.txt");
+          watcher.Created += (s,e) => Write();
+          watcher.Changed += (s,e) => Write();
+          watcher.EnableRaisingEvents = true;
+          Write();
+        }
+        bool Recover() {
+          int before = calls;
+          Write();
+          return before > 1 && calls == before + 1;
+        }
+      }`);
+  t.after(()=>instance.dispose());
+  assert.throws(()=>instance.invoke('Loop'),/depth limit/);
+  assert.equal(instance.invoke('Recover'),true);
+});
+
 test('writes and directories are shared within one virtual session only', async t => {
   const snapshot = [['/work/old','old'],['/work/meta',{byteLength:1234}]];
   const engine = new CSharpInterpreter({

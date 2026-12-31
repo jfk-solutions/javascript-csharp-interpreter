@@ -664,6 +664,23 @@ try {
 
 Use `FileSystemWatcher` with a mounted directory to observe changes in this session. Set `Path`, optionally set a file name `Filter` and `IncludeSubdirectories`, subscribe to `Created` or `Changed`, then enable `EnableRaisingEvents`. Notifications run synchronously after a successful change. Writing identical text produces no event. Dispose the watcher to unsubscribe. No operating system watcher is created.
 
+For example, mount `[['/reports/']]` with `virtualWritable: true` and run the following method. The observer sees the committed content. A handler that writes another file runs inside the same call depth and step limits.
+
+```csharp
+using System.IO;
+
+class Report {
+    public string Run() {
+        using var watcher = new FileSystemWatcher("/reports", "*.txt");
+        string observed = "";
+        watcher.Created += (sender, e) => observed = File.ReadAllText(e.FullPath);
+        watcher.EnableRaisingEvents = true;
+        File.WriteAllText("/reports/status.txt", "ready");
+        return observed; // ready
+    }
+}
+```
+
 Both `XDocument.Load(path)` and `XElement.Load(path)` use the same mounted text and path aliases as `File.ReadAllText`. They parse the text in memory. Loading a URL never issues a network request.
 
 Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs. The interpreter captures the iterable once. Each session gets its own index, released on disposal. There is no operating system fallback.
