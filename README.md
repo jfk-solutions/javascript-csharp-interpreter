@@ -662,6 +662,8 @@ try {
 
 ### Virtual files and session-local writes
 
+Use `FileSystemWatcher` with a mounted directory to observe changes in this session. Set `Path`, optionally set a file name `Filter` and `IncludeSubdirectories`, subscribe to `Created` or `Changed`, then enable `EnableRaisingEvents`. Notifications run synchronously after a successful change. Writing identical text produces no event. Dispose the watcher to unsubscribe. No operating system watcher is created.
+
 Both `XDocument.Load(path)` and `XElement.Load(path)` use the same mounted text and path aliases as `File.ReadAllText`. They parse the text in memory. Loading a URL never issues a network request.
 
 Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs. The interpreter captures the iterable once. Each session gets its own index, released on disposal. There is no operating system fallback.

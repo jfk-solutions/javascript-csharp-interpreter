@@ -203,7 +203,9 @@ export function virtualFiles(entries,context = {}) {
     if (bytes.length > limit) throw new RangeError('Virtual file too large');
     const total = writtenBytes - (written.get(full) ?? 0) + bytes.length;
     if (total > 16 * limit) throw new RangeError('Virtual write limit');
-    if (!files.has(full)) {
+    const created = !files.has(full);
+    const changed = created || files.get(full)!==text;
+    if (created) {
       reserve(full);
       parent.files.push(full);
     }
@@ -212,6 +214,7 @@ export function virtualFiles(entries,context = {}) {
     written.set(full,bytes.length);
     files.set(full,text);
     encoded.set(full,bytes);
+    if (changed) context.notify?.(full,created ? 'Created' : 'Changed');
   }
   const File = Object.freeze({
     ...(writable && {WriteAllText:writeAllText}),
@@ -259,6 +262,7 @@ export function virtualFiles(entries,context = {}) {
       createDirectory(child);
       directory(prefix).directories.push(child);
     }
+    if (context.notify) for (const [,child] of pending) context.notify(child,'Created');
   }
   const Directory = Object.freeze({
     GetCurrentDirectory:()=>cwd,

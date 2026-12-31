@@ -6,6 +6,7 @@ import { streamText } from './stream-text.js';
 import { binaryReader } from './binary-reader.js';
 import { binaryWriter } from './binary-writer.js';
 import { virtualFiles } from './virtual-files.js';
+import {virtualWatchers,WatcherChangeTypes} from './virtual-watcher.js';
 import { DriveType, virtualDrives } from './drives.js';
 
 function constructorFor(name, fallback) {
@@ -22,10 +23,12 @@ export function ioErrors(context = {}) {
   memory.globals.DriveType = DriveType;
   const text = streamText(context).classes;
   if (context.virtualFiles !== undefined) {
+    const watchers = virtualWatchers(context);
     const fromStream = text.StreamReader;
     const {DirectoryInfo,FileInfo,FileStream,openText,...globals} = virtualFiles(context.virtualFiles,{
       virtualPathAliases:context.virtualPathAliases,
       virtualWritable:context.virtualWritable,
+      notify:watchers.notify,
       tick:context.tick,tag:context.tag,signal:context.signal,virtualWorkingDirectory:context.virtualWorkingDirectory,
       openVirtualFile:memory.readOnlyFile,openVirtualReader:fromStream
     });
@@ -34,6 +37,8 @@ export function ioErrors(context = {}) {
     Object.assign(memory.classes,{DirectoryInfo,FileInfo,FileStream});
     Object.assign(memory.globals,globals);
     context.readVirtualText = globals.File.ReadAllText;
+    memory.classes.FileSystemWatcher = watchers.factory(globals.Path,globals.Directory);
+    memory.globals.WatcherChangeTypes = WatcherChangeTypes;
     if (context.virtualDrives !== undefined) {
       const {DriveInfo,GetDrives} = virtualDrives(context,{DirectoryInfo,Path:globals.Path});
       memory.classes.DriveInfo = DriveInfo;

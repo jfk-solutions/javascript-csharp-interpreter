@@ -3,6 +3,140 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { virtualFiles } from '../src/clr/virtual-files.js';
 
+test('virtual watcher raises synchronous typed events only for new files and changed text',async t=>{
+  const instance = await new CSharpInterpreter({
+    virtualFiles:[['/work/'],['/other/']],virtualWritable:true
+  }).createAsync(`
+    using System.IO;
+    class App {
+      FileSystemWatcher watcher;
+      string events = "";
+      void Created(object sender, FileSystemEventArgs e) {
+        if (sender != watcher || e.ChangeType != WatcherChangeTypes.Created) events += "bad";
+        events += "C:" + e.Name + ":" + e.FullPath + ":" + File.ReadAllText(e.FullPath) + "|";
+      }
+      void Changed(object sender, FileSystemEventArgs e) {
+        if (sender != watcher || e.ChangeType != WatcherChangeTypes.Changed) events += "bad";
+        events += "W:" + e.Name + ":" + e.FullPath + ":" + File.ReadAllText(e.FullPath) + "|";
+      }
+      string Run() {
+        watcher = new FileSystemWatcher("/work","*.txt");
+        watcher.Created += Created;
+        watcher.Changed += Changed;
+        if (watcher.EnableRaisingEvents || watcher.IncludeSubdirectories) return "defaults";
+        File.WriteAllText("/work/off.txt","off");
+        watcher.EnableRaisingEvents = true;
+        File.WriteAllText("/other/a.txt","outside");
+        File.WriteAllText("/work/a.bin","excluded");
+        File.WriteAllText("/work/a.txt","first");
+        if (events != "C:a.txt:/work/a.txt:first|") return "out of order " + events;
+        File.WriteAllText("/work/a.txt","first");
+        File.WriteAllText("/work/a.txt","second");
+        watcher.Changed -= Changed;
+        File.WriteAllText("/work/a.txt","third");
+        watcher.Created -= Created;
+        File.WriteAllText("/work/b.txt","ignored");
+        watcher.Dispose();
+        return events;
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'C:a.txt:/work/a.txt:first|W:a.txt:/work/a.txt:second|');
+});
+
+test('virtual watcher follows changed filters, paths and subdirectory scope until disposed',async t=>{
+  const instance = await new CSharpInterpreter({
+    virtualFiles:[['/work/sub/'],['/workspace/'],['/other/']],virtualWritable:true
+  }).createAsync(`
+    using System.IO;
+    class App {
+      string Run() {
+        var watcher = new FileSystemWatcher();
+        watcher.Path = "/work";
+        watcher.Filter = "?.txt";
+        if (watcher.Path != "/work" || watcher.Filter != "?.txt") return "settings";
+        string names = "";
+        watcher.Created += (s,e) => names += e.Name + "|";
+        watcher.EnableRaisingEvents = true;
+        File.WriteAllText("/work/sub/a.txt","not recursive");
+        watcher.IncludeSubdirectories = true;
+        File.WriteAllText("/workspace/b.txt","different path");
+        File.WriteAllText("/work/sub/ab.txt","too long");
+        File.WriteAllText("/work/sub/c.txt","nested");
+        watcher.Filter = "*.log";
+        File.WriteAllText("/work/d.txt","different filter");
+        File.WriteAllText("/work/e.log","accepted");
+        watcher.Path = "/other";
+        File.WriteAllText("/work/f.log","old path");
+        File.WriteAllText("/other/g.log","new path");
+        watcher.EnableRaisingEvents = false;
+        File.WriteAllText("/other/h.log","disabled");
+        watcher.EnableRaisingEvents = true;
+        watcher.Dispose();
+        File.WriteAllText("/other/i.log","disposed");
+        return names;
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'sub/c.txt|e.log|g.log|');
+});
+
+test('virtual watcher observes sibling scripts in its own session only',async t=>{
+  const engine = new CSharpInterpreter({virtualFiles:[['/dir/']],virtualWritable:true});
+  const source = `
+    using System.IO;
+    class Observer {
+      FileSystemWatcher watcher;
+      int count;
+      void Start() {
+        watcher = new FileSystemWatcher("/dir");
+        watcher.Created += (s,e) => count++;
+        watcher.EnableRaisingEvents = true;
+      }
+      int Count() => count;
+    }
+    class Writer { void Write() => File.WriteAllText("/dir/event.txt","data"); }
+  `;
+  const session = await engine.createSessionAsync(source);
+  const other = await engine.createAsync(source,'Writer');
+  t.after(()=>session.dispose());
+  t.after(()=>other.dispose());
+  const observer = session.create('Observer');
+  observer.invoke('Start');
+  other.invoke('Write');
+  assert.equal(observer.invoke('Count'),0);
+  session.create('Writer').invoke('Write');
+  assert.equal(observer.invoke('Count'),1);
+});
+
+test('virtual watcher requires a mount and observes only successful edits under its resolved alias',async t=>{
+  const source = `
+    using System.IO;
+    class App {
+      int Run() {
+        using var watcher = new FileSystemWatcher();
+        watcher.Path = Path.GetDirectoryName("%DATA%/item");
+        watcher.Filter = Path.GetFileName("%DATA%/item");
+        int changes = 0;
+        watcher.Changed += (sender, e) => changes++;
+        watcher.EnableRaisingEvents = true;
+        try { File.WriteAllText("%DATA%/absent/item","x"); }
+        catch (DirectoryNotFoundException) {}
+        File.WriteAllText("%DATA%/item","x");
+        File.WriteAllText("/data/item","x");
+        File.WriteAllText("/data/item","y");
+        return changes;
+      }
+    }`;
+  const absent = await new CSharpInterpreter().createAsync(source);
+  const mounted = await new CSharpInterpreter({virtualFiles:[['/data/item','x']],
+    virtualPathAliases:{'%DATA%':'/data'},virtualWritable:true}).createAsync(source);
+  t.after(()=>absent.dispose());
+  t.after(()=>mounted.dispose());
+  assert.throws(()=>absent.invoke('Run'),/Unavailable class.*FileSystemWatcher/);
+  assert.equal(mounted.invoke('Run'),1);
+});
+
 test('writes and directories are shared within one virtual session only', async t => {
   const snapshot = [['/work/old','old'],['/work/meta',{byteLength:1234}]];
   const engine = new CSharpInterpreter({

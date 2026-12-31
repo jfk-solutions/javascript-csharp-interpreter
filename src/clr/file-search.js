@@ -3,7 +3,7 @@ import { deferred } from './sequence.js';
 
 // Match a single file name without compiling script data into a RegExp.
 // Charge retries as well as successful steps to bound repeated wildcard work.
-function matches(name,pattern,tick) {
+export function matches(name,pattern,tick) {
   if (pattern==='*' || pattern==='*.*') return true;
   let i = 0, j = 0, star = -1, restart = 0;
   while (i < name.length) {
