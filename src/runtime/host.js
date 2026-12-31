@@ -1,3 +1,5 @@
+import { isReference } from './references.js';
+
 const generics = new WeakSet();
 const events = new WeakMap();
 
@@ -63,5 +65,7 @@ export function hostBindings() {
 }
 
 export function hostCall(fn,args,types) {
-  return generics.has(fn) ? fn(Object.freeze([...(types ?? [])]),...args) : fn(...args);
+  const result = generics.has(fn) ? fn(Object.freeze([...(types ?? [])]),...args) : fn(...args);
+  if (isReference(result)) throw new TypeError('References require ref or out parameters');
+  return result;
 }

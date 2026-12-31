@@ -4,6 +4,8 @@ import { instantiate } from './runtime/instance.js';
 
 export { parse };
 export { genericMethod, hostEvent } from './runtime/host.js';
+export { createReference, isReference } from './references.js';
+export { createRectangularArray, arrayDimensions } from './arrays.js';
 
 function limit(n, fallback) {
   if (n === undefined) return fallback;
@@ -13,7 +15,10 @@ function limit(n, fallback) {
 }
 
 export class CSharpInterpreter {
-  constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, onError, symbols = [] } = {}) {
+  constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, onError, symbols = [],
+    hostTypes = new WeakMap(), hostConversions = new WeakMap() } = {}) {
+    this.hostTypes = hostTypes;
+    this.hostConversions = hostConversions;
     this.onError = onError;
     this.symbols = [...symbols];
     this.globals = globals;

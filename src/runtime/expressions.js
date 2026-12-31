@@ -1,4 +1,5 @@
 import { patterns } from './patterns.js';
+import { isReference, referenceArgument } from './references.js';
 import { composite } from './composites.js';
 import { Thrown } from './errors.js';
 import { scalar, bounded, binary } from './operators.js';
@@ -111,12 +112,12 @@ export function expressions(p) {
   function argument(node,locals,hint) {
     hint.modifier = node.modifier;
     if (node.kind !== 'out' && !['ref','out'].includes(node.modifier)) return evaluate(node,locals,undefined,hint);
-    if (node.name === '_') return {get:()=>null,set:()=>{},modifier:node.modifier,[Symbol.for('csharp.ref')]:true};
+    if (node.name === '_') return referenceArgument(node.type ?? 'var',node.modifier,()=>null,()=>{},p.signal);
     if (node.kind === 'out') declare(locals,node.name,null,node.type);
     const ref = reference(node.kind === 'out' ? {kind:'name',name:node.name} : node,locals);
     if (!ref.set) throw new Error('Expected writable argument');
     hint.type = ref.type;
-    return {get:()=>ref.get(),set:value=>ref.set(value),type:ref.type,modifier:node.modifier,[Symbol.for('csharp.ref')]:true};
+    return referenceArgument(ref.type ?? 'var',node.modifier,()=>ref.get(),value=>ref.set(value),p.signal);
   }
 
   function makeArray(node,locals,name) {
@@ -322,7 +323,7 @@ export function expressions(p) {
             if (node.variadic && i === node.params.length-1)
               value = args.length === node.params.length && Array.isArray(value) ? value : args.slice(i);
             else if (i >= args.length && node.defaults?.[i]) value = evaluate(node.defaults[i],inner);
-            if (['ref','out','in'].includes(node.modifiers?.[i]) && value?.[Symbol.for('csharp.ref')])
+            if (['ref','out','in'].includes(node.modifiers?.[i]) && isReference(value))
               inner.bindings.set(name,value);
             else declare(inner,name,value,node.types?.[i]);
           });
@@ -334,7 +335,7 @@ export function expressions(p) {
         if (node.name.includes('*')) throw new Error('Unsafe memory access is unavailable');
         const value = run(node.arg,node.name);
         context.type = node.name;
-        return node.soft ? (isType(value,node.name) ? value : null) : convert(checked(value,node.name,locals),node.name);
+        return node.soft ? (isType(value,node.name) ? value : null) : convert(checked(value,node.name,locals),node.name,'explicit');
       }
       case 'default':
         context.type = node.name || expectedType;

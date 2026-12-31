@@ -14,7 +14,7 @@ function boolean(value) {
 
 // Schedule the next tick only after the current handlers have returned. This
 // bounds outstanding work when a script awaits something slower than Interval.
-export function timers({tick,run,signal,onError,getInvocationList}) {
+export function timers({tick,run,signal,onError,getInvocationList,tag}) {
   const events = new WeakMap(), active = new Set();
   let pending = 0;
   function ElapsedEventHandler(callback) {
@@ -87,6 +87,7 @@ export function timers({tick,run,signal,onError,getInvocationList}) {
       try {
         const tasks = [];
         const args = Object.freeze({SignalTime:new Date()});
+        tag(args,'ElapsedEventArgs','System.Timers.ElapsedEventArgs','EventArgs');
         run(() => {
           for (const handler of getInvocationList(elapsed)) {
             tick();

@@ -59,9 +59,28 @@ export function convert(value,type) {
   if (floating.has(name)) return Number(value);
   return value;
 }
+function arrayElementName(name) {
+  const short = name.replace(/^System\./, '');
+  return aliases.get(short) ?? short;
+}
+
 export function primitiveMatch(value,type) {
   const name = simple(type);
   if (value == null) return false;
+  const array = /^(.*)\[(,*)\]\??$/.exec(type);
+  if (array) {
+    if (!Array.isArray(value)) return false;
+    const rank = value[Symbol.for('csharp.dimensions')]?.length ?? 1;
+    if (rank !== array[2].length + 1) return false;
+    const actual = value[Symbol.for('csharp.arrayType')];
+    if (!actual) return true;
+    const expected = arrayElementName(array[1]);
+    const element = arrayElementName(actual.replace(/\[,*\]$/, ''));
+    if (expected === element) return true;
+    // CLR reference arrays are covariant. Value types cannot be boxed in place.
+    return expected === 'object' && !integers.has(element) && !floating.has(element)
+      && !['bool','char','Guid','TimeSpan','DateTime'].includes(element) && !element.endsWith('?');
+  }
   if (integers.has(name)) return Number.isInteger(value);
   if (floating.has(name)) return typeof value === 'number';
   switch (name) {
@@ -77,7 +96,6 @@ export function primitiveMatch(value,type) {
     case 'HashSet': return value instanceof Set;
     case 'Exception': return typeof value === 'object' && Object.hasOwn(value,'Message');
     default:
-      if (name?.endsWith('[]')) return Array.isArray(value);
       if (name?.endsWith('Exception')) return value?.Name === name;
       return undefined;
   }

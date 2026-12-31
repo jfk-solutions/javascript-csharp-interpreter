@@ -1,4 +1,5 @@
 import { Thrown } from '../runtime/errors.js';
+import { isReference } from '../runtime/references.js';
 import { compositeKinds } from '../runtime/composites.js';
 import { defaultValue, primitiveMatch, simple } from '../runtime/types.js';
 import { numbers } from './system/numbers.js';
@@ -51,7 +52,7 @@ function parseJson(text) {
 }
 
 function output(ref,value) {
-  if (!ref?.[Symbol.for('csharp.ref')]) throw new TypeError('Expected an out argument');
+  if (!isReference(ref) || ref.modifier !== 'out') throw new TypeError('Expected an out argument');
   ref.set(value);
 }
 

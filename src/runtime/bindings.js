@@ -1,4 +1,5 @@
 import {convert, simple} from './types.js';
+import {isReference} from './references.js';
 
 export const blocked = new Set(['constructor','prototype','__proto__','caller','callee','arguments']);
 export const own = (o,k) => o != null && !blocked.has(k) && Object.hasOwn(o,k);
@@ -22,6 +23,7 @@ export function hostReference(target,key,host,readonly = false) {
   return host.eventRef(target,descriptor) ?? {
     get() {
       const value = target[key];
+      if (isReference(value)) throw new TypeError('References require ref or out parameters');
       return typeof value === 'function' ? host.bind(value,target) : value;
     },
     set(value) {
@@ -32,7 +34,6 @@ export function hostReference(target,key,host,readonly = false) {
   };
 }
 
-const refTag = Symbol.for('csharp.ref');
 const hintsTag = Symbol.for('csharp.hints');
 const widening = new Map(Object.entries({
   sbyte:'short int long nint float double decimal',
@@ -51,7 +52,7 @@ const constantRanges = new Map(Object.entries({
 }));
 
 function argumentType(value,hint,scriptType) {
-  const declared = hint?.type ?? (value?.[refTag] ? value.type : undefined);
+  const declared = hint?.type ?? (isReference(value) ? value.type : undefined);
   if (declared && declared !== 'var' && declared !== 'dynamic') return simple(declared);
   if (typeof value === 'string') return 'string';
   if (typeof value === 'boolean') return 'bool';
@@ -65,6 +66,14 @@ function argumentType(value,hint,scriptType) {
 // keep passing untyped objects to methods declared against its interfaces.
 function conversion(value,source,target,isType,declared) {
   const type = simple(target);
+  const allowed = isType.hostTypes?.get(value);
+  if (allowed?.includes(target.replace(/\?$/,'')))
+    return allowed[0] === target.replace(/\?$/,'') ? 0 : 1;
+  if (value != null && typeof value === 'object' && type !== 'object' && type !== 'dynamic' &&
+      !isType(value,target) && !source) {
+    if (isType.hostConversions?.get(value)) return 2;
+    if (allowed || !/^(?:Action|Func|Task|ValueTask)$/.test(type)) return;
+  }
   const nullableSource = declared?.endsWith('?') && (widening.has(source) || source === 'bool' || source === 'DateTime');
   const nullableTarget = target.endsWith('?') && (widening.has(type) || type === 'bool' || type === 'DateTime');
   if (nullableSource && !nullableTarget && (widening.has(type) || type === 'bool' || type === 'DateTime')) return;
@@ -105,7 +114,7 @@ function candidate(method,args,names,isType,scriptType) {
     if (name && i !== index) displaced = true;
     const param = params[index];
     let target = param.type;
-    const byRef = value?.[refTag];
+    const byRef = isReference(value);
     const mode = hint?.modifier ?? (byRef ? value.modifier : undefined);
     const readOnly = param.modifier === 'in' || param.readonly;
     if (mode === 'in' && !readOnly || mode === 'out' && param.modifier !== 'out' ||
@@ -175,12 +184,12 @@ export function select(methods,args,names,isType,scriptType) {
   return best;
 }
 
-export function bind(locals,selection,evaluate) {
+export function bind(locals,selection,evaluate,define = declare) {
   const {method,values,supplied} = selection;
   method.parameters.forEach(({name,type,init,modifier,readonly},i)=>{
     const value = supplied.has(i) ? values[i] : evaluate(init,locals,type);
-    if (value?.[refTag]) {
+    if (isReference(value)) {
       locals.bindings.set(name,{type,get:value.get,set:readonly || modifier === 'in' ? undefined : value.set});
-    } else declare(locals,name,value,type,readonly || modifier === 'in');
+    } else define(locals,name,value,type,readonly || modifier === 'in');
   });
 }

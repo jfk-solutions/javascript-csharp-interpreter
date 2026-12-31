@@ -98,6 +98,51 @@ try {
 - Script methods and lambdas can be callbacks. Nested calls share the current execution budget. A later top-level callback gets a fresh budget.
 - `dispose()` invalidates the instance and its callbacks and cancels outstanding interpreter `Task.Delay` timers. The host must release external resources it created, including subscriptions and application timers.
 
+### Host types, conversions and output parameters
+
+Register a wrapper by identity in `hostTypes`. List its concrete type first, followed by any interfaces. Names are case-sensitive. An unregistered JavaScript object no longer matches an arbitrary application type in `is`, `as` or `OfType<T>()`. If an existing script uses `Owner as Label`, register the owner with `new WeakMap([[Owner, ['Label']]])`.
+
+The optional `hostConversions` map holds a converter for each wrapper. It receives the target type and either `'explicit'` or `'implicit'`. Return `undefined` to leave the value unchanged. The interpreter never automatically unwraps a property named `Value`.
+
+```js
+import {
+  CSharpInterpreter, arrayDimensions, createRectangularArray, createReference, isReference
+} from '@jfk-solutions/javascript-csharp-interpreter';
+
+const reading = {Value: 7};
+const sensor = {Value: reading};
+const engine = new CSharpInterpreter({
+  globals: {
+    Items: [sensor, {}],
+    Store: {
+      Read(rows) {
+        if (!isReference(rows)) throw new TypeError('Expected an output argument');
+        rows.set(createRectangularArray('object', [0, 4]));
+      }
+    }
+  },
+  hostTypes: new WeakMap([[sensor, ['Sensor', 'IDevice']]]),
+  hostConversions: new WeakMap([[reading, type => type === 'int' ? reading.Value : undefined]])
+});
+const script = await engine.createAsync(`
+  using System.Linq;
+  class Probe {
+    public int Read(out object[,] rows) {
+      Store.Read(out rows);
+      return (int)Items.OfType<Sensor>().First().Value;
+    }
+  }`);
+try {
+  const rows = createReference('object[,]');
+  console.log(script.invoke('Read', rows)); // 7
+  console.log(arrayDimensions(rows.get())); // [0, 4]
+} finally {
+  script.dispose();
+}
+```
+
+Calling `createReference(type, initialValue)` supplies a `ref` argument. Omitting the initial value supplies an `out` argument. To populate an array, pass a flat, row-major iterable as the third argument to `createRectangularArray`.
+
 ### Generic host calls and events
 
 Use `genericMethod` to receive explicit C# type arguments as a frozen array of strings before the regular arguments. It also works on factories in `classes`. Use `hostEvent` to expose a subscription. The returned cleanup function runs on `-=` or when the instance is disposed.

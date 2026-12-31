@@ -1,4 +1,5 @@
 import { Thrown } from '../runtime/errors.js';
+import { isReference } from '../runtime/references.js';
 
 const aliases = new Map(Object.entries({
   object:'Object', string:'String', int:'Int32', uint:'UInt32', short:'Int16', ushort:'UInt16',
@@ -113,7 +114,7 @@ export function metadata(context = {}) {
     },
     TryParse(...args) {
       const out = args.pop();
-      if (!out?.[Symbol.for('csharp.ref')]) invalid('Expected an out argument');
+      if (!isReference(out) || out.modifier !== 'out') invalid('Expected an out argument');
       const type = codes.has(args[0]) ? args.shift() : describe(out.type ?? 'object');
       const value = parseEnum(type,args[0],args[1]);
       out.set(value ?? 0);
@@ -229,6 +230,8 @@ export function metadata(context = {}) {
     }
     if (key === 'GetType' && value != null) {
       if (codes.has(value)) return read(()=>describe('System.Type'));
+      const actualArray = Array.isArray(value) && value[Symbol.for('csharp.arrayType')];
+      if (actualArray) return read(()=>describe(actualArray));
       const inferred = typeof value === 'string' ? 'string' : typeof value === 'boolean' ? 'bool' :
         typeof value === 'number' ? Number.isInteger(value) ? 'int' : 'double' :
         value instanceof Date ? 'DateTime' : Array.isArray(value) ? 'object[]' : 'object';

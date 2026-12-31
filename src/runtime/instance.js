@@ -62,16 +62,34 @@ export function instantiate(unit,className,options,extra) {
     const info = objects.get(value);
     if (info) return simple(name) === 'object' || info.chain.some(c =>
       c.name === simple(name) || c.bases.some(b=>simple(b) === simple(name)));
-    return primitiveMatch(value,name) ?? (typeof value === 'object' && !lookupType(name));
+    if (value == null) return false;
+    const allowed = hostTypes.get(value);
+    if (allowed?.includes(name.replace(/\?$/,''))) return true;
+    return primitiveMatch(value,name) ?? false;
   }
   const lifetime = new AbortController();
+  const runtimeTypes = new WeakMap();
+  const hostTypes = {get:value=>runtimeTypes.get(value) ?? options.hostTypes.get(value)};
+  isType.hostTypes = hostTypes;
+  isType.hostConversions = options.hostConversions;
   const execution = {tick,run,resume,capture,running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,write,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
+    tag:(value,...types)=>runtimeTypes.set(value,types),
     defaultValue,staticObject,currentMethod:()=>currentMethod,
     scriptType:value=>objects.get(value)?.chain[0]},extra);
-  const coerce = (value,type)=>clr.convert(value,type) ?? convert(value,type);
+  function coerce(value,type,mode = 'implicit') {
+    if (type && !['var','object','dynamic','System.Object'].includes(type)) {
+      const converter = options.hostConversions.get(value);
+      if (converter) {
+        const result = converter(type,mode);
+        if (result !== undefined) return convert(result,type);
+      }
+    }
+    return clr.convert(value,type) ?? convert(value,type);
+  }
   function local(frame,key,value,type,constant) {
-    return declare(frame,key,clr.convert(value,type) ?? value,type,constant,coerce);
+    const initial = options.hostConversions.get(value) ? coerce(value,type) : clr.convert(value,type) ?? value;
+    return declare(frame,key,initial,type,constant,coerce);
   }
   const p = {...execution,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,
     defaultValue,format:clr.format,clone,call,operator,statement:(...args)=>statement(...args)};
@@ -86,7 +104,8 @@ export function instantiate(unit,className,options,extra) {
     if (!body) throw new Error('Missing method implementation');
     if (body.async) return asyncBody(p,body,locals);
     if (body.iterator) return iteratorBody(p,body,locals);
-    return statement(body,locals)?.value;
+    const result = statement(body,locals)?.value;
+    return options.hostConversions.get(result) ? coerce(result,locals.result) : result;
   }
   function invokeBody(body,locals) {
     return run(()=>bodyValue(body,locals));
@@ -99,7 +118,7 @@ export function instantiate(unit,className,options,extra) {
       context.type = method.result;
       const frame = scope(null,receiver);
       frame.result = method.result;
-      bind(frame,selection,evaluate);
+      bind(frame,selection,evaluate,local);
       const previous = currentMethod;
       currentMethod = method.name;
       try { return bodyValue(method.body,frame); }
@@ -262,7 +281,7 @@ export function instantiate(unit,className,options,extra) {
     let ctor;
     if (ctors.length) {
       const selection = select(ctors,args,names,isType,p.scriptType);
-      bind(frame,selection,evaluate);
+      bind(frame,selection,evaluate,local);
       ctor = selection.method;
     } else if (args.length) throw new Error('Wrong constructor argument count');
     if (fields) for (const f of cls.fields) {
@@ -299,7 +318,12 @@ export function instantiate(unit,className,options,extra) {
     }
     const key = simple(expand(name,owner));
     if (own(factories,key)) return hostCall(host.bind(factories[key],factories),args,typeArguments(name));
-    if (own(clr.classes,key)) return clr.classes[key](...args);
+    if (own(clr.classes,key)) {
+      const value = clr.classes[key](...args);
+      if (value && typeof value === 'object' && !runtimeTypes.has(value))
+        runtimeTypes.set(value,[name,key]);
+      return value;
+    }
     throw new Error('Unavailable class: ' + name);
   }
   function clone(value) {

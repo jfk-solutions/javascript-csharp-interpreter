@@ -1,4 +1,5 @@
 import { deferred, integer, isArray, itemAt, method, read } from './sequence.js';
+import { isReference } from '../runtime/references.js';
 
 const dimensions = Symbol.for('csharp.dimensions');
 const arrayType = Symbol.for('csharp.arrayType');
@@ -15,6 +16,8 @@ function size(dims) {
 function element(value, indices) {
   if (indices.length === 1 && isArray(indices[0])) indices = indices[0];
   if (!indices.length || indices.length > 32) throw new RangeError('Invalid array rank');
+  if (value[dimensions] && value[dimensions].length !== indices.length)
+    throw new RangeError('Invalid array rank');
   for (let i = 0; i < indices.length; i++) {
     if (!isArray(value)) throw new TypeError('Expected array');
     const index = integer(itemAt(indices, i), value.length - 1);
@@ -47,7 +50,7 @@ export function array({ tick, defaultValue = () => null }) {
   }
 
   function resize(reference, length) {
-    if (!reference?.[Symbol.for('csharp.ref')]) throw new TypeError('Expected ref argument');
+    if (!isReference(reference) || reference.modifier !== 'ref') throw new TypeError('Expected ref argument');
     integer(length, 100000);
     const source = reference.get();
     if (source != null && vector(source).length === length) return;

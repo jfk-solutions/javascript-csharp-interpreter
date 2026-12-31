@@ -1,4 +1,5 @@
 import { binary } from './operators.js';
+import { referenceArgument } from './references.js';
 
 export function patterns(p,evaluate) {
   const {tick,scope,declare,isType,member,format} = p;
@@ -29,7 +30,7 @@ export function patterns(p,evaluate) {
     if (method) {
       const slots = method.parameters.map(({type,modifier})=> {
         let current;
-        return {type,modifier,[Symbol.for('csharp.ref')]:true,get:()=>current,set:v=>{current=v;}};
+        return referenceArgument(type,modifier,()=>current,v=>{current=v;},p.signal);
       });
       p.call(member(value,'Deconstruct',{call:true}).get(),slots,[]);
       return slots;

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { library, loadNamespaces } from '../src/clr/index.js';
+import { createReference } from '../src/index.js';
 
 const tick = () => {};
 const imports = ['System.Collections.Generic', 'System.Linq', 'System.Text'];
@@ -19,12 +20,11 @@ test('List, Dictionary and HashSet support instance methods and out parameters',
   const map = runtime.classes.Dictionary();
   call(map, 'Add', 'key', 4);
   assert.throws(() => call(map, 'Add', 'key', 1), /Duplicate/);
-  let result;
-  const output = { [Symbol.for('csharp.ref')]: true, set: v => result = v };
+  const output = createReference('object');
   assert.equal(call(map, 'TryGetValue', 'key', output), true);
-  assert.equal(result, 4);
+  assert.equal(output.get(), 4);
   assert.equal(call(map, 'TryGetValue', 'absent', output), false);
-  assert.equal(result, null);
+  assert.equal(output.get(), null);
   const set = runtime.classes.HashSet(values);
   assert.equal(call(set, 'Add', 2), false);
   assert.equal(call(set, 'Add', 9), true);

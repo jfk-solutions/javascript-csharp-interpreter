@@ -1,5 +1,6 @@
 import { deferred, integer, isArray, iterate, method, read } from './sequence.js';
 import { makeKeySelector } from './keys.js';
+import { isReference } from '../runtime/references.js';
 import { stringComparerKey } from './system/strings.js';
 
 const lists = new WeakSet();
@@ -208,7 +209,7 @@ export function collections({ tick }) {
         GetValueOrDefault: (k, fallback = null) =>
           prototype.has.call(value, k) ? prototype.get.call(value, k) : fallback,
         TryGetValue(k, output) {
-          if (!output?.[Symbol.for('csharp.ref')]) throw new TypeError('Expected out argument');
+          if (!isReference(output) || output.modifier !== 'out') throw new TypeError('Expected out argument');
           const exists = prototype.has.call(value, k);
           output.set(exists ? prototype.get.call(value, k) : null);
           return exists;

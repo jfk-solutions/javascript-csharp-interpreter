@@ -1,4 +1,5 @@
 import { Thrown } from '../../runtime/errors.js';
+import { isReference } from '../../runtime/references.js';
 // Keep native Date values interoperable with host getters and setters.
 // Date doesn't retain the original time zone, so mark UTC values separately.
 const utc = new WeakSet();
@@ -18,7 +19,7 @@ function invalid() {
   throw new Thrown({Name:'FormatException', Message:'Invalid date or time'});
 }
 function attempt(parse, fallback, out) {
-  if (!out?.[Symbol.for('csharp.ref')]) throw new TypeError('Expected an out argument');
+  if (!isReference(out) || out.modifier !== 'out') throw new TypeError('Expected an out argument');
   let value;
   try { value = parse(); }
   catch (error) {

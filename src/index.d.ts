@@ -1,3 +1,15 @@
+export interface Reference<T = unknown> {
+  readonly type: string;
+  readonly modifier: 'ref' | 'out' | 'in';
+  get(): T;
+  set(value: T): void;
+}
+export function createReference<T = unknown>(type: string, initial?: T): Reference<T>;
+export function isReference(value: unknown): value is Reference;
+export function createRectangularArray<T>(elementType: string, dimensions: readonly [number, number], values?: Iterable<T>): T[][];
+export function createRectangularArray<T>(elementType: string, dimensions: readonly [number], values?: Iterable<T>): T[];
+export function createRectangularArray(elementType: string, dimensions: readonly number[], values?: Iterable<unknown>): unknown[];
+export function arrayDimensions(value: unknown): readonly number[] | undefined;
 export interface SyntaxNode {
   readonly kind: string;
   readonly [key: string]: unknown;
@@ -51,7 +63,10 @@ export function genericMethod<T extends unknown[], R>(
 export function hostEvent<T extends unknown[]>(
   subscribe: (handler: (...args: T) => void) => () => void
 ): object;
+export type HostConverter = (targetType: string, mode: 'explicit' | 'implicit') => unknown;
 export interface InterpreterOptions {
+  hostTypes?: Pick<WeakMap<object, readonly string[]>, 'get'>;
+  hostConversions?: Pick<WeakMap<object, HostConverter>, 'get'>;
   onError?: (error: unknown) => void;
   symbols?: readonly string[];
   globals?: Record<string, unknown>;

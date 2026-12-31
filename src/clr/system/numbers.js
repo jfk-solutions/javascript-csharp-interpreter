@@ -1,5 +1,6 @@
 import { format, isWhiteSpace } from './strings.js';
 import { Thrown } from '../../runtime/errors.js';
+import { isReference } from '../../runtime/references.js';
 
 function round(value, digits = 0) {
   if (!Number.isInteger(digits) || digits < 0 || digits > 15) throw new RangeError('Invalid decimal places');
@@ -27,7 +28,7 @@ function parser(parse, fallback) {
   return {
     Parse: parse,
     TryParse(input, out) {
-      if (!out?.[Symbol.for('csharp.ref')]) throw new TypeError('Expected an out argument');
+      if (!isReference(out) || out.modifier !== 'out') throw new TypeError('Expected an out argument');
       let value;
       try { value = parse(input); }
       catch (error) {

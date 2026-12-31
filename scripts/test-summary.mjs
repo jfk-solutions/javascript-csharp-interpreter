@@ -6,8 +6,8 @@ const groups = {
   'Language syntax': ['lexer','parser','declarations'],
   'Script execution': ['expressions','objects','statements','overloads'],
   'Core runtime': ['system','extras','regex','modules','globalization','metadata','text'],
-  'Collections & LINQ': ['collections','collections-runtime','query'],
-  'Async & host APIs': ['api','async','interpreter','host','timers']
+  'Collections & LINQ': ['arrays','collections','collections-runtime','query'],
+  'Async & host APIs': ['api','async','interpreter','host','host-types','references','timers']
 };
 const files = Object.values(groups).flat().map(name=>'test/'+name+'.test.js');
 const counts = Object.fromEntries(Object.keys(groups).map(label=>[label,0]));

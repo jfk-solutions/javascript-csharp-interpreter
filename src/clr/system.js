@@ -2,6 +2,7 @@ import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
   dateMember, newDate, temporalBinary, formatDate } from './system/dates.js';
 import { numbers, math, BitConverter, conversions } from './system/numbers.js';
 import { Thrown } from '../runtime/errors.js';
+import { isReference } from '../runtime/references.js';
 import { format, composite, strings, StringComparison, StringSplitOptions,
   MemoryExtensions, stringMember, newString, StringComparer } from './system/strings.js';
 import { random } from './system/random.js';
@@ -35,7 +36,7 @@ const Guid = {
     return value;
   },
   TryParse(input, out) {
-    if (!out?.[Symbol.for('csharp.ref')]) throw new TypeError('Expected an out argument');
+    if (!isReference(out) || out.modifier !== 'out') throw new TypeError('Expected an out argument');
     const value = parseGuid(input);
     out.set(value ?? Guid.Empty);
     return value !== undefined;
