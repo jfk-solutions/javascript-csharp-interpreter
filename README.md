@@ -303,7 +303,7 @@ The [parser](src/language) and [evaluator](src/runtime) implement a growing subs
 | --- | --- |
 | Types and members | Classes, constructors, properties, indexers, inheritance, overloads, records, enums, extension methods, operators |
 | Expressions | Interpolated and raw strings, lambdas, tuples, null-conditional access, ranges, collection expressions, pattern matching, switch expressions |
-| Control flow | Loops, deconstruction, switch, local functions, ref locals, try/catch/finally, using, yield, async/await and async iteration |
+| Control flow | Loops, deconstruction, switch, local functions, ref locals and reassignment, ref returns, try/catch/finally, using, yield, async/await and async iteration |
 | Queries | Filtering, projection, ordering, joins, grouping and continuations |
 
 The [library modules](src/clr) implement selected .NET APIs in JavaScript. The host supplies application-specific types and services.
@@ -344,7 +344,7 @@ Core types also include `Version` and `Uri`. URI parsing uses the JavaScript URL
 
 ## Limits and host responsibilities
 
-The parser limits input to 1,000,000 characters, 100,000 tokens and 128 tracked nesting levels. The evaluator defaults to 100,000 steps per top-level invocation and 64 nested calls. Hosts can lower those limits with `maxSteps` and `maxDepth`. Concatenated strings are limited to 1,048,576 characters.
+The parser limits each file to 1,000,000 characters and 128 tracked nesting levels. All files in a compilation share a 100,000-token budget. The evaluator defaults to 100,000 steps per top-level invocation and 64 nested calls. Hosts can lower those limits with `maxSteps` and `maxDepth`. Concatenated strings are limited to 1,048,576 characters.
 
 **The interpreter is not a security sandbox.** It restricts host member access to own properties, blocks prototype traversal and does not expose ambient JavaScript globals. A registered function can have side effects and any object it returns may grant more capabilities. Validate arguments and writes at the host boundary. Avoid exposing raw application objects or native constructors. For untrusted inputs, use an isolated worker with external termination and resource limits. A step budget cannot interrupt a blocking host function.
 

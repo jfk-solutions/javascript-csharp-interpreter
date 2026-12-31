@@ -2,6 +2,64 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter, createReference, isReference } from '../src/index.js';
 
+test('writable ref returns evaluate receivers once and ref conditionals select one location',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class App {
+      int x, y, calls;
+      ref int Get() { calls++; return ref x; }
+      ref int Choose(bool first) => ref (first ? ref x : ref y);
+      int Run() {
+        Get() = 1;
+        Get() += 2;
+        Get()++;
+        (x > 2 ? ref y : ref x) = 7;
+        Choose(false)++;
+        return x * 100 + y * 10 + calls;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'),483);
+  instance.dispose();
+});
+
+test('rebinding a local ref preserves the locations held by other aliases',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class App {
+      int[] data = [1,2];
+      ref readonly int Read() => ref data[0];
+      int Bad() { Read() = 9; return 0; }
+      int Run() {
+        ref int At(int i) => ref data[i];
+        ref int a = ref At(0);
+        ref int b = ref a;
+        a = ref At(1);
+        a += 3;
+        b++;
+        return data[0] * 10 + data[1];
+      }
+    }`);
+  assert.throws(()=>instance.invoke('Bad'),/writable ref return/);
+  assert.equal(instance.invoke('Run'),25);
+  instance.dispose();
+});
+
+test('ref properties and readonly method aliases observe the same storage',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class App {
+      int number;
+      ref int Current => ref number;
+      ref readonly int View => ref number;
+      ref readonly int Read() => ref View;
+      int Run() {
+        ref readonly int snapshot = ref Read();
+        Current = 11;
+        Current++;
+        return snapshot;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'),12);
+  instance.dispose();
+});
+
 test('typed ref and out arguments retain host storage across calls and disposal', () => {
   const script = new CSharpInterpreter().create(`
     class Sample {

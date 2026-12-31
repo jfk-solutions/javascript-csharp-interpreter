@@ -138,6 +138,8 @@ export function statements(p) {
     if (followsTuple('=') || (peek() === 'var' && peek(1) === '(')) {
       const start = mark();
       const inferred = take('var'), steps = [];
+      if (inferred && identifier(peek(1)) && peek(2)===')' && peek(3)==='=')
+        fail('Expected at least two deconstruction variables');
       const target = attempt(() => binding(inferred,steps));
       if (target && take('=')) {
         const first = {kind:'var',type:'var',...target,init:expression()};

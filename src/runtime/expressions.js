@@ -382,6 +382,7 @@ export function expressions(p) {
         context.lambda = node;
         const body = (args,types) => {
           const inner = scope(locals);
+          inner.referenceResult = undefined;
           inner.result = node.result;
           node.params.forEach((name,i)=>{
             let value = args[i];
@@ -478,6 +479,12 @@ export function expressions(p) {
           ref = node.left.kind === 'index' ? indexReference(node.left,locals,target,access)
             : member(target,node.left.name,access);
         } else ref = reference(node.left,locals);
+        if (node.op === '=' && node.right.op === 'ref') {
+          if (!ref.rebind) throw new TypeError('Expected a reassignable reference');
+          ref.rebind(reference(node.right.arg,locals));
+          context.type = ref.type;
+          return ref.get();
+        }
         if (ref.event && (node.op === '+=' || node.op === '-='))
           return ref.event(node.op,run(node.right));
         if (node.op === '=') {

@@ -158,6 +158,11 @@ export function instantiate(unit,className,options,extra) {
     if (body.async) return asyncBody(p,body,locals);
     if (body.iterator) return iteratorBody(p,body,locals);
     const result = statement(body,locals);
+    if (locals.referenceResult) {
+      if (!result?.reference) throw new TypeError('Expected a reference return');
+      locals.referenceResult.reference = result.reference;
+      return;
+    }
     return implicit(result?.value,locals.result,result?.type,false);
   }
   function invokeBody(body,locals) {
@@ -190,6 +195,11 @@ export function instantiate(unit,className,options,extra) {
     const {method} = selection;
     context.type = method.result;
     const frame = scope(null,receiver);
+    if (context.requestReference) {
+      if (!method.refReturn || method.readonlyReturn && !context.readonly)
+        throw new TypeError('Expected a writable ref return');
+      frame.referenceResult = context;
+    }
     frame.owner = method.lexical;
     frame.result = method.result;
     bind(frame,selection,evaluate,local);
@@ -200,6 +210,7 @@ export function instantiate(unit,className,options,extra) {
   }
   function call(fn,args,names,context) {
     const dispatch = callbacks.get(fn);
+    if (!dispatch && context?.requestReference) throw new TypeError('Expected a script ref return');
     return dispatch ? dispatch(args,names,context) : hostCall(fn,args,context?.types);
   }
   function operator(op,checked,instance,...args) {
@@ -247,8 +258,9 @@ export function instantiate(unit,className,options,extra) {
         const storage = info.fields.get(field);
         if (!field.property) return field.readonly && !info.initializing
           ? {get:()=>copyValue(storage.get(),field.type),type:field.type} : storage;
-        function accessor(body,value) {
+        function accessor(body,value,referenceResult) {
           const frame = scope(null,info.receiver);
+          frame.referenceResult = referenceResult;
           frame.owner = field.lexical;
           field.params?.forEach((param,i)=>local(frame,param,indices?.[i],field.parameters?.[i]?.type));
           if (body === field.set || body === field.add || body === field.remove)
@@ -256,6 +268,12 @@ export function instantiate(unit,className,options,extra) {
           frame.result = field.type;
           frame.bindings.set('field',storage);
           return invokeBody(body,frame);
+        }
+        if (field.refReturn && field.get) {
+          const result = {readonly:field.readonlyReturn};
+          accessor(field.get,undefined,result);
+          const ref = result.reference;
+          return field.readonlyReturn ? {get:ref.get,type:field.type} : ref;
         }
         if (field.event && field.add && field.remove) return {
           get() { throw new Error('Events only support += and -='); },
@@ -317,7 +335,17 @@ export function instantiate(unit,className,options,extra) {
       throw new Thrown(makeException('NullReferenceException','Object reference not set to an instance of an object.'));
     throw new Error('Unavailable member: ' + key);
   }
-  function reference(node,locals) {
+  function reference(node,locals,readonly = false) {
+    if (node.kind === 'conditional' && node.yes.op === 'ref' && node.no.op === 'ref') {
+      const selected = p.condition(evaluate(node.test,locals),locals) ? node.yes : node.no;
+      return reference(selected.arg,locals,readonly);
+    }
+    if (node.kind === 'call') {
+      const context = {requestReference:true,readonly};
+      evaluate(node,locals,undefined,context);
+      if (!context.reference) throw new TypeError('Expected a writable ref return');
+      return context.reference;
+    }
     if (node.kind === 'index') return indexReference(node,locals);
     const key = node.name;
     if (node.kind === 'member') {

@@ -17,11 +17,15 @@ export function statements(p) {
   function alias(node, ref, locals) {
     const type = node.type === 'var' ? ref.type : node.type;
     const binding = declare(locals,node.name,undefined,type,true);
-    binding.get = node.modifier === 'ref' ? ref.get : ()=>p.copyValue(ref.get(),type);
-    if (node.modifier === 'ref') {
-      if (!ref.set) throw new Error('Expected writable reference');
-      binding.set = ref.set;
+    const writable = node.modifier === 'ref';
+    function pointTo(target) {
+      if (writable && !target.set) throw new Error('Expected writable reference');
+      const {get,set} = target;
+      binding.get = writable ? get : ()=>p.copyValue(get(),type);
+      if (writable) binding.set = set;
     }
+    pointTo(ref);
+    if (node.init) binding.rebind = pointTo;
   }
 
   function bind(node, value, locals, sourceType) {
@@ -36,6 +40,12 @@ export function statements(p) {
   function localFunction(node, locals) {
     const fn = p.callback((args,names,context) => {
       const frame = scope(locals);
+      frame.referenceResult = undefined;
+      if (context?.requestReference) {
+        if (node.modifier !== 'ref' && !(context.readonly && node.modifier === 'ref readonly'))
+          throw new TypeError('Expected a writable ref return');
+        frame.referenceResult = context;
+      }
       const method = p.resolveMethod(node,args,names,context?.types,p.scriptType(frame.receiver));
       if (!method) throw new TypeError('Invalid type arguments for '+node.name);
       frame.result = method.result;
@@ -243,7 +253,7 @@ export function statements(p) {
         break;
       case 'var': {
         if (node.type.endsWith('*') || node.type.startsWith('delegate*')) throw new Error('Unsupported unsafe pointer');
-        if (node.modifier) return alias(node,p.reference(node.init.arg,locals),locals);
+        if (node.modifier) return alias(node,p.reference(node.init.arg,locals,node.modifier==='ref readonly'),locals);
         const hint = {};
         const value = node.init ? evaluate(node.init,locals,node.type,hint) : defaultValue(node.type);
         const type = node.type === 'var' && hint.type ? hint.type : node.type;
@@ -256,6 +266,8 @@ export function statements(p) {
         for (const item of node.items) evaluate(item,locals,undefined,{discard:true});
         break;
       case 'return': {
+        if (locals.referenceResult && node.expr?.op === 'ref')
+          return {reference:p.reference(node.expr.arg,locals,locals.referenceResult.readonly)};
         const hint = {};
         const value = node.expr ? evaluate(node.expr,locals,locals.result,hint) : undefined;
         return {value,type:hint.type};

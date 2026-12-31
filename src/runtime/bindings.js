@@ -6,7 +6,8 @@ export const blocked = new Set(['constructor','prototype','__proto__','caller','
 export const own = (o,k) => o != null && !blocked.has(k) && Object.hasOwn(o,k);
 export const read = value => ({get:()=>value});
 export function scope(parent,receiver = parent?.receiver) {
-  return {parent,receiver,owner:parent?.owner,bindings:new Map(),result:parent?.result,yields:parent?.yields,checked:parent?.checked};
+  return {parent,receiver,owner:parent?.owner,bindings:new Map(),result:parent?.result,
+    referenceResult:parent?.referenceResult,yields:parent?.yields,checked:parent?.checked};
 }
 export function cell(value,type,convertValue = convert) {
   return {type,get:()=>value,set:(v,sourceType)=>{ value = convertValue(v,type,'implicit',false,sourceType); }};

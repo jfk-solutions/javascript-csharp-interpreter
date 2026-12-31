@@ -513,7 +513,8 @@ export function expressions(p) {
       } else if (op === 'with') {
         left = {kind:'with', arg:left, init:initializer()};
       } else {
-        if (rank === 1 && !['name','member','index','tuple','pointer'].includes(left.kind) &&
+        if (rank === 1 && !['name','member','index','tuple','pointer','call'].includes(left.kind) &&
+            !(left.kind === 'conditional' && left.yes.op === 'ref' && left.no.op === 'ref') &&
             !(left.kind === 'unary' && left.op === '*')) fail('Invalid assignment target');
         const right = expression(rank === 1 || op === '??' ? rank : rank + 1, beforeColon);
         left = {kind:rank === 1 ? 'assign' : 'binary', op, left, right};
