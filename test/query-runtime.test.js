@@ -412,3 +412,35 @@ test('boxed chars and strings remain different across chunks, nested sequences a
     }
   `),[3,2,3,2,1,1]);
 });
+
+test('transparent let rows preserve independent boxed types through where and select',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      object[] values = { 7,7L,7U,7UL };
+      var first = from x in values let y = x let z = y
+                  where x is long && y is long && z is long select z;
+      var all = (from x in values let y = x select y).ToArray();
+      var chars = from x in new object[] { 'a',"a" }
+                  let y = x where y is char select x;
+      return new object[] { first.Count(), first.Single() is long, all is [int,long,uint,ulong],
+        chars.Single() is char, chars.OfType<string>().Count() };
+    }
+  `),[1,true,true,true,0]);
+});
+
+test('multiple ranges, joins and continuations retain each boxed source type',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      object[] left = { 2L,2 }, right = { 2U,2UL };
+      var cross = from x in left from y in right let z = y
+                  where x is long && y is ulong select z;
+      var matches = from x in left join y in right on 1 equals 1
+                    where x is int && y is uint select y;
+      var projected = from x in left let y = x select y into z
+                      where z is long select z;
+      var grouped = from x in left let y = x group y by 0;
+      return new object[] { cross.Single() is ulong, matches.Single() is uint,
+        projected.Single() is long, grouped.Single().OfType<int>().Count() };
+    }
+  `),[true,true,true,1]);
+});

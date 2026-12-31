@@ -1,4 +1,4 @@
-import { encodings } from './encoding.js';
+import { encodings, encodingClasses } from './encoding.js';
 import { format, registerFormatter, strings, typedComposite } from './system/strings.js';
 import { withArgumentTypes } from '../runtime/host.js';
 import { integer, isArray, itemAt } from './sequence.js';
@@ -169,10 +169,26 @@ function StringBuilder(args, tick, join, newLine = '\n') {
 export function text(context = {}) {
   const { tick = () => {}, environment } = context;
   const Encoding = encodings(tick);
+  const constructors = encodingClasses(tick);
+  const inherited = {};
+  function tagEncoding(value,name) {
+    context.tag?.(value,name,'System.Text.'+name,'Encoding','System.Text.Encoding');
+    return value;
+  }
+  for (const [name,create] of Object.entries(constructors)) {
+    // Keep distinct type identities even though these static members are inherited.
+    inherited[name] = Object.freeze({...Encoding});
+    constructors[name] = (...args) => tagEncoding(create(...args),name);
+  }
+  for (const name of ['ASCII','UTF8','Unicode']) tagEncoding(Encoding[name],name+'Encoding');
+  tagEncoding(Encoding.BigEndianUnicode,'UnicodeEncoding');
+  tagEncoding(Encoding.Default,'UTF8Encoding');
+  tagEncoding(Encoding.Latin1,'Encoding');
   const { Join } = strings(tick);
   return {
-    globals: { Encoding, NormalizationForm: Object.freeze({FormC:1,FormD:2,FormKC:5,FormKD:6}) },
-    classes: { StringBuilder: (...args) => {
+    globals: { Encoding, ...inherited,
+      NormalizationForm: Object.freeze({FormC:1,FormD:2,FormKC:5,FormKD:6}) },
+    classes: { ...constructors, StringBuilder: (...args) => {
       const builder = StringBuilder(args,tick,Join,environment?.newLine);
       owners.set(builder,context);
       return builder;

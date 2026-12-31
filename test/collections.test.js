@@ -504,6 +504,60 @@ test('collections retain identity of script classes and opaque host values', asy
   assert.equal(instance.invoke('Identity'), host);
 });
 
+test('Dictionary retains boxed value types across comparer lookups, out arguments and removal', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Example {
+      string Run() {
+        var d = new Dictionary<string,object>(StringComparer.OrdinalIgnoreCase);
+        d.Add("a",2L);
+        d.TryAdd("b",2U);
+        d.TryAdd("A",2);
+        d["c"] = (short)2;
+        if (d.ContainsValue(2) || !d.ContainsValue(2L)) return "contains";
+        if (CollectionExtensions.GetValueOrDefault(d,"A") is not long) return "static";
+        if (CollectionExtensions.GetValueOrDefault(d,"missing",2UL) is not ulong) return "fallback";
+        string output = d["A"].GetType().Name + "/" + d.GetValueOrDefault("C").GetType().Name;
+        if (!d.TryGetValue("B",out var b)) return "missing";
+        output += "/" + b.GetType().Name;
+        d["A"] = 'a';
+        if (!d.Remove("a",out object a)) return "not removed";
+        output += "/" + a.GetType().Name;
+        d["a"] = "a";
+        if (d.TryGetValue("z",out a) || a != null) return "stale";
+        return output + "/" + d["A"].GetType().Name;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 'Int64/Int16/UInt32/Char/String');
+});
+
+test('Dictionary reserves logical space and invalidates explicit enumerators on insertion', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Example {
+      int Run() {
+        var d = new Dictionary<string,int>(8);
+        if (d.Capacity < 8 || d.EnsureCapacity(13) < 13) return -1;
+        d.Add("a",1);
+        d.Add("b",2);
+        var e = d.GetEnumerator();
+        int total = 0;
+        while (e.MoveNext()) total += e.Current.Value;
+        e.Dispose();
+        var second = d.GetEnumerator();
+        d["c"] = 3;
+        try { second.MoveNext(); } catch (InvalidOperationException) { total += 10; }
+        try { d.TrimExcess(2); } catch (ArgumentOutOfRangeException) { total += 20; }
+        try { d.EnsureCapacity(-1); } catch (ArgumentOutOfRangeException) { total += 40; }
+        d.TrimExcess();
+        return total + d.Capacity;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 76);
+});
+
 test('List, Dictionary and HashSet support instance methods and out parameters', () => {
   const values = runtime.classes.List([2, 4]);
   call(values, 'AddRange', values);

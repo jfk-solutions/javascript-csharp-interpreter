@@ -5,6 +5,61 @@ import { text } from '../src/clr/text.js';
 
 const { globals: { Encoding } } = text();
 
+test('Encoding span overloads count UTF-16 units, preserve slices and report short buffers', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Text;
+    class Probe {
+      string Run() {
+        Span<byte> data = stackalloc byte[7];
+        Span<char> chars = stackalloc char[4];
+        var codec = Encoding.UTF8;
+        if (codec.TryGetBytes("a😀",data.Slice(1,4),out int n) || n != 0 || data[1] != 0) return "short";
+        if (!codec.TryGetBytes("a😀",data.Slice(1),out n) || n != 5) return "bytes";
+        if (codec.TryGetChars(data.Slice(1,n),chars.Slice(2),out int m) || m != 0) return "short chars";
+        if (codec.GetChars(data.Slice(1,n),chars.Slice(1)) != 3) return "chars";
+        if (codec.GetBytes(chars.Slice(1),data) != 5) return "write";
+        return codec.GetString(data.Slice(0,5));
+      }
+    }`,'Probe');
+  assert.equal(instance.invoke('Run'),'a😀');
+});
+
+test('Encoding constructors and inherited statics respect BOM, byte order and strict fallback', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Text;
+    class Probe {
+      bool Run() {
+        var strict = new UTF8Encoding(false,true);
+        if (!(strict is Encoding) || !(Encoding.UTF8 is UTF8Encoding)) return false;
+        if (strict.GetPreamble().Length != 0 || new UTF8Encoding(true).GetPreamble().Length != 3) return false;
+        if (ASCIIEncoding.ASCII.GetString(new byte[]{65,255}) != "A?") return false;
+        var big = new UnicodeEncoding(true,false);
+        byte[] source = { 0,65, 0,66 };
+        var bytes = Encoding.Convert(big,Encoding.UTF8,source,2,2);
+        if (bytes.Length != 1 || bytes[0] != 66) return false;
+        try { strict.GetString(new byte[] { 255 }); }
+        catch (DecoderFallbackException) { return true; }
+        return false;
+      }
+    }`,'Probe');
+  assert.equal(instance.invoke('Run'),true);
+  assert.deepEqual(Encoding.Default.GetPreamble(),[]);
+  assert.equal(Encoding.GetEncoding(0),Encoding.Default);
+  assert.equal(Encoding.UTF8.GetMaxByteCount(3),12);
+  assert.equal(Encoding.Unicode.GetMaxCharCount(3),3);
+  assert.throws(() => Encoding.Convert({GetString(){}},Encoding.UTF8,[]),/Expected encoding/);
+});
+
+test('Encoding avoids accessor reads and writes in supplied buffers', () => {
+  let touched = false;
+  const buffer = Object.defineProperty([],0,{get(){ touched=true; return 42; }, set(){ touched=true; }});
+  assert.throws(()=>Encoding.UTF8.GetString(buffer),/data element/);
+  assert.throws(()=>Encoding.UTF8.GetBytes('a',buffer),/writable data/);
+  assert.equal(touched,false);
+});
+
 test('encoding code pages, names and BOMs agree with the static instances', () => {
   for (const [encoding, codePage, name, preamble] of [
     [Encoding.UTF8, 65001, 'utf-8', [239,187,191]],

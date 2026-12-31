@@ -1,4 +1,5 @@
 import { parse } from './parser.js';
+import { projectAnalysis } from './project/index.js';
 import { captureNetworkInterfaces } from './clr/network-profile.js';
 import { captureEnvironment, loadNamespaces } from './clr/index.js';
 import { createSession } from './runtime/instance.js';
@@ -54,21 +55,31 @@ export class CSharpInterpreter {
   }
 
   create(source, className) {
-    return standalone(this.createSession(source),className);
+    return standalone(createSession(parse(source,this.symbols,true,this.diagnostics),this,[],false),className);
   }
 
   async createAsync(source, className) {
-    return standalone(await this.createSessionAsync(source),className);
+    return standalone(await this.#loadSession(source,false),className);
+  }
+
+  analyzeProject(files) {
+    if (!Array.isArray(files)) throw new TypeError('Expected source files');
+    const analysis = {parts:new Map(),directives:new Map()};
+    return projectAnalysis(parse(files,this.symbols,true,false,analysis),analysis);
   }
 
   createSession(source) {
     return createSession(parse(source,this.symbols,true,this.diagnostics),this,[]);
   }
 
-  async createSessionAsync(source) {
+  createSessionAsync(source) {
+    return this.#loadSession(source,true);
+  }
+
+  async #loadSession(source,perEntry) {
     const unit = parse(source,this.symbols,true,this.diagnostics);
     const modules = await loadNamespaces(unit);
     if (this.cooperativeSleep && modules.some(([name])=>name==='System.Threading')) markCooperative(unit);
-    return createSession(unit,this,modules);
+    return createSession(unit,this,modules,perEntry);
   }
 }

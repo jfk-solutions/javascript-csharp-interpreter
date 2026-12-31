@@ -22,7 +22,7 @@ export function scriptValues(objects,lookupType,coerce,tick) {
       if (!ref.fork && ref.boxedType) copy.boxedType = ref.boxedType;
       fields.set(field,copy);
     }
-    objects.set(receiver,{receiver,fields,chain:source.chain,methods:new Map(),static:false,initializing:false});
+    objects.set(receiver,{receiver,fields,chain:source.chain,entry:source.entry,methods:new Map(),static:false,initializing:false});
     return receiver;
   }
   function copyValue(value,declared,depth=0) {

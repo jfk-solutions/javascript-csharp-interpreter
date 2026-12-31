@@ -24,8 +24,23 @@ import {isTuple,makeTuple,tupleField,tupleFields} from './tuples.js';
 import {conditions} from './conditions.js';
 import {dispatchTable} from './dispatch.js';
 
-export function createSession(unit,options,extra) {
+export function createSession(unit,options,extra,perEntry=true) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
+  let currentEntry;
+  const entryMethods = new WeakMap();
+  function withEntry(entry,fn) {
+    if (entry === currentEntry) return fn();
+    const saved = currentEntry;
+    currentEntry = entry;
+    try { return fn(); }
+    finally { currentEntry = saved; }
+  }
+  function bindEntry(fn) {
+    // Standalone scripts can never switch globals during a callback.
+    if (!perEntry) return fn;
+    const entry = currentEntry;
+    return (...args)=>entry === currentEntry ? fn(...args) : withEntry(entry,()=>fn(...args));
+  }
   const {root,lookupType:definition,namespace,namespaceMember,namespacePath,nested,declaring,expand,imports,fullName} = names(unit);
   const generic = generics(tick,declaring);
   const lookupType = (name,owner)=>generic.close(definition(name,owner),name && expand(name,owner),owner);
@@ -59,12 +74,12 @@ export function createSession(unit,options,extra) {
   // The host can start another invocation while this one waits. Retain the
   // original budget by reference, including work scheduled by nested calls.
   function capture() {
-    const saved = budget;
+    const saved = budget, entry = currentEntry;
     const restore = captureExceptionFrames();
     return fn => {
       const previous = budget;
       budget = saved;
-      try { return restore(()=>resume(fn)); }
+      try { return withEntry(entry,()=>restore(()=>resume(fn))); }
       finally { budget = previous; }
     };
   }
@@ -119,7 +134,7 @@ export function createSession(unit,options,extra) {
       return invoke(staticObject(owner),[method],args);
     });
   const {copyValue,structKey,clone,valueEquals} = scriptValues(objects,lookupType,coerce,tick);
-  const execution = {tick,run,resume,capture,copyValue,structKey,valueEquals,running:()=>depth>0,signal:lifetime.signal};
+  const execution = {tick,run,resume,capture,bindEntry,copyValue,structKey,valueEquals,running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,httpTransport:options.httpTransport,
     networkInterfaces:options.networkInterfaces,
@@ -178,8 +193,10 @@ export function createSession(unit,options,extra) {
       locals.referenceResult.reference = result.reference;
       return;
     }
-    if (context && ['object','dynamic'].includes(simple(locals.result)))
+    if (context && (!locals.result || ['object','dynamic'].includes(simple(locals.result)))) {
       context.boxedType = result?.boxedType ?? result?.type;
+      context.type ??= locals.result ?? result?.type;
+    }
     return implicit(result?.value,locals.result,result?.type,false);
   }
   function invokeBody(body,locals,context) {
@@ -269,24 +286,33 @@ export function createSession(unit,options,extra) {
     }
   }
   function callback(dispatch,arity) {
+    dispatch = bindEntry(dispatch);
     const fn = (...args)=>dispatch(args);
     if (arity!=null) Object.defineProperty(fn,'length',{value:arity});
     callbacks.set(fn,dispatch);
     return fn;
   }
+  // Static delegates must restore the globals of the entry that obtained them.
+  function methodCache(info) {
+    if (!info.static || !currentEntry) return info.methods;
+    let methods = entryMethods.get(currentEntry);
+    if (!methods) entryMethods.set(currentEntry,methods = new Map());
+    return methods;
+  }
   function methodGroup(info,levels) {
     const methods = levels[0].methods;
     const key = methods[0];
-    if (!info.methods.has(key)) {
+    const cache = methodCache(info);
+    if (!cache.has(key)) {
       const callGroup = (args,names,context={})=>run(()=>{
         const selected = dispatch.selectMethod(info,levels,args,names,context.types);
         const receiver = info.static ? staticObject(selected.owner) : info.receiver;
         return execute(receiver,selected,context);
       });
       const arity = methods[0].params.length;
-      info.methods.set(key,callback(callGroup,methods.every(m=>m.params.length === arity) ? arity : undefined));
+      cache.set(key,callback(callGroup,methods.every(m=>m.params.length === arity) ? arity : undefined));
     }
-    return read(info.methods.get(key));
+    return read(cache.get(key));
   }
   // Only declarations are cached. Receiver, overload and argument conversions
   // depend on each call, and external entry policies run independently.
@@ -307,6 +333,8 @@ export function createSession(unit,options,extra) {
     return tables[isStatic ? 1 : 0].get(key);
   }
   function scriptMember(info,key,indices,context) {
+    if (!info.static && currentEntry !== info.entry)
+      return withEntry(info.entry,()=>scriptMember(info,key,indices,context));
     let levels;
     const visible = dispatch.visible(info,context);
     for (const type of visible) {
@@ -325,7 +353,10 @@ export function createSession(unit,options,extra) {
         if (!field.property) return field.readonly && !info.initializing
           ? {get:()=>copyValue(storage.get(),field.type),type:field.type,boxedType:storage.boxedType} : storage;
         const resultHint = {};
+        const accessorEntry = currentEntry;
         function accessor(body,value,referenceResult,sourceType) {
+          if (currentEntry !== accessorEntry)
+            return withEntry(accessorEntry,()=>accessor(body,value,referenceResult,sourceType));
           const frame = scope(null,info.receiver);
           frame.referenceResult = referenceResult;
           frame.declaring = owner;
@@ -358,7 +389,7 @@ export function createSession(unit,options,extra) {
       const methods = methodsFor(type,key,info.static);
       if (methods) {
         if (!levels) {
-          const cached = info.methods.get(methods[0]);
+          const cached = methodCache(info).get(methods[0]);
           if (cached) return read(cached);
           levels = [];
         }
@@ -370,13 +401,13 @@ export function createSession(unit,options,extra) {
   }
 
   function member(target,key,context = {}) {
-    if (context.index && target instanceof Map)
-      return {get:()=>target.get(key),set:v=>target.set(key,v)};
     // Registered CLR indexers receive data keys, never JS property names.
     if (context.index && !context.indices) {
       const ref = clr.index(target,key);
       if (ref) return ref;
     }
+    if (context.index && target instanceof Map)
+      return {get:()=>target.get(key),set:v=>target.set(key,v)};
     if (!['string','number'].includes(typeof key) || blocked.has(key))
       throw new Error('Unavailable member');
     if (isTuple(target) && typeof key === 'string') {
@@ -469,6 +500,8 @@ export function createSession(unit,options,extra) {
       const parentRef = scriptMember(objects.get(staticObject(outer)),key);
       if (parentRef) return parentRef;
     }
+    if (currentEntry && own(currentEntry,key))
+      return hostReference(currentEntry,key,host,!Object.getOwnPropertyDescriptor(currentEntry,key)?.set);
     if (own(globals,key)) return hostReference(globals,key,host,true);
     const context = locals.owner ?? info?.chain[0];
     const path = expand(key,context);
@@ -517,7 +550,8 @@ export function createSession(unit,options,extra) {
   }
   function allocate(type,isStatic) {
     const receiver = Object.create(null);
-    const info = {receiver,chain:hierarchy(type),static:isStatic,fields:new Map(),methods:new Map(),initializing:true};
+    const info = {receiver,chain:hierarchy(type),static:isStatic,fields:new Map(),methods:new Map(),initializing:true,
+      entry:isStatic ? undefined : currentEntry};
     objects.set(receiver,info);
     for (const cls of isStatic ? [type] : info.chain) for (const f of cls.fields) if (!!f.static === isStatic) {
       if (blocked.has(f.name)) throw new Error('Invalid field ' + f.name);
@@ -639,26 +673,34 @@ export function createSession(unit,options,extra) {
     }
     throw new Error('Unknown method: '+name);
   }
-  function create(className,...constructorArgs) {
+  function open(className,constructorArgs) {
     if (disposed) throw new Error('Instance disposed');
     if (!depth) budget = {steps:0};
     const entry = root(className);
     const instance = construct(fullName(entry),constructorArgs);
     const info = objects.get(instance);
     return {
-      invokeWhere(name,allow,...args) {
+      invokeWhere:bindEntry((name,allow,...args)=>{
         return approvedCall(instance,name,allow,args,false);
-      },
+      }),
       invokeOnWhere(receiver,name,allow,...args) {
-        return approvedCall(receiver,name,allow,args,true);
+        return withEntry(objects.get(receiver)?.entry,()=>approvedCall(receiver,name,allow,args,true));
       },
-      invoke(name,...args) {
+      invoke:bindEntry((name,...args)=>{
         if (disposed) throw new Error('Instance disposed');
         const fn = scriptMember(info,name)?.get();
         if (!callbacks.has(fn)) throw new Error('Unknown method: ' + name);
         return fn(...args);
-      }
+      })
     };
   }
-  return {create,dispose};
+  function create(className,...args) {
+    return withEntry(undefined,()=>open(className,args));
+  }
+  function createWithGlobals(entryGlobals,className,...args) {
+    if (!entryGlobals || typeof entryGlobals !== 'object' || Array.isArray(entryGlobals))
+      throw new TypeError('Expected an entry globals object');
+    return withEntry(entryGlobals,()=>open(className,args));
+  }
+  return {create,createWithGlobals,dispose};
 }

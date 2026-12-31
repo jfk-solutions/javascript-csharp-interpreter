@@ -133,6 +133,16 @@ test('Unicode directive boundaries and conditional symbols follow identifier spe
   ]) assert.throws(() => tokenize(bad), SyntaxError, bad);
 });
 
+test('directive fragments preserve a trailing U+FEFF inside an identifier', () => {
+  const source = '#define true\ufeff   // identifier\n#undef false\ufeff\n' +
+    '#define EXPORT\ufeff\n#if EXPORT && true\ufeff\nclass A {}\n#endif';
+  assert.deepEqual(words(source), ['class','A','{','}']);
+  assert.deepEqual(words('#nullable \ufeffenable\n#line \ufeffdefault'), []);
+  errorAt('#nullable enable\ufeff', 'enable');
+  errorAt('#nullable enable annotations\ufeff', 'annotations');
+  errorAt('#line default\ufeff', 'default');
+});
+
 test('line maps and nullable directives accept valid spans, targets and quoted paths', () => {
   const directives = [
     '#line 1', '#line 100 "https://example.invalid/source.cs" // mapped',
@@ -188,6 +198,25 @@ test('interpolation recognizes formats and alignment only at the outer expressio
   assert.deepEqual(stringParts('$@"{x:a\nb}"'), [{ source: 'x', format: 'a\nb' }]);
   for (const bad of ['$$"""{{x:0}a}}"""', '$$"""{{x:"quoted"}}"""', '$"{\n#if true\nx\n#endif\n}"'])
     assert.throws(() => tokenize(bad), SyntaxError, bad);
+});
+
+test('interpolation retains identifier format characters before alignment, format and closing braces', () => {
+  const code = [
+    'class C {',
+    '  string First(int @class) => $"{class\ufeff,5:X2}";',
+    '  string Last(int @true) => $$"""{{true\ufeff  }}""";',
+    '  string Nested(int @if) => $"{Read<int,string>(1, $"{if\ufeff:D2}"),-4}";',
+    '}',
+  ].join('\n');
+  const [first,last,nested] = parse(code).classes[0].methods.map(m => m.body.expr.parts[0]);
+  assert.equal(first.expr.name, 'class');
+  assert.equal(first.alignment, 5);
+  assert.equal(first.format, 'X2');
+  assert.equal(last.expr.name, 'true');
+  assert.deepEqual(nested.expr.types, ['int','string']);
+  assert.equal(nested.alignment, -4);
+  assert.equal(nested.expr.args[1].parts[0].expr.name, 'if');
+  assert.equal(nested.expr.args[1].parts[0].format, 'D2');
 });
 
 test('raw strings preserve backslashes and strip multiline indentation', () => {

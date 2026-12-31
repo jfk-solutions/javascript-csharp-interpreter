@@ -7,7 +7,8 @@ import { parse } from '@jfk-solutions/javascript-csharp-interpreter/parser';
 const root = process.env.OPTIX_DEMOS;
 if (!root) throw new Error('Set OPTIX_DEMOS to the directory containing the unpacked demo projects.');
 const inventory = process.argv.includes('--inventory');
-const solutions = process.argv.includes('--together') ? new Map() : null;
+const dependencies = process.argv.includes('--dependencies');
+const solutions = dependencies || process.argv.includes('--together') ? new Map() : null;
 const groups = new Map();
 function count(group, name) {
   if (!groups.has(group)) groups.set(group, new Map());
@@ -31,6 +32,42 @@ function inspect(unit) {
     if (node.kind === 'call' && node.callee.kind === 'member') count('Member calls', node.callee.name);
     for (const child of Object.values(node)) pending.push(child);
   }
+}
+
+// Query each top-level project type once, even when it spans several partial
+// declarations. File-local and nested helpers are reachable through their owners.
+function inspectDependencies(interpreter, name, input, unit) {
+  const paths = new Set(input.map(file=>file.path));
+  const roots = new Set();
+  for (const type of unit.classes) {
+    if (type.fileLocal || type.declaringType) continue;
+    const suffix = type.arity ? '<' + ','.repeat(type.arity - 1) + '>' : '';
+    roots.add([type.namespace,type.name + suffix].filter(Boolean).join('.'));
+  }
+  const reached = new Set();
+  let ok = 0;
+  let project;
+  try { project = interpreter.analyzeProject(input); }
+  catch (error) {
+    console.error(name,'project analysis failed:',error.message);
+    process.exitCode = 1;
+    return {ok,total:roots.size};
+  }
+  for (const rootName of roots) {
+    try {
+      const {types,files} = project.dependencies(rootName);
+      if (!types.includes(rootName) || !files.length || files.some(path=>!paths.has(path)))
+        throw new Error('Missing root type or invalid dependency paths');
+      for (const path of files) reached.add(path);
+      ok++;
+    } catch (error) {
+      console.error(name,rootName,error.message);
+      process.exitCode = 1;
+    }
+  }
+  console.log(name, 'dependencies', ok + '/' + roots.size, 'roots,',
+    reached.size + '/' + paths.size, 'source files reached.');
+  return {ok,total:roots.size};
 }
 
 const files = (await readdir(root, {recursive:true}))
@@ -69,16 +106,31 @@ for (const path of files) {
 for (const [project, stats] of projects) console.log(project, stats.ok + '/' + stats.total);
 console.log('Parsed', parsed + '/' + files.length, 'files. Execution was not tested.');
 if (solutions) {
+  let interpreter;
+  if (dependencies) {
+    const { CSharpInterpreter } = await import('@jfk-solutions/javascript-csharp-interpreter');
+    interpreter = new CSharpInterpreter();
+  }
   let ok = 0;
+  let resolved = 0, roots = 0;
   for (const [name,input] of solutions) {
-    try { parse(input); ok++; }
+    let unit;
+    try { unit = parse(input); ok++; }
     catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
       console.error(name,error.message);
       process.exitCode = 1;
+      continue;
+    }
+    if (interpreter) {
+      const stats = inspectDependencies(interpreter,name,input,unit);
+      resolved += stats.ok;
+      roots += stats.total;
     }
   }
   console.log('Parsed', ok + '/' + solutions.size, 'projects as separate compilations.');
+  if (interpreter)
+    console.log('Resolved dependencies for', resolved + '/' + roots, 'top-level types in parsed projects.');
 }
 for (const [group,counts] of groups) {
   console.log('\n' + group);

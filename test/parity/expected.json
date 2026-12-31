@@ -693,5 +693,41 @@
     "StaticLambdaType": "object,object,object,object",
     "Terminals": "UInt32/UInt64/Int64/Int32",
     "TypePattern": "True"
+  },
+  "HotLoops": {
+    "CapturedAccumulator": "528",
+    "CapturedForeach": [
+      8,
+      2,
+      4
+    ],
+    "CapturedLocals": [
+      42,
+      43,
+      44,
+      45
+    ],
+    "CheckedSum": "throws OverflowException",
+    "CheckedUpdate": "throws OverflowException",
+    "ConditionAndUpdate": [
+      7,
+      6,
+      12
+    ],
+    "ExceptionPreservesTarget": [
+      2147483647,
+      3
+    ],
+    "IndexSideEffects": [
+      11,
+      22,
+      33,
+      44
+    ],
+    "MutatedBound": "45",
+    "NestedBreakContinue": "3276",
+    "UncheckedProduct": "-143070923",
+    "UncheckedSum": "-2147475522",
+    "UnsignedWrap": "4294965281"
   }
 }

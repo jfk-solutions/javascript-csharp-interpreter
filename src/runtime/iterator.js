@@ -22,21 +22,23 @@ export function iteratorRunner(p) {
   // Inside a script, charge each step to the active caller. A host starting
   // an enumeration gets one budget shared across all next/return calls.
   let resumeHost;
-  return function advance(fn) {
+  return p.bindEntry(function advance(fn) {
     if (p.running()) return p.resume(fn);
     if (resumeHost) return resumeHost(fn);
     return p.run(() => {
       resumeHost = p.capture();
       return fn();
     });
-  };
+  });
 }
 
 export function iteratorBody(p, body, locals) {
   const createFrame = iteratorFrames(p,locals);
+  // The iterator may first be consumed from another entry. Remember the
+  // producer now, but give each enumeration its own host-side budget.
+  const createRunner = p.bindEntry(() => iteratorRunner(p));
   const sequence = deferred(function* enumerate() {
-
-    const advance = iteratorRunner(p);
+    const advance = createRunner();
     let iterator;
     let suspended = false;
     try {

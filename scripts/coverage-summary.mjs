@@ -3,12 +3,12 @@ import { basename } from 'node:path';
 
 // Run the self-contained suites for the chart. Publish only aggregate counts.
 const groups = {
-  'Language syntax': ['lexer','parser','declarations','syntax','compilation','file-types'],
+  'Language syntax': ['lexer','parser','declarations','syntax','compilation','file-types','project'],
   'Script execution': ['expressions','objects','dispatch','statements','overloads','binding','parity'],
   'Core runtime': ['system','dates','encoding','json','math','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address'],
   'Collections & LINQ': ['arrays','collections','collections-decimal','collections-runtime','collections-namespaces','query','query-runtime'],
-  'Async & host APIs': ['api','async','http','locations','interpreter','host','host-types','references','timers','network-information'],
-  'Text & I/O': ['io-errors','xml-serializer']
+  'Async & host APIs': ['api','async','http','locations','interpreter','host','host-types','references','timers','network-information','session'],
+  'Text & I/O': ['io-errors','xml-serializer','virtual-files']
 };
 const files = Object.values(groups).flat().map(name=>'test/'+name+'.test.js');
 const counts = Object.fromEntries(Object.keys(groups).map(label=>[label,0]));

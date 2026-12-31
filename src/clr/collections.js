@@ -21,6 +21,7 @@ const viewSources = new WeakMap();
 const listEnumerators = new WeakMap();
 const elementType = Symbol.for('csharp.elementType');
 const argumentType = hint => hint?.boxedType ?? hint?.type;
+const contextual = fn => withCallContext((...args) => fn({},[],...args),fn);
 
 // Equal JS values in different slots may represent 1, 1L and 1.0.
 function storeAt(array,index,item,type) {
@@ -79,6 +80,21 @@ class KeyedMap extends Map {
   #lookup;
   #compare;
   #copy;
+  #boxes;
+  #version = 0;
+  #capacity = 0;
+  get version() { return this.#version; }
+  get capacity() { return this.#capacity; }
+  ensureCapacity(size, trim = false) {
+    checkCapacity(size, trim ? super.size : 0);
+    if (trim ? size >= this.#capacity : size <= this.#capacity) return this.#capacity;
+    const capacity = size ? dictionaryCapacity(size) : 0;
+    if (!trim || capacity < this.#capacity) {
+      this.#capacity = capacity;
+      this.#version++;
+    }
+    return this.#capacity;
+  }
   constructor(comparer, tick, sorted, lookup, copy) {
     super();
     this.#lookup = lookup;
@@ -88,20 +104,39 @@ class KeyedMap extends Map {
       return comparer ? comparer.Compare(a,b) : compare(a,b);
     };
   }
-  get(key) { return this.#copy(super.get(this.#lookup(key, false))); }
+  get(key, type) { return this.#copy(super.get(this.#lookup(key, false)), type); }
+  box(key) { return this.#boxes?.get(this.#lookup(key, false)); }
+  storedBox(key) { return this.#boxes?.get(key); }
+  mark(key, type) {
+    const canonical = this.#lookup(key, false);
+    this.#mark(canonical, super.get(canonical), type);
+  }
+  #mark(canonical, item, box) {
+    if (box && item != null && typeof item !== 'object' && typeof item !== 'function')
+      (this.#boxes ??= new Map()).set(canonical,box);
+    else this.#boxes?.delete(canonical);
+  }
   has(key) { return super.has(this.#lookup(key, false)); }
-  set(key, item) {
+  set(key, item, box, sourceType) {
     if (key == null) throw new TypeError('Null dictionary key');
     const canonical = this.#lookup(this.#copy(key));
-    item = this.#copy(item);
-    if (!this.#compare || super.has(canonical)) return super.set(canonical, item);
+    item = this.#copy(item,sourceType);
+    const exists = super.has(canonical);
+    const following = this.#compare && !exists ? [] : null;
+    if (this.#compare && !exists) {
+      for (const pair of super.entries()) {
+        if (this.#compare(pair[0], key) > 0) following.push(pair);
+      }
+    }
+    if (!exists) {
+      if (super.size === this.#capacity) this.ensureCapacity(Math.max(3, super.size * 2));
+      this.#version++;
+    }
+    this.#mark(canonical,item,box);
     // Keep insertion order sorted so indexed lookup, Keys, Values and foreach
     // all see the same order, including after indexer writes.
-    const following = [];
-    for (const pair of super.entries()) {
-      if (this.#compare(pair[0], key) > 0) following.push(pair);
-    }
     super.set(canonical, item);
+    if (!following) return this;
     for (const [k,v] of following) {
       super.delete(k);
       super.set(k, v);
@@ -109,11 +144,25 @@ class KeyedMap extends Map {
     return this;
   }
   delete(key) {
-    if (!super.delete(this.#lookup(key, false))) return false;
+    const canonical = this.#lookup(key, false);
+    if (!super.delete(canonical)) return false;
+    this.#boxes?.delete(canonical);
     this.#lookup.delete(key);
     return true;
   }
-  clear() { this.#lookup.clear(); super.clear(); }
+  clear() { this.#lookup.clear(); this.#boxes?.clear(); super.clear(); }
+}
+
+// Model common prime bucket sizes without reserving host memory. Above
+// the table use the requested size as the logical capacity.
+const bucketSizes = [3,7,11,17,23,29,37,47,59,71,89,107,131,163,197,239,293,353,
+  431,521,631,761,919,1103,1327,1597,1931,2333,2801,3371,4049,4861,5839,7013,
+  8419,10103,12143,14591,17519,21023,25229,30293,36353,43627,52361,62851,75431,
+  90523,108631,130363,156437,187751,225307,270371,324449,389357,467237,560689,
+  672827,807403,968897,1162687,1395263,1674319,2009191,2411033,2893249,3471899,
+  4166287,4999559,5999471,7199369];
+function dictionaryCapacity(size) {
+  return bucketSizes.find(n => n >= size) ?? size;
 }
 
 class KeyedSet extends Set {
@@ -142,7 +191,7 @@ class KeyedSet extends Set {
 // proportional to an untrusted script argument.
 function checkCapacity(size, minimum = 0) {
   if (!Number.isSafeInteger(size) || size < minimum || size > 0x7fffffff)
-    fail('ArgumentOutOfRangeException', 'Invalid list capacity');
+    fail('ArgumentOutOfRangeException', 'Invalid collection capacity');
   return size;
 }
 
@@ -191,13 +240,44 @@ export function collections(runtime) {
   function Dictionary(input, comparer, sorted = false) {
     if (isComparer(input)) [input, comparer] = [undefined, input];
     const result = new KeyedMap(comparer, tick, sorted, keyIndex(comparer, sorted), copyValue);
+    if (typeof input === 'number') result.ensureCapacity(input);
     for (const pair of contents(input)) {
       if (!Object.hasOwn(pair, 'Key') || !Object.hasOwn(pair, 'Value'))
         throw new TypeError('Expected key-value pairs');
       if (result.has(pair.Key)) throw new Error('Duplicate dictionary key');
-      result.set(pair.Key, pair.Value);
+      result.set(pair.Key, pair.Value, input instanceof KeyedMap ? input.storedBox(pair.Key) : undefined);
     }
     return result;
+  }
+
+  function index(target,key) {
+    if (!(target instanceof KeyedMap)) return;
+    if (key == null) fail('ArgumentNullException','Null dictionary key');
+    const type = typeArguments(isType?.hostTypes?.get(target)?.[0] ?? '')[1];
+    const boxed = ['object','dynamic'].includes(simple(type));
+    return {
+      type,
+      get boxedType() { return boxed ? target.box(key) : undefined; },
+      set boxedType(box) { if (boxed) target.mark(key,box); },
+      get() {
+        if (!target.has(key)) fail('KeyNotFoundException','Dictionary key not found');
+        return target.get(key,type);
+      },
+      set(item,source,box) { target.set(key,item,boxed ? box ?? source : undefined,source); }
+    };
+  }
+
+  function getValueOrDefault(result,hints,dictionary,key,fallback) {
+    if (!(dictionary instanceof Map)) throw new TypeError('Expected dictionary');
+    if (key == null) fail('ArgumentNullException','Null dictionary key');
+    const managed = dictionary instanceof KeyedMap;
+    const prototype = managed ? KeyedMap.prototype : Map.prototype;
+    const exists = prototype.has.call(dictionary,key);
+    result.type ??= typeArguments(isType?.hostTypes?.get(dictionary)?.[0] ?? hints[0]?.type ?? '')[1];
+    if (managed && ['object','dynamic'].includes(simple(result.type)))
+      result.boxedType = exists ? dictionary.box(key) : argumentType(hints[2]);
+    if (exists) return prototype.get.call(dictionary,key,result.type);
+    return fallback === undefined ? defaultValue(result.type) : copyValue(fallback,result.type);
   }
 
   function HashSet(input, comparer) {
@@ -357,46 +437,86 @@ export function collections(runtime) {
           }
         }, key);
       }
+      const managed = value instanceof KeyedMap;
+      const boxed = managed && ['object','dynamic'].includes(simple(args[1]));
+      if (managed) {
+        if (key === 'Capacity') return read(value.capacity);
+        if (key === 'EnsureCapacity') return read(size => value.ensureCapacity(size));
+        if (key === 'TrimExcess') return read((size = value.size) => { value.ensureCapacity(size,true); });
+        if (key === 'GetEnumerator') return read(() => {
+          const version = value.version;
+          const iterator = Map.prototype.entries.call(value);
+          let current = null;
+          return Object.freeze({
+            get Current() { return current; },
+            MoveNext() {
+              tick();
+              if (value.version !== version) fail('InvalidOperationException','Dictionary changed during enumeration');
+              const next = iterator.next();
+              if (next.done) { current = null; return false; }
+              const [k,v] = next.value;
+              current = pairs.construct([args[0] ?? 'object',args[1] ?? 'object'], k, v);
+              return true;
+            },
+            Dispose() {}
+          });
+        });
+      }
       if (key === 'Keys' || key === 'Values') {
-        const view = Array.from(iterate(value, tick), pair => copyValue(key === 'Keys' ? pair.Key : pair.Value));
+        const view = [];
+        for (const pair of iterate(value, tick)) {
+          view.push(key === 'Keys' ? copyValue(pair.Key,args[0]) : copyValue(pair.Value,args[1]));
+          if (boxed && key === 'Values') markBox(view,view.length-1,value.storedBox(pair.Key));
+        }
+        if (args.length === 2) Object.defineProperty(view,elementType,{value:args[key === 'Keys' ? 0 : 1]});
         views.add(view);
         return read(Object.freeze(view));
       }
       const missing = () => defaultValue(args[1]);
-      function tryAdd(k,item) {
+      function tryAdd(k,item,hint) {
         if (k == null) fail('ArgumentNullException','Null dictionary key');
         if (prototype.has.call(value,k)) return false;
-        prototype.set.call(value,k,item);
+        prototype.set.call(value,k,item,boxed ? argumentType(hint) : undefined,hint?.type);
         return true;
       }
-      if (key === 'GetValueOrDefault') return {result:args[1],get:()=>(k,fallback)=>
-        prototype.has.call(value,k) ? prototype.get.call(value,k) :
-          fallback === undefined ? missing() : copyValue(fallback,args[1])};
+      function retrieve(output,k,remove) {
+        checkOutput(output);
+        if (k == null) fail('ArgumentNullException','Null dictionary key');
+        const exists = prototype.has.call(value,k);
+        const item = exists ? prototype.get.call(value,k,args[1]) : missing();
+        const box = boxed && exists ? value.box(k) : undefined;
+        if (exists && remove) prototype.delete.call(value,k);
+        output.set(item,args[1],box);
+        if (boxed) output.boxedType = box;
+        return exists;
+      }
+      if (key === 'GetValueOrDefault') return {result:args[1],get:()=>contextual((result,hints,k,fallback)=>{
+        result.type = args[1];
+        return getValueOrDefault(result,[undefined,...hints],value,k,fallback);
+      })};
       return method({
-        Add(k, item) {
-          if (!tryAdd(k,item)) fail('ArgumentException','Duplicate dictionary key');
-        },
-        TryAdd:tryAdd,
+        Add:contextual((_,hints,k,item) => {
+          if (!tryAdd(k,item,hints[1])) fail('ArgumentException','Duplicate dictionary key');
+        }),
+        TryAdd:contextual((_,hints,k,item) => tryAdd(k,item,hints[1])),
         ContainsKey: k => prototype.has.call(value, k),
-        ContainsValue(item) {
+        ContainsValue:contextual((_,hints,item) => {
           const {equals} = equality(null,runtime);
-          for (const pair of iterate(value,tick)) if (equals(pair.Value,item)) return true;
+          const type = boxed && simple(argumentType(hints[0]) ?? scalarType(item));
+          for (const pair of iterate(value,tick)) {
+            if (type && pair.Value != null && typeof pair.Value !== 'object' &&
+                !['object','dynamic'].includes(type) &&
+                simple(value.storedBox(pair.Key) ?? scalarType(pair.Value)) !== type) continue;
+            if (equals(pair.Value,item)) return true;
+          }
           return false;
-        },
+        }),
         Remove(k,output) {
           if (arguments.length === 1) return prototype.delete.call(value,k);
-          checkOutput(output);
-          const exists = prototype.has.call(value,k);
-          const previous = exists ? prototype.get.call(value,k) : missing();
-          if (exists) prototype.delete.call(value,k);
-          output.set(previous);
-          return exists;
+          return retrieve(output,k,true);
         },
         TryGetValue(k, output) {
-          checkOutput(output);
-          const exists = prototype.has.call(value, k);
-          output.set(exists ? prototype.get.call(value, k) : missing());
-          return exists;
+          return retrieve(output,k,false);
         }
       }, key);
     }
@@ -537,9 +657,6 @@ export function collections(runtime) {
         if (canonical(v,false) === expected || (Number.isNaN(v) && Number.isNaN(expected))) return index;
       }
       return -1;
-    }
-    function contextual(fn) {
-      return withCallContext((...args) => fn({},[],...args),fn);
     }
     const indexOf = contextual((_,hints,item,start,count) => position(false,item,start,count,argumentType(hints[0])));
     const listContains = contextual((_,hints,item,...args) => {
@@ -778,10 +895,7 @@ export function collections(runtime) {
     globals: {
       KeyValuePair:pairs.factory,
       CollectionExtensions: Object.freeze({
-        GetValueOrDefault(dictionary, key, fallback) {
-          if (!(dictionary instanceof Map)) throw new TypeError('Expected dictionary');
-          return member(dictionary, 'GetValueOrDefault').get()(key, fallback);
-        }
+        GetValueOrDefault:contextual(getValueOrDefault)
       })
     },
     classes: {
@@ -802,6 +916,7 @@ export function collections(runtime) {
     },
     defaults: {KeyValuePair:pairs.empty},
     deconstruct:pairs.deconstruct,
+    index,
     member
   };
 }

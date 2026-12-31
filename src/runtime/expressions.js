@@ -160,7 +160,7 @@ export function expressions(p) {
         const pos = key?.[fromEnd] !== undefined ? offset(key,member(target,'Length').get()) : key;
         ref = member(target,pos,{...context,index:true});
         const row = rowTypes.get(target);
-        if (row && Number.isInteger(pos)) ref = {...ref,type:row[pos]};
+        if (row && Number.isInteger(pos)) ref = {...ref,...row[pos]};
       }
     }
     // Keep the receiver live for a[i].Field and a[i].Mutate(). Only writes
@@ -395,7 +395,7 @@ export function expressions(p) {
           const row = node.items.map(item=>{
             const hint = {};
             const value = stored(item,locals,undefined,hint);
-            types.push(hint.type);
+            types.push({type:hint.type,boxedType:hint.boxedType});
             return value;
           });
           rowTypes.set(row,types);
@@ -454,7 +454,7 @@ export function expressions(p) {
       }
       case 'lambda': {
         context.lambda = node;
-        const body = (args,types) => {
+        const body = p.bindEntry((args,types) => {
           const inner = scope(locals);
           inner.referenceResult = undefined;
           inner.result = node.result;
@@ -467,14 +467,20 @@ export function expressions(p) {
               inner.bindings.set(name,value);
             else {
               const hint = types?.[i];
-              const type = node.types?.[i] ?? (hint?.box ? hint.declared : hint);
+              const type = node.types?.[i] ?? (hint?.box ? hint.declared ?? hint.box.declared : hint);
               const slot = declare(inner,name,value,type);
               if (hint?.box && ['object','dynamic'].includes(simple(type)))
                 slot.boxedType = hint.box.type;
             }
           });
-          return invokeBody(node.body,inner);
-        };
+          const output = types?.[0]?.output;
+          if (!output) return invokeBody(node.body,inner);
+          const hint = {};
+          const result = invokeBody(node.body,inner,hint);
+          output.declared = node.result ?? hint.type;
+          output.type = hint.boxedType ?? output.declared;
+          return result;
+        });
         const fn = (...args)=>body(args);
         lambdaBodies.set(fn,body);
         const expr = node.body.kind === 'return' ? node.body.expr : undefined;

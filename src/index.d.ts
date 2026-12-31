@@ -93,6 +93,13 @@ export interface SourceFile {
   readonly source: string;
 }
 export type SourceInput = string | readonly SourceFile[];
+export interface ProjectDependencies {
+  readonly types: readonly string[];
+  readonly files: readonly string[];
+}
+export interface ProjectAnalysis {
+  dependencies(className: string): ProjectDependencies;
+}
 /** Parse source without loading namespaces, running initializers or calling the host. */
 export function parse(source: SourceInput, symbols?: readonly string[]): CompilationUnit;
 export function genericMethod<T extends unknown[], R>(
@@ -186,11 +193,13 @@ export interface ScriptInstance extends ScriptEntry {
 }
 export interface ScriptSession {
   create(className?: string, ...constructorArgs: unknown[]): ScriptEntry;
+  createWithGlobals(entryGlobals: Record<string, unknown>, className?: string, ...constructorArgs: unknown[]): ScriptEntry;
   dispose(): void;
 }
 export class CSharpInterpreter {
   constructor(options?: InterpreterOptions);
   parse(source: SourceInput): CompilationUnit;
+  analyzeProject(files: readonly SourceFile[]): ProjectAnalysis;
   createSession(source: SourceInput): ScriptSession;
   createSessionAsync(source: SourceInput): Promise<ScriptSession>;
   createAsync(source: SourceInput, className?: string): Promise<ScriptInstance>;

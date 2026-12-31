@@ -55,7 +55,7 @@ function labelLocations(classes) {
   }
 }
 
-export function parse(source, symbols, retainTupleNames = false, diagnostics = false) {
+export function parse(source, symbols, retainTupleNames = false, diagnostics = false, analysis) {
   let remaining = 100000;
   // Speculative branches routinely backtrack (e.g. a call can start
   // like a declaration). Reuse one private exception within this parse.
@@ -228,7 +228,7 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
       throw error;
     }
   }
-  const unit = Array.isArray(source) ? compilation(source,parseFile) : parseFile(source);
+  const unit = Array.isArray(source) ? compilation(source,parseFile,analysis) : parseFile(source);
   if (diagnostics) labelLocations(unit.classes);
   return {...unit,qualified};
 }

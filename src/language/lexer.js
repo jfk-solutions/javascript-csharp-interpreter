@@ -47,6 +47,16 @@ function identifier(text, index) {
   return name.replace(/\p{Cf}/gu, '');
 }
 
+// U+FEFF is whitespace between tokens but a format character inside a C#
+// identifier. JavaScript trimEnd() would turn e.g. "class\uFEFF" into a
+// reserved keyword before the fragment reaches the identifier scanner.
+function trimCodeEnd(text) {
+  const trimmed = text.trimEnd();
+  let end = trimmed.length;
+  while (text[end] === '\ufeff') end++;
+  return end === trimmed.length ? trimmed : text.slice(0, end);
+}
+
 function symbol(name, index) {
   const token = typeof name === 'string' && match(word, name, 0);
   if (!token || token.startsWith('@'))
@@ -61,7 +71,7 @@ function symbol(name, index) {
 function lineDirective(rest, index) {
   const end = index + rest.length;
   const start = end - rest.trimStart().length;
-  const simple = /^\s+(?:default|hidden|(\d+)(?:\s+"[^"]*")?)/.exec(rest);
+  const simple = /^\s+(?:(?:default|hidden)(?!\ufeff)|(\d+)(?:\s+"[^"]*")?)/.exec(rest);
   if (simple) {
     if (simple[1] && (+simple[1] < 1 || +simple[1] > 2147483647)) invalid('Invalid #line number', start);
     const extra = rest.slice(simple[0].length).trimStart();
@@ -109,7 +119,7 @@ export function tokenize(source, predefined = []) {
       const line = directive.exec(source);
       if (!line) invalid('Invalid directive', index);
       const command = line[1], rest = line[2].replaceAll('\u001a', ' ');
-      const arg = rest.split('//', 1)[0].trim();
+      const arg = trimCodeEnd(rest.split('//', 1)[0].trimStart());
       const end = index + line[0].length;
       const argAt = arg ? end - rest.trimStart().length : end;
       if (['elif', 'else', 'endif'].includes(command) && regions.at(-1) === branches.length)
@@ -161,7 +171,7 @@ export function tokenize(source, predefined = []) {
         case 'line': if (active) lineDirective(rest, end - rest.length); break;
         case 'nullable': {
           if (!active) break;
-          const valid = /^(?:enable|disable|restore)(?=\s|$)(?:\s+(?:warnings|annotations)(?=\s|$))?/.exec(arg);
+          const valid = /^(?:enable|disable|restore)(?!\ufeff)(?=\s|$)(?:\s+(?:warnings|annotations)(?!\ufeff)(?=\s|$))?/.exec(arg);
           if (!valid) invalid('Invalid #nullable directive', argAt);
           const extra = arg.slice(valid[0].length).trimStart();
           if (extra) invalid('Unexpected #nullable argument', argAt + arg.length - extra.length);
@@ -417,7 +427,7 @@ function scanHole(source, start, width, depth, raw, verbatim, captureSpans) {
       const alignment = commaAt !== undefined && /^\s*([+-]?\d+)\s*$/.exec(source.slice(commaAt + 1, end));
       const boundary = alignment ? commaAt : end;
       const fragment = source.slice(start, boundary).trimStart();
-      const part = { source: fragment.trimEnd() };
+      const part = { source: trimCodeEnd(fragment) };
       if (!part.source) invalid('Empty interpolation', boundary);
       // Keep diagnostic metadata separate from the decoded literal data.
       if (captureSpans) Object.defineProperty(part, 'span', {

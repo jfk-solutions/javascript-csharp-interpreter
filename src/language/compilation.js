@@ -1,7 +1,7 @@
 import {mergePartials} from './declarations.js';
 
 // Paths identify syntax trees and diagnostics. They are never resolved or read.
-export function compilation(files,parseFile) {
+export function compilation(files,parseFile,analysis) {
   if (!files.length) throw new TypeError('Expected at least one source file');
   const paths = new Set(), declarations = new Map(), classes = [];
   const usings = [], externAliases = [], assemblyAttributes = [];
@@ -14,6 +14,8 @@ export function compilation(files,parseFile) {
     paths.add(path);
     try {
       const unit = parseFile(source);
+      if (analysis) for (const directive of unit.usings)
+        if (directive.global) analysis.directives.set(directive,path);
       usings.push(...unit.usings);
       externAliases.push(...unit.externAliases);
       assemblyAttributes.push(...unit.assemblyAttributes);
@@ -35,7 +37,12 @@ export function compilation(files,parseFile) {
         const previous = declarations.get(key);
         if (previous && (!previous.partial || !cls.partial || previous.kind!==cls.kind))
           throw new SyntaxError('Conflicting type '+cls.name+' in '+previous.sourcePath);
-        declarations.set(key,cls);
+        if (analysis && cls.partial) {
+          const first = previous ?? cls;
+          if (!previous) analysis.parts.set(first,[]);
+          analysis.parts.get(first).push(cls);
+        }
+        declarations.set(key,previous ?? cls);
         classes.push(cls);
       }
     } catch (error) {
@@ -57,5 +64,8 @@ export function compilation(files,parseFile) {
       member.lexical = lexical;
     }
   }
+  if (analysis) for (const [first,parts] of analysis.parts)
+    parts[0] = {...first,bases:[...first.bases],fields:[...first.fields],methods:[...first.methods],
+      attributes:[...(first.attributes ?? [])],constraints:[...first.constraints]};
   return {classes:mergePartials(classes),usings,globalUsings,externAliases,assemblyAttributes};
 }

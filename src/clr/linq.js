@@ -158,6 +158,7 @@ export function linq(runtime) {
     }
     if (box) {
       box.type = undefined;
+      box.declared = element;
       source = boxedQueries.get(source)?.(box) ?? source;
     }
     const dictionary = source instanceof Map;
@@ -175,8 +176,9 @@ export function linq(runtime) {
     const groups = new Map();
     const box = {};
     const preserve = project === identity || Object.getOwnPropertyDescriptor(project,resultType)?.value === 'identity';
+    const output = preserve ? box : {};
     selector = typedLambda(selector,{declared:element,box});
-    project = typedLambda(project,{declared:element,box});
+    project = typedLambda(project,{declared:element,box,output:preserve ? undefined : output});
     for (const item of source(box)) {
       const selected = normalized(selector(item));
       if (skipNullKeys && selected == null) continue;
@@ -189,7 +191,7 @@ export function linq(runtime) {
       }
       const members = groups.get(key);
       members.push(project === identity ? item : copyValue(project(item),groupType));
-      if (preserve && box.type !== groupType) markBox(members,members.length-1,box.type);
+      if (output.type !== groupType) markBox(members,members.length-1,output.type);
     }
     for (const members of groups.values()) {
       if (!skipNullKeys && keyType && groupType) {
@@ -255,6 +257,12 @@ export function linq(runtime) {
     }
     const builtin = generic.member(value,key,context);
     if (!extensions.has(key)) return builtin;
+    // Let the regular host binding read an explicitly exposed Count. An
+    // accessor is a property, so Count() can use LINQ without invoking it.
+    if (!builtin && key === 'Count' && Array.isArray(value)) {
+      const own = Object.getOwnPropertyDescriptor(value,key);
+      if (own && (!context.call || (Object.hasOwn(own,'value') && typeof own.value === 'function'))) return;
+    }
     const call = {types:context.types,receiverType:context.receiverType};
     const ref = builtin ?? read(operator(value,call,key));
     if (!builtin && elementResults.has(key)) trackResult(ref.get(),call);
@@ -344,7 +352,7 @@ export function linq(runtime) {
       const preserve = filter || Object.getOwnPropertyDescriptor(callback,resultType)?.value === 'identity';
       return typed(query(function* (box) {
         const input = preserve ? box : {};
-        const invoke = typedLambda(callback,{declared:element,box:input},'int');
+        const invoke = typedLambda(callback,{declared:element,box:input,output:preserve ? undefined : box},'int');
         let index = 0;
         for (const item of items(input)) {
           const output = callback.length > 1 ? invoke(item, index) : invoke(item);
@@ -478,25 +486,29 @@ export function linq(runtime) {
       const [drive,buffer,key,bufferKey,driveType,bufferType] = reversed
         ? [innerItems,items,innerKey,outerKey,innerType,element]
         : [items,innerItems,outerKey,innerKey,element,innerType];
-      const select = typedLambda(key,driveType);
       const output = context.types?.[3] ?? selectorType(project,element);
-      project = typedLambda(project,element,grouped && innerType ? 'IEnumerable<'+innerType+'>' : innerType);
-      return typed(query(function* () {
+      return typed(query(function* (box) {
+        const left = {}, right = {};
+        const driving = reversed ? right : left, buffered = reversed ? left : right;
+        const select = typedLambda(key,{declared:driveType,box:driving});
+        const combine = typedLambda(project,{declared:element,box:left,output:box},
+          grouped ? innerType && 'IEnumerable<'+innerType+'>' : {declared:innerType,box:right});
         let groups;
         const canonical = comparison.keys();
         const empty = Object.freeze(typed([],bufferType));
-        for (const item of drive()) {
+        for (const item of drive(driving)) {
           // Don't start the inner iterator until an outer item exists. An
           // ordinary join can stop immediately when there are no usable keys.
           groups ??= group(buffer,bufferKey,canonical,bufferType,identity,true,context.types?.[2]);
           if (mode === 'inner' && !groups.size) return;
           const matches = groups.get(canonical(normalized(select(item)),false)) ?? empty;
-          if (grouped) yield project(item, matches);
+          if (grouped) yield combine(item, matches);
           else if (!matches.length && mode !== 'inner') {
             const missing = bufferType ? defaultValue(bufferType) : null;
-            yield reversed ? project(missing,item) : project(item,missing);
-          } else for (const match of values(matches,bufferType))
-            yield reversed ? project(match,item) : project(item,match);
+            buffered.type = buffered.declared = bufferType;
+            yield reversed ? combine(missing,item) : combine(item,missing);
+          } else for (const match of values(matches,bufferType,buffered))
+            yield reversed ? combine(match,item) : combine(item,match);
         }
       }),output);
     }
@@ -545,16 +557,18 @@ export function linq(runtime) {
       case 'Where': return predicate => transform(predicate, true);
       case 'Select': return selector => transform(selector, false,context.types?.[1] ?? selectorType(selector,element));
       case 'SelectMany': return (selector, project) => {
-        const select = typedLambda(selector,element,'int');
         return query(function* (box) {
+          const outer = {}, nested = {};
+          const select = typedLambda(selector,{declared:element,box:outer},'int');
           let i = 0;
-          for (const item of items()) {
+          for (const item of items(outer)) {
             const inner = selector.length > 1 ? select(item, i) : select(item);
             const innerType = context.types?.[1] ?? elementTypes.get(inner) ?? sequenceElement(inner);
             if (project === undefined) yield* values(inner,innerType,box);
             else {
-              const combine = typedLambda(project,element,innerType);
-              for (const child of values(inner,innerType)) yield combine(item, child);
+              const combine = typedLambda(project,{declared:element,box:outer,output:box},
+                {declared:innerType,box:nested});
+              for (const child of values(inner,innerType,nested)) yield combine(item, child);
             }
             i++;
           }

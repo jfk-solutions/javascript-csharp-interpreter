@@ -4,6 +4,8 @@ const type = (name, members, note = '') => ({name, members:members ? members.spl
 const scalar = 'Parse TryParse Equals ToString';
 const comparisons = 'CurrentCulture CurrentCultureIgnoreCase InvariantCulture InvariantCultureIgnoreCase Ordinal OrdinalIgnoreCase';
 const dictionaryMembers = 'Count Add TryAdd Clear ContainsKey ContainsValue GetValueOrDefault Keys Values Remove TryGetValue';
+const managedDictionaryMembers = dictionaryMembers + ' Capacity EnsureCapacity TrimExcess GetEnumerator';
+const encodingMembers = 'CodePage WebName EncodingName IsSingleByte GetPreamble GetBytes TryGetBytes GetByteCount GetMaxByteCount GetString GetChars TryGetChars GetCharCount GetMaxCharCount';
 const listMembers = 'Count Add AddRange AsReadOnly BinarySearch Clear Contains ConvertAll CopyTo Exists IndexOf LastIndexOf FindIndex FindLastIndex Find FindLast FindAll GetRange Slice Insert InsertRange Remove RemoveAt RemoveAll RemoveRange Reverse Sort TrueForAll ForEach ToArray';
 const taskMembers = 'CompletedTask FromResult FromException FromCanceled ConfigureAwait GetAwaiter Result IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled';
 const calendarMembers = 'MinValue MaxValue FromDateTime Parse ParseExact TryParse TryParseExact CompareTo Equals GetHashCode ToString';
@@ -122,10 +124,12 @@ export const catalog = [
       type('LinkedList<T>', 'Count First Last AddFirst AddLast AddBefore AddAfter Clear Contains CopyTo Find FindLast GetEnumerator Remove RemoveFirst RemoveLast',
         'Add a value or reattach an existing detached node. Structural changes invalidate active enumerators.'),
       type('LinkedListNode<T>', 'List Next Previous Value', 'A detached node retains its value and has no list or neighbors.'),
-      type('Dictionary<TKey, TValue>', dictionaryMembers,
-        'Supports indexing and string comparers. Keys and Values return snapshots.'),
+      type('Dictionary<TKey, TValue>', managedDictionaryMembers,
+        'Supports indexing, equality comparers and Remove(key, out value). A missing indexer key raises KeyNotFoundException. Keys and Values return snapshots.'),
+      type('KeyNotFoundException', 'Message InnerException StackTrace GetBaseException ToString',
+        'Catch this exception when reading a missing key, or use TryGetValue to test for it.'),
       type('CollectionExtensions', 'GetValueOrDefault'),
-      type('SortedList<TKey, TValue>', dictionaryMembers, 'Enumerates entries in key order.'),
+      type('SortedList<TKey, TValue>', managedDictionaryMembers, 'Enumerates entries in key order.'),
       type('KeyValuePair', 'Create'),
       type('KeyValuePair<TKey, TValue>', 'Key Value Deconstruct ToString'),
       type('HashSet<T>', 'Count Add Clear Contains TryGetValue Remove RemoveWhere CopyTo ExceptWith IntersectWith UnionWith SymmetricExceptWith IsSubsetOf IsProperSubsetOf IsSupersetOf IsProperSupersetOf Overlaps SetEquals'),
@@ -181,8 +185,15 @@ export const catalog = [
       type('StringBuilder', 'Length Capacity MaxCapacity EnsureCapacity Append AppendLine AppendFormat AppendJoin Insert Remove Replace CopyTo Clear ToString',
         'Supports reading and writing individual characters by index. AppendLine uses Environment.NewLine. The runtime limit is 1,048,576 UTF-16 code units.'),
       type('NormalizationForm','FormC FormD FormKC FormKD'),
-      type('Encoding', 'UTF8 ASCII Unicode BigEndianUnicode Latin1 CodePage WebName IsSingleByte GetEncoding GetPreamble GetBytes GetByteCount GetString GetChars GetCharCount',
-        'GetEncoding accepts names and code pages for these five encodings. GetBytes and GetChars support destination buffers. GetPreamble returns the byte order mark separately.'),
+      type('Encoding', 'Default UTF8 ASCII Unicode BigEndianUnicode Latin1 GetEncoding Convert ' + encodingMembers,
+        'GetEncoding accepts names and code pages for these five encodings. Default uses UTF-8 without a byte order mark. GetBytes and GetChars accept arrays and managed spans. TryGetBytes and TryGetChars report zero written when the buffer is too small.'),
+      type('ASCIIEncoding', encodingMembers, 'Unsupported characters map to a question mark.'),
+      type('UTF8Encoding', encodingMembers, 'Constructor options control the byte order mark and strict validation. GetPreamble returns the mark separately.'),
+      type('UnicodeEncoding', encodingMembers, 'UTF-16 with selectable byte order, byte order mark and strict validation.'),
+      type('EncoderFallbackException', 'Message InnerException StackTrace GetBaseException ToString',
+        'Strict encoding rejects unpaired UTF-16 surrogates.'),
+      type('DecoderFallbackException', 'Message InnerException StackTrace GetBaseException ToString',
+        'Strict decoding rejects invalid byte sequences.'),
     ],
   },
   {

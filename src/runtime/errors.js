@@ -29,6 +29,8 @@ parents.set('TaskCanceledException','OperationCanceledException');
 parents.set('HttpRequestException','Exception');
 parents.set('IOException','SystemException');
 parents.set('InvalidDataException','SystemException');
+parents.set('EncoderFallbackException','ArgumentException');
+parents.set('DecoderFallbackException','ArgumentException');
 export const exceptionBase = name => parents.get(name);
 const traces = new WeakMap();
 export const isException = value => traces.has(value);
@@ -78,6 +80,7 @@ function describe(exception) {
     if (chain.length) append('\n ---> ');
     chain.push(e);
     const namespace = e.Name === 'InvalidEnumArgumentException' ? 'System.ComponentModel.'
+      : e.Name === 'EncoderFallbackException' || e.Name === 'DecoderFallbackException' ? 'System.Text.'
       : e.Name === 'InvalidDataException' || e.Name === 'IOException' ? 'System.IO.'
       : e.Name === 'HttpRequestException' ? 'System.Net.Http.' : 'System.';
     append(namespace + e.Name);

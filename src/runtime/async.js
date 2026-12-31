@@ -48,7 +48,9 @@ function suspended(task,signal) {
 export function asyncBody(p, body, locals, enumerating = false) {
   if (body.iterator && !enumerating) {
     const createFrame = iteratorFrames(p,locals);
-    const GetAsyncEnumerator = () => asyncBody(p,body,createFrame(),true);
+    // Both creation and subsequent MoveNextAsync/DisposeAsync calls can
+    // happen under a different entry than the original iterator invocation.
+    const GetAsyncEnumerator = p.bindEntry(() => asyncBody(p,body,createFrame(),true));
     return simple(locals.result) === 'IAsyncEnumerator' ? GetAsyncEnumerator() : Object.freeze({GetAsyncEnumerator});
   }
   const execute = p.diagnostics ? locatedGenerator(executeNode) : executeNode;

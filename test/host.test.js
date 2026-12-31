@@ -2,6 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter, genericMethod, hostEvent } from '../src/index.js';
 
+test('host array Count properties coexist with LINQ calls without probing inherited members', async () => {
+  const items = [1,2,3], inherited = [2,3], methods = [1,2];
+  let reads = 0;
+  Object.defineProperty(items, 'Count', {get() { reads++; return this.length; }});
+  const prototype = Object.create(Array.prototype);
+  Object.defineProperty(prototype, 'Count', {get() { assert.fail('Read an inherited host property'); }});
+  Object.setPrototypeOf(inherited, prototype);
+  Object.defineProperty(methods, 'Count', {value() { return this.length + 10; }});
+  const instance = await new CSharpInterpreter({globals:{items,inherited,methods}}).createAsync(`
+    using System.Linq;
+    class Example {
+      object Property() => items.Count;
+      int[] Calls() => new[] { items.Count(), items.Count(x => x > 1),
+        inherited.Count(), methods.Count(), Enumerable.Count(methods) };
+    }`);
+  assert.deepEqual(instance.invoke('Calls'), [3,2,2,12,2]);
+  assert.equal(reads, 0);
+  assert.equal(instance.invoke('Property'), 3);
+  items.push(4);
+  assert.equal(instance.invoke('Property'), 4);
+  assert.equal(reads, 2);
+});
+
 test('generic host operations preserve their receiver and closed factory names', () => {
   const sensor = {
     Value:10,

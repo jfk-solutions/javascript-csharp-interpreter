@@ -58,6 +58,55 @@ test('Thread.Sleep delegates to an explicit synchronous clock without blocking t
 const create = (members, options) => new CSharpInterpreter(options).createAsync(
   'using System; using System.Threading.Tasks; class C {' + members + '}');
 
+test('deferred iterators use their producing entry on every yield and early disposal',async()=>{
+  const session = await new CSharpInterpreter().createSessionAsync(`
+    using System.Collections.Generic;
+    using System.Threading.Tasks;
+    class C {
+      static IEnumerable<int> sync;
+      static IAsyncEnumerable<int> stream;
+      public void Save() { sync = Values(); stream = Stream(); }
+      IEnumerable<int> Values() {
+        try { yield return HostId; yield return HostId; yield return -1; }
+        finally { Record(HostId); }
+      }
+      async IAsyncEnumerable<int> Stream() {
+        try {
+          yield return HostId;
+          await Task.Yield();
+          yield return HostId;
+          yield return -1;
+        } finally { await Task.Yield(); Record(HostId); }
+      }
+      public int Read() {
+        int n = 0;
+        foreach (var value in sync) {
+          n = n * 100 + value * 10 + HostId;
+          if (n > 99) break;
+        }
+        return n;
+      }
+      public async Task<int> ReadAsync() {
+        int n = 0;
+        await foreach (var value in stream) {
+          n = n * 100 + value * 10 + HostId;
+          if (n > 99) break;
+        }
+        return n;
+      }
+    }`);
+  const events = [];
+  const entry = id=>session.createWithGlobals({HostId:id,Record:value=>events.push([id,value])},'C');
+  try {
+    const producer = entry(1), consumer = entry(2);
+    producer.invoke('Save');
+    assert.equal(consumer.invoke('Read'),1212);
+    assert.equal(consumer.invoke('Read'),1212);
+    assert.deepEqual(await Promise.all([consumer.invoke('ReadAsync'),producer.invoke('ReadAsync')]),[1212,1111]);
+    assert.deepEqual(events,[[1,1],[1,1],[1,1],[1,1]]);
+  } finally { session.dispose(); }
+});
+
 test('async starts synchronously, preserves operand order, and resumes with host results', async () => {
   const calls = [];
   let release;

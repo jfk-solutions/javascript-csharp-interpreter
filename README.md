@@ -113,7 +113,11 @@ The filter applies only to the current external entry. Initializers, internal C#
 
 ### Reuse a compilation and its static fields
 
-For several entry classes in one project, use `createSessionAsync(files)` once. It parses the sources and loads the requested CLR modules. Each `session.create` constructs an entry with its own instance fields and optional constructor arguments. Static fields, host bindings and the lifetime of pending tasks belong to the session.
+Use `engine.analyzeProject(files).dependencies('Demo.Entry')` to inspect a project without running initializers or loading CLR modules. The result contains sorted `types` and `files` arrays including the entry itself. Reuse the analysis across entries to cache each type's direct references. It follows base types, partial declarations, aliases, member signatures and bodies, and visible extension candidates. Use qualified names for ambiguous entries.
+
+This is a static estimate. Dynamic calls, reflection, complex overloads and inferred receiver types can produce missing or extra dependencies. Keep the full project for execution when selection is uncertain.
+
+For several entry classes in one project, use `createSessionAsync(files)` once. It parses the sources and loads the requested CLR modules. Each `session.create` constructs an entry with its own instance fields and optional constructor arguments. Static fields and the lifetime of pending tasks belong to the session.
 
 ```js
 import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
@@ -139,6 +143,26 @@ try {
 ```
 
 Use the synchronous `createSession` for built-in types only. Dispose the session once to invalidate all entries. Separate sessions and standalone `create` calls have isolated script state. JavaScript objects explicitly supplied to both sessions remain shared.
+
+Use `session.createWithGlobals(bindings, className, ...constructorArgs)` to override engine globals for one entry. Own properties on the bindings object stay live. Expose a setter to allow assignments. Script instances, escaped callbacks, iterators and async continuations retain their originating bindings. A static initializer runs once and sees the bindings of the entry that first initializes the type.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const session = new CSharpInterpreter().createSession(`
+  class Meter {
+    static int reads;
+    public string Read() => $"{Owner.Name} #{++reads}";
+  }`);
+try {
+  const left = session.createWithGlobals({ Owner: { Name: 'Left' } }, 'Meter');
+  const right = session.createWithGlobals({ Owner: { Name: 'Right' } }, 'Meter');
+  console.log(left.invoke('Read'));  // Left #1
+  console.log(right.invoke('Read')); // Right #2
+} finally {
+  session.dispose();
+}
+```
 
 If a script registers a callback object with the host, keep the opaque receiver and use `entry.invokeOnWhere(receiver, 'Hi', (method, owner) => owner === 'Demo.Observer' && method.parameters.length === 0)`. This accepts only public instance methods of constructed objects belonging to the same session. As with `invokeWhere`, the predicate runs before overload selection on every call.
 
@@ -443,7 +467,7 @@ The interpreter tracks primitive types in script-created `object[]` and `List<ob
 - Managed `stackalloc` supports explicit `Span<T>` and `ReadOnlySpan<T>` targets with primitive elements. Lifetime analysis is incomplete. Unsafe pointer operations are rejected at execution.
 - LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. Each enumeration of a script iterator gets its own parameters, including async iterators. Captured variables and the receiver remain shared. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
 - Regex supports named captures and replacement strings such as `${name}`. Lookarounds, balancing groups and pattern backreferences are unavailable.
-- The package supplies no filesystem, `System.IO.Path`, socket or process access. An application must explicitly register any external service it wants to expose.
+- The package supplies no filesystem, `System.IO.Path`, socket or process access. The optional [virtual files example](examples/virtual-files.js) shows how to inject `globals: virtualFiles([['/notes.txt', 'Hello']])`. Its `File`, `Path` and `Directory` globals use a read-only, case-sensitive in-memory snapshot with one virtual root.
 
 ## Performance measurements
 
