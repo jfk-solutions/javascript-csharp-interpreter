@@ -299,6 +299,29 @@ export const catalog = [
   unavailable('System.IO', 'Files and paths are outside the built-in runtime.',
     'Scripts cannot open local files or resolve host paths through this namespace.',
     ['File','Directory','Path','FileInfo','DirectoryInfo','DriveInfo','FileStream','MemoryStream','StreamReader','StreamWriter','BinaryReader']),
-  unavailable('System.Net.Sockets', 'The runtime provides no socket access.',
-    'TCP connections and network streams are unavailable.', ['TcpClient','NetworkStream']),
+  {
+    name:'System.Net',
+    description:'Parse, compare and map IPv4 and IPv6 addresses in memory. DNS and network access are unavailable.',
+    types:[
+      type('IPAddress', 'Any None Loopback Broadcast IPv6Any IPv6None IPv6Loopback Parse TryParse IsLoopback Equals GetAddressBytes MapToIPv4 MapToIPv6 Address AddressFamily ScopeId IsIPv4MappedToIPv6 IsIPv6LinkLocal IsIPv6SiteLocal IsIPv6Multicast IsIPv6Teredo IsIPv6UniqueLocal ToString',
+        'Use numeric scope IDs for IPv6. Interface names require an operating system lookup.'),
+    ],
+  },
+  {
+    name:'System.Net.Sockets',
+    description:'Identify address families. Opening sockets, TCP connections and network streams is unavailable.',
+    types:[type('AddressFamily','Unknown Unspecified InterNetwork InterNetworkV6')],
+  },
+  {
+    name:'System.Runtime.InteropServices',
+    description:'Calculate sequential layout sizes and read virtual platform values supplied by the host.',
+    types:[
+      type('Marshal','SizeOf','Supports fixed-width primitives and sequential structs with literal Pack and Size. No native memory access.'),
+      type('LayoutKind','Sequential Explicit Auto','Only sequential layouts support size calculations.'),
+      type('RuntimeInformation','IsOSPlatform OSDescription OSArchitecture ProcessArchitecture FrameworkDescription RuntimeIdentifier',
+        'Supply environment options when creating the interpreter. Missing platform details raise an error.'),
+      type('OSPlatform','Create Linux Windows OSX FreeBSD Equals ToString'),
+      type('Architecture','X86 X64 Arm Arm64 Wasm S390x LoongArch64 Armv6 Ppc64le RiscV64 ToString'),
+    ],
+  },
 ];

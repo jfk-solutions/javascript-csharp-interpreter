@@ -48,9 +48,9 @@ export function expressions(p) {
     if (typeof type !== 'string') return;
     if (!type.endsWith('?')) return /^(?:System\.)?Nullable<(.+)>$/.exec(type)?.[1];
     const name = type.slice(0,-1);
-    if (defaultValue(name) != null || /^(?:System\.)?(?:DateTime|TimeSpan|Guid)$/.test(name)) return name;
     const declaration = p.lookupType?.(name);
     if (declaration?.kind === 'struct' || declaration?.kind === 'enum' || declaration?.recordStruct) return name;
+    if (defaultValue(name) != null) return name;
   }
 
   function nullableMember(value,type,name,context) {

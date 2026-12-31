@@ -14,7 +14,8 @@ var output = new JsonObject();
 const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
 object[] fixtures = [
     new IntegerArithmetic(), new IntegerConversions(), new IntegerLiterals(), new IntegerSources(),
-    new DecimalArithmetic(), new DecimalConversions(), new DecimalFormatting(), new UserConversions()
+    new DecimalArithmetic(), new DecimalConversions(), new DecimalFormatting(), new UserConversions(),
+    new GenericConstraints()
 ];
 foreach (object fixture in fixtures)
 {

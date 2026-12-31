@@ -11,7 +11,7 @@ const expected = JSON.parse(read('expected.json'));
 
 const fixtures = [
   'IntegerArithmetic', 'IntegerConversions', 'IntegerLiterals', 'IntegerSources',
-  'DecimalArithmetic', 'DecimalConversions', 'DecimalFormatting', 'UserConversions'
+  'DecimalArithmetic', 'DecimalConversions', 'DecimalFormatting', 'UserConversions', 'GenericConstraints'
 ];
 for (const fixture of fixtures) {
   describe('.NET 11 parity for ' + fixture, async () => {

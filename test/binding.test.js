@@ -3,6 +3,118 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import {decimal,isDecimal,decimalText} from '../src/decimal.js';
 
+test('invalid type arguments fail before a static initializer or constructor runs',()=>{
+  const script = new CSharpInterpreter({globals:{Host:{Fail(){assert.fail('unexpected initialization');}}}}).create(`
+    class Gate<T> where T : class, new() {
+      static Gate() { Host.Fail(); }
+      public Gate() { Host.Fail(); }
+    }
+    class Hidden { private Hidden() {} }
+    abstract class Abstract { public Abstract() {} }
+    class App {
+      object Value() => new Gate<int>();
+      object Private() => new Gate<Hidden>();
+      object AbstractType() => new Gate<Abstract>();
+      object String() => new Gate<string>();
+    }`, 'App');
+  for (const method of ['Value','Private','AbstractType','String'])
+    assert.throws(()=>script.invoke(method),/Generic constraint failed/);
+});
+
+test('constrained extension lookup initializes only the selected declaration',()=>{
+  const script = new CSharpInterpreter({globals:{Host:{Fail(){assert.fail('wrong overload');}}}}).create(`
+    static class ReferenceExtensions {
+      static ReferenceExtensions() { Host.Fail(); }
+      public static string Describe<T>(this T arg) where T:class => "class";
+    }
+    static class ValueExtensions {
+      public static string Describe<T>(this T arg) where T:struct => typeof(T).Name;
+    }
+    class App { string Run() => (5U).Describe(); }`, 'App');
+  assert.equal(script.invoke('Run'),'UInt32');
+});
+
+test('constraints recognize common CLR interfaces, delegates, enums and nullable values',()=>{
+  const script = new CSharpInterpreter().create(`
+    enum Color { Green }
+    delegate void Notify();
+    class App {
+      bool IsEnum<T>() where T:struct, System.Enum => true;
+      bool Callback<T>() where T:System.Delegate => true;
+      bool Ordered<T>() where T:System.IComparable<T> => true;
+      bool Sequence<T>() where T:System.Collections.Generic.IEnumerable<int> => true;
+      bool Run() => IsEnum<Color>() && Callback<Notify>() && Ordered<int>() && Sequence<int[]>();
+      bool Wrong() => IsEnum<int?>();
+      bool WrongKind() => Sequence<string[]>();
+    }`, 'App');
+  assert.equal(script.invoke('Run'),true);
+  assert.throws(()=>script.invoke('Wrong'),/Unknown method/);
+  assert.throws(()=>script.invoke('WrongKind'),/Unknown method/);
+});
+
+test('inference follows closed generic ancestors and inherited interface diamonds', t=>{
+  const script = new CSharpInterpreter().create(`
+    interface IResult<T> {}
+    interface ILeft<T> : IResult<T[,]> {}
+    interface IRight<T> : IResult<T[,]> {}
+    interface IJoined<T> : ILeft<T>, IRight<T> {}
+    class Root<TKey,TValue> : IJoined<TValue> {}
+    class Branch<T> : Root<T[],System.UInt64> {}
+    class Leaf : Branch<string> {}
+    class Handler {
+      string Base<K,V>(Root<K[],V> value) => typeof(K).Name + typeof(V).Name;
+      string Element<T>(IResult<T[,]> value) => typeof(T).Name;
+      string Run() {
+        var leaf = new Leaf();
+        Branch<string> branch = leaf;
+        return Base(leaf) + Element(branch) + Element(new Leaf());
+      }
+    }`,'Handler');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'StringUInt64UInt64UInt64');
+});
+
+test('array element inference uses declared metadata without touching initializers', t=>{
+  const script = new CSharpInterpreter({globals:{unexpected:()=>assert.fail('Ran a static initializer')}}).create(`
+    interface IValue<T> {}
+    interface IItems<T> : IValue<T[]> {}
+    class Base<T> : IItems<T> {}
+    class Leaf : Base<int> { static int Field = unexpected(); }
+    class Handler {
+      string Sequence<T>(IEnumerable<IValue<T[]>> items) => typeof(T).Name;
+      string Array<T>(IValue<T[]>[] items) => typeof(T).Name;
+      string Run() => Sequence(new Leaf[0]) + Array(new Leaf[0]);
+    }`,'Handler');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int32Int32');
+});
+
+test('conflicting interface instantiations need an independent inference bound', t=>{
+  const script = new CSharpInterpreter().create(`
+    interface IEntry<T> {}
+    class Mixed : IEntry<int>, IEntry<long> {}
+    class Handler {
+      string Pick<T>(IEntry<T> value) => typeof(T).Name;
+      string Pick(object value) => "fallback";
+      string Choose<T>(IEntry<T> value,T key) => typeof(T).Name;
+      string Run() => Pick(new Mixed()) + Choose(new Mixed(),1L);
+    }`,'Handler');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'fallbackInt64');
+});
+
+test('malformed inheritance that keeps growing its type argument is bounded', t=>{
+  const script = new CSharpInterpreter().create(`
+    interface IResult<T> {}
+    interface ILoop<T> : ILoop<T[]> {}
+    class Handler {
+      string Tag<T>(IEnumerable<IResult<T>> xs) => typeof(T).Name;
+      string Run() => Tag(new ILoop<int>[0]);
+    }`,'Handler');
+  t.after(()=>script.dispose());
+  assert.throws(()=>script.invoke('Run'),/Generic (instantiation|inheritance) limit/);
+});
+
 test('expanded decimal arguments and inferred parameters use exact decimal values', t => {
   const script = new CSharpInterpreter().create(`
     class Handler {

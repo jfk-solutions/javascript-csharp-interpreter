@@ -63,7 +63,7 @@ const sequenceInterfaces = new Map(Object.entries({
 }).map(([name,sources])=>[name,new Set(sources.split(' '))]));
 
 // Return the type arguments as seen through the declared interface.
-function projection(target,source) {
+export function projection(target,source) {
   const kind = simple(source);
   if (target === 'IEnumerable' && kind === 'string') return ['char'];
   if (source.endsWith('[]') && ['IEnumerable','IList','IReadOnlyList','ICollection','IReadOnlyCollection'].includes(target))
@@ -210,17 +210,64 @@ export function generics(tick,declaring) {
     return bind(cls,parts.length-1);
   }
 
-  function method(template,types,values,names,scriptType) {
+  function method(template,types,values,names,scriptType,lookupType) {
     if (!template.generic?.length) return template;
     if (types?.length) return specialize(template,types);
     const bounds = new Map(), lambdas = [];
     const hints = values[Symbol.for('csharp.hints')];
-    function infer(formal,actual) {
+    let conflictingInterfaces = false;
+    // Match a constructed parameter against metadata only. Looking up each
+    // closed base in its owner's context substitutes type parameters without
+    // creating an instance or running any static initializers.
+    function match(formal,actual,cls) {
+      const expected = typePath(formal);
+      function direct(name) {
+        const projected = projection(simple(formal),name);
+        if (projected) return typeArguments(formal).map((p,i)=>[p,projected[i]]);
+        const provided = typePath(name), pairs = [];
+        for (let i=expected.length-1;i>=0 && provided.length;i--) {
+          const param = expected[i], arg = provided.pop();
+          if (param.name !== arg.name || param.args.length !== arg.args.length) break;
+          param.args.forEach((p,j)=>pairs.push([p,arg.args[j]]));
+        }
+        if (pairs.length) return pairs;
+      }
+      const exact = direct(actual);
+      if (exact) return exact;
+      const root = cls ?? lookupType?.(actual);
+      if (!root) return;
+      const pending = [root], visited = new Set(pending);
+      let result;
+      for (let i=0;i<pending.length;i++) {
+        const owner = pending[i];
+        for (const base of owner.bases) {
+          tick();
+          const parent = lookupType?.(base,owner);
+          const pairs = direct(canonical(parent?.closedName ?? base));
+          if (pairs) {
+            // Diamond inheritance may expose the same closed interface twice.
+            // Different instantiations provide no unique inference bound.
+            if (result && JSON.stringify(result) !== JSON.stringify(pairs)) {
+              conflictingInterfaces = true;
+              return;
+            }
+            result = pairs;
+          } else if (parent && !visited.has(parent)) {
+            if (visited.size >= 256) throw new RangeError('Generic inheritance limit');
+            visited.add(parent);
+            pending.push(parent);
+          }
+        }
+      }
+      return result;
+    }
+    function infer(formal,actual,cls) {
       if (!formal || !actual) return;
       while (formal.endsWith(']')) {
         const start = formal.lastIndexOf('[');
         if (start < 0 || !actual.endsWith(formal.slice(start))) return;
         tick();
+        cls = undefined;
         actual = actual.slice(0,start-formal.length);
         formal = formal.slice(0,start);
       }
@@ -232,17 +279,7 @@ export function generics(tick,declaring) {
         if (!bounds.has(formal)) bounds.set(formal,new Set());
         bounds.get(formal).add(actual);
       } else if (formal.includes('<')) {
-        const projected = projection(simple(formal),actual);
-        if (projected) {
-          typeArguments(formal).forEach((p,i)=>infer(p,projected[i]));
-          return;
-        }
-        const expected = typePath(formal), provided = typePath(actual);
-        while (expected.length && provided.length) {
-          const param = expected.pop(), arg = provided.pop();
-          if (param.name !== arg.name || param.args.length !== arg.args.length) break;
-          param.args.forEach((p,i)=>infer(p,arg.args[i]));
-        }
+        for (const [param,arg] of match(formal,actual,cls) ?? []) infer(param,arg);
       }
     }
     const last = template.parameters.length - 1;
@@ -269,8 +306,7 @@ export function generics(tick,declaring) {
       const scriptName = cls?.closedName ?? cls?.name;
       const actual = (hint && hint !== 'var' ? hint : null) ?? scriptName ??
         (Array.isArray(arg) ? arg[Symbol.for('csharp.arrayType')] : undefined) ?? scalarType(arg);
-      if (actual) infer(formal,canonical(actual));
-      if (cls && formal.includes('<')) for (const base of cls.bases) infer(formal,canonical(base));
+      if (actual) infer(formal,canonical(actual),actual === scriptName ? cls : undefined);
     }
     // Infer inputs from the whole argument list before considering outputs.
     for (const {lambda,args,result} of lambdas) {
@@ -280,7 +316,7 @@ export function generics(tick,declaring) {
       const output = lambda.result ?? (body?.kind === 'return' && expressionType(body.expr,params,tick));
       if (output) infer(result,canonical(lambda.async ? 'Task<'+output+'>' : output));
     }
-    if (bounds.size !== template.generic.length) return template;
+    if (bounds.size !== template.generic.length) return conflictingInterfaces ? undefined : template;
     const args = template.generic.map(name=>bestBound(bounds.get(name)));
     if (args.every(Boolean)) return specialize(template,args);
   }

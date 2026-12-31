@@ -9,10 +9,14 @@ import { asyncBody } from './async.js';
 import { iteratorBody } from './iterator.js';
 import { expressions } from './expressions.js';
 import { statements } from './statements.js';
-import { simple, defaultValue, convert, primitiveMatch, typeArguments } from './types.js';
+import { simple, defaultValue as primitiveDefault, convert, primitiveMatch, typeArguments } from './types.js';
 import { blocked, own, read, scope, cell, declare, hostReference, select, bind } from './bindings.js';
 
 import {scriptConversions} from './conversions.js';
+import {scriptAssignable} from './assignability.js';
+import {satisfiesConstraints} from './constraints.js';
+import {extensions} from './extensions.js';
+
 export function instantiate(unit,className,options,extra) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
   const {root,lookupType:definition,namespace,namespaceMember,nested,declaring,expand,imports,fullName} = names(unit);
@@ -69,13 +73,24 @@ export function instantiate(unit,className,options,extra) {
     const info = objects.get(value);
     if (info && simple(name) !== 'object') {
       const desired = lookupType(name);
-      if (desired) return info.chain.some(c=>c===desired || c.bases.some(b=>lookupType(b,c)===desired));
+      if (desired) return scriptAssignable(info.chain[0],desired,lookupType);
     }
     if (info) return simple(name) === 'object' || info.chain.some(c =>
       (c.name === simple(name) && (!c.closedTypes || !name.includes('<') ||
         c.closedTypes.join(',') === typeArguments(name).map(canonical).join(','))) ||
       c.bases.some(b=>b === name || !name.includes('<') && simple(b) === simple(name)));
     if (value == null) return false;
+    if (Array.isArray(value) && name.endsWith('[]')) {
+      const actual = value[Symbol.for('csharp.arrayType')] ?? sourceType;
+      if (actual?.endsWith('[]')) {
+        const element = lookupType(actual.slice(0,-2));
+        if (element) {
+          const target = lookupType(name.slice(0,-2));
+          if (element.kind==='struct' || element.recordStruct || element.kind==='enum') return element===target;
+          if (target) return scriptAssignable(element,target,lookupType);
+        }
+      }
+    }
     if (matchesException(value,simple(name))) return true;
     const allowed = hostTypes.get(value);
     if (allowed?.includes(name.replace(/\?$/,''))) return true;
@@ -138,12 +153,26 @@ export function instantiate(unit,className,options,extra) {
   function invokeBody(body,locals) {
     return run(()=>bodyValue(body,locals));
   }
-  function invoke(receiver,methods,args,names,context = {}) {
+  function resolveMethod(method,args,names,types,owner) {
+    if (types?.length && method.generic?.length!==types.length) return;
+    const closed = generic.method(method,types,args,names,p.scriptType,lookupType);
+    if (closed && satisfiesConstraints(closed,owner,lookupType,tick)) return closed;
+  }
+  p.resolveMethod = resolveMethod;
+  function invoke(receiver,methods,args,names,context = {},owners) {
     return run(()=>{
-      if (context.types?.length) methods = methods.filter(m=>m.generic?.length === context.types.length);
-      methods = methods.map(m=>generic.method(m,context.types,args,names,p.scriptType)).filter(Boolean);
+      const owner = p.scriptType(receiver);
+      methods = methods.map(m=>{
+        const closed = resolveMethod(m,args,names,context.types,owners?.get(m) ?? owner);
+        if (!closed || !owners) return closed;
+        const type = closed.parameters[0].type;
+        if (!isType(args[0],type,args[Symbol.for('csharp.hints')]?.[0]?.type)) return;
+        owners.set(closed,owners.get(m));
+        return closed;
+      }).filter(Boolean);
       const selection = select(methods,args,names,isType,p.scriptType);
       const {method} = selection;
+      if (owners) receiver = staticObject(owners.get(method));
       context.type = method.result;
       const frame = scope(null,receiver);
       frame.result = method.result;
@@ -253,24 +282,7 @@ export function instantiate(unit,className,options,extra) {
     if (context.optional) return;
     throw new Error('Unavailable member: ' + key);
   }
-  function extensionMember(target,key,context) {
-    const name = context.index ? 'this' : key;
-    for (const type of unit.classes) {
-      const candidates = type.methods.filter(m=>m.parameters[0]?.extension &&
-        isType(target,m.parameters[0].type));
-      const methods = candidates.filter(m=>m.name === name);
-      if (methods.length) return read((...args)=>invoke(staticObject(type),methods,[target,...args]));
-      const getters = candidates.filter(m=>m.name === 'get_' + name);
-      const setters = candidates.filter(m=>m.name === 'set_' + name);
-      if (getters.length || setters.length) {
-        const args = context.index ? [target,key] : [target];
-        return {
-          get:()=>invoke(staticObject(type),getters,args),
-          set:setters.length ? value=>invoke(staticObject(type),setters,[...args,value]) : undefined
-        };
-      }
-    }
-  }
+  const extensionMember = extensions(unit.classes,callback,invoke);
   function reference(node,locals) {
     if (node.kind === 'index') return indexReference(node,locals);
     const key = node.name;
@@ -312,13 +324,28 @@ export function instantiate(unit,className,options,extra) {
     throw new Error('Unavailable member: ' + key);
   }
 
+  const valueDeclarations = new Set(unit.classes.filter(c=>c.kind==='enum' || c.kind==='struct' || c.recordStruct).map(c=>c.name));
+  function defaultValue(name,owner) {
+    const primitive = primitiveDefault(name);
+    if (primitive!=null || !name || name.endsWith('?') || !valueDeclarations.has(simple(name))) return primitive;
+    const cls = lookupType(name,owner);
+    if (cls?.kind==='enum') return 0;
+    if (cls?.kind!=='struct' && !cls?.recordStruct) return null;
+    if (!satisfiesConstraints(cls,cls,lookupType,tick))
+      throw new TypeError('Generic constraint failed for '+fullName(cls));
+    // default(T) must zero the storage even when T declares a constructor.
+    const info = resume(()=>allocate(cls,false));
+    info.initializing = false;
+    return info.receiver;
+  }
   function allocate(type,isStatic) {
     const receiver = Object.create(null);
     const info = {receiver,chain:hierarchy(type),static:isStatic,fields:new Map(),methods:new Map(),initializing:true};
     objects.set(receiver,info);
     for (const cls of isStatic ? [type] : info.chain) for (const f of cls.fields) if (!!f.static === isStatic) {
       if (blocked.has(f.name)) throw new Error('Invalid field ' + f.name);
-      info.fields.set(f,cell(defaultValue(f.type),f.type,coerce));
+      const initial = f.get && !f.set ? primitiveDefault(f.type) : defaultValue(f.type,cls);
+      info.fields.set(f,cell(initial,f.type,coerce));
     }
     return info;
   }
@@ -350,6 +377,8 @@ export function instantiate(unit,className,options,extra) {
   }
   function staticObject(type) {
     if (!statics.has(type)) {
+      if (!satisfiesConstraints(type,type,lookupType,tick))
+        throw new TypeError('Generic constraint failed for '+fullName(type));
       const info = allocate(type,true);
       statics.set(type,info.receiver);
       resume(()=>initialize(info,0,[]));
@@ -364,6 +393,9 @@ export function instantiate(unit,className,options,extra) {
     if (cls) {
       const obj = staticObject(cls);
       if (cls.static) return obj;
+      if (!args.length && (cls.kind==='struct' || cls.recordStruct || cls.kind==='enum') &&
+          !cls.methods.some(m=>!m.static && m.name===cls.name && !m.parameters.length))
+        return defaultValue(name,owner);
       const info = allocate(cls,false);
       resume(()=>initialize(info,0,args,true,names));
       info.initializing = false;
@@ -376,6 +408,11 @@ export function instantiate(unit,className,options,extra) {
       if (value && typeof value === 'object' && !runtimeTypes.has(value))
         runtimeTypes.set(value,[name,key]);
       return value;
+    }
+    if (!args.length) {
+      const initial = primitiveDefault(name);
+      if (initial!=null) return initial;
+      if (key==='object') return Object.create(null);
     }
     throw new Error('Unavailable class: ' + name);
   }

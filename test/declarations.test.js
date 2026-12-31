@@ -328,3 +328,62 @@ test('partial nested types remain separate across enclosing generic arities', ()
   const nested = classes.filter(c=>c.declaringType === 'Container');
   assert.deepEqual(nested.map(c=>c.fields.map(f=>f.name)),[['Id'],['Data']]);
 });
+
+test('type, delegate, method and local function constraints retain parameter names and order', () => {
+  const {classes:[factory,base,derived]} = parse(`
+    delegate T Factory<T>() where T : class?, INode<T>, new();
+    abstract class Repository<TKey, TValue>
+      where TKey : notnull
+      where TValue : struct, System.IComparable<TValue>
+    {
+      public abstract T? Read<T>(TKey key);
+      public void Write<T>(T input) where T : IWriter<TKey, TValue>, allows ref struct {
+        static int Size<TItem>() where TItem : unmanaged => sizeof(TItem);
+      }
+    }
+    class Store : Repository<int, long> {
+      public override T? Read<T>(int key) where T : default => default;
+    }
+  `);
+  assert.deepEqual(factory.constraints,[{parameter:'T',types:['class?','INode<T>','new()']}]);
+  assert.deepEqual(base.constraints,[
+    {parameter:'TKey',types:['notnull']},
+    {parameter:'TValue',types:['struct','System.IComparable<TValue>']},
+  ]);
+  const write = base.methods.find(m=>m.name === 'Write');
+  assert.deepEqual(write.constraints,[{parameter:'T',types:['IWriter<TKey,TValue>','allows ref struct']}]);
+  assert.deepEqual(write.body.items[0].constraints,[{parameter:'TItem',types:['unmanaged']}]);
+  assert.deepEqual(derived.methods[0].constraints,[{parameter:'T',types:['default']}]);
+});
+
+test('extension lowering preserves receiver and method constraints independently', () => {
+  const [helpers] = parse(`
+    static class Helpers {
+      extension<T>(ICollection<T> source) where T : class {
+        public int Length => source.Count;
+        public U Create<U>() where U : T, new() => new U();
+      }
+    }
+  `).classes;
+  const block = [{parameter:'T',types:['class']}];
+  const method = [{parameter:'U',types:['T','new()']}];
+  assert.deepEqual(helpers.extensions[0].constraints,block);
+  assert.deepEqual(helpers.extensions[0].methods[0].constraints,method);
+  assert.deepEqual(helpers.methods.find(m=>m.name === 'Create').constraints,[...block,...method]);
+  assert.deepEqual(helpers.methods.find(m=>m.name === 'get_Length').constraints,block);
+});
+
+test('merged partial declarations retain constraints without duplicate clauses', () => {
+  const [cache] = parse(`
+    partial class Cache<T> {
+      partial void Add<U>(U value) where U : class, new();
+    }
+    partial class Cache<T> where T : notnull {
+      partial void Add<U>(U value) where U : class, new() {}
+    }
+    partial class Cache<T> where T : notnull {}
+  `).classes;
+  assert.deepEqual(cache.constraints,[{parameter:'T',types:['notnull']}]);
+  assert.equal(cache.methods.length,1);
+  assert.deepEqual(cache.methods[0].constraints,[{parameter:'U',types:['class','new()']}]);
+});

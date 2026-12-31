@@ -32,10 +32,12 @@ export function statements(p) {
   function localFunction(node, locals) {
     const fn = p.callback((args,names,context) => {
       const frame = scope(locals);
-      frame.result = node.result;
-      if (context) context.type = node.result;
-      bindParameters(frame,select([node],args,names,isType,p.scriptType),evaluate,declare);
-      return invokeBody(node.body,frame);
+      const method = p.resolveMethod(node,args,names,context?.types,p.scriptType(frame.receiver));
+      if (!method) throw new TypeError('Invalid type arguments for '+node.name);
+      frame.result = method.result;
+      if (context) context.type = method.result;
+      bindParameters(frame,select([method],args,names,isType,p.scriptType),evaluate,declare);
+      return invokeBody(method.body,frame);
     },node.parameters.length);
     declare(locals,node.name,fn);
   }

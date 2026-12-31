@@ -207,6 +207,8 @@ Script types can declare implicit and explicit conversion operators, including c
 
 Closed script types such as `Box<int>` and `Box<string>` have separate static storage. Generic methods support explicit arguments and inference from common primitive, array and constructed types.
 
+The parser keeps `where` clauses on declarations. Method selection checks constraints such as `class`, `struct`, `unmanaged`, `new()`, base types and interfaces before running the selected body. This applies to local functions and generic extensions too. Interface matching follows inherited script declarations. Built-in interface matching covers common collections and scalar types. Nullable reference annotations are advisory.
+
 The same syntax command checks a separate [contextual keyword matrix](test/syntax/contextual.json) with both parsers. It places 49 identifiers in 14 positions, including pattern variables, method calls and local declarations. The matrix uses the `@` prefix where the surrounding grammar requires an escaped identifier.
 
 Set `environment: { machineName: 'demo', platform: 'Unix' }` in the interpreter options to supply virtual values for `Environment.MachineName` and `Environment.OSVersion.Platform`. Reading either value without its corresponding option throws. The interpreter never queries the operating system. Windows platform names select CRLF for `Environment.NewLine`, `Console.WriteLine` and `StringBuilder.AppendLine`. The default is LF.
@@ -235,6 +237,8 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Collections`, `System.Collections.Specialized` | `ArrayList` and `NameValueCollection` |
 | `System.Collections.Concurrent`, `System.Collections.Immutable` | Queue and dictionary operations within one interpreter, nonblocking collection access and immutable dictionary snapshots |
 | `System.Diagnostics` | `Stopwatch` and `Debug.WriteLine` |
+| `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 address literals, numeric scope IDs, address mapping and `AddressFamily`. No DNS queries or socket operations |
+| `System.Runtime.InteropServices` | `Marshal.SizeOf` for fixed-width primitives and sequential structs, including literal `Pack` and `Size`. Virtual `RuntimeInformation`, `OSPlatform` and `Architecture` |
 | `System.ComponentModel`, `System.Drawing` | Property change arguments, invalid enum exceptions and selected named colors |
 
 `Assembly.GetExecutingAssembly()` and `Assembly.GetAssembly(typeof(Example))` describe virtual assemblies. The script version comes from a literal `[assembly: AssemblyVersion("2.7.12.0")]` or defaults to `0.0.0.0`. The location is always an empty string. Scripts cannot load assemblies or discover host paths.
@@ -246,6 +250,8 @@ Core types also include `Version` and `Uri`. URI parsing uses the JavaScript URL
 `DateTime` and `TimeSpan` preserve 100 ns ticks. The interpreter associates sub-millisecond digits with the original JavaScript `Date` object. Copying that object in host code loses these extra digits. Pass the original object or its tick count when you need the full precision.
 
 ### Compatibility limits
+
+`RuntimeInformation` reads the supplied `environment` options only. For example, set `{ platform: 'Unix', osPlatform: 'Linux', osArchitecture: 'Arm64' }` to distinguish Linux from other Unix systems. Additional options include `processArchitecture`, `osDescription`, `runtimeIdentifier` and `frameworkDescription`. Unspecified details can throw on access. Layout calculations assume default packing of 8 bytes and ANSI characters. Explicit layouts and native memory operations are unavailable.
 
 - Signed and unsigned 64-bit integer operations use exact integer arithmetic. Values inside the JavaScript safe integer range use `number`. Wider integers use `bigint`, including in host callbacks and literal syntax nodes. Supply a `bigint` for wide inputs because rounding that has already occurred in a JavaScript number cannot be undone. Native `JSON.stringify` requires a replacer for `bigint`. The interpreter's JSON module can write these values directly. Binary floating-point arithmetic uses JavaScript numbers.
 - Type checks, generic binding, overload resolution and metadata are incomplete. Attributes do not load assemblies. Unsafe pointer operations are rejected at execution.

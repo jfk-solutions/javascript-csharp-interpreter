@@ -67,16 +67,22 @@ export function declarations(p) {
   }
 
   function constraints() {
+    const clauses = [];
     while (take('where')) {
-      id();
+      const parameter = id(), types = [];
       expect(':');
       do {
-        if (take('new')) { expect('('); expect(')'); }
-        else if (take('class')) take('?');
-        else if (peek() === 'allows' && peek(1) === 'ref') { next(); next(); expect('struct'); }
-        else if (!take('struct') && !take('default')) type();
+        if (take('new')) { expect('('); expect(')'); types.push('new()'); }
+        else if (take('class')) types.push(take('?') ? 'class?' : 'class');
+        else if (peek() === 'allows' && peek(1) === 'ref') {
+          next(); next(); expect('struct');
+          types.push('allows ref struct');
+        } else if (peek() === 'struct' || peek() === 'default') types.push(next());
+        else types.push(type());
       } while (take(','));
+      clauses.push({parameter,types});
     }
+    return clauses;
   }
 
   function parameterModifiers(close) {
@@ -208,15 +214,16 @@ export function declarations(p) {
     const attrs = attributes(), flags = parameterModifiers(')');
     const receiver = {type:type(),name:peek() === ')' ? null : id(),...flags,attributes:attrs,extension:true};
     expect(')');
-    constraints();
+    const clauses = constraints();
     expect('{');
-    const block = {namespace:cls.namespace, name:cls.name, generic, receiver, fields:[], methods:[]};
+    const block = {namespace:cls.namespace, name:cls.name, generic, constraints:clauses, receiver, fields:[], methods:[]};
     while (!take('}')) member(block);
     (cls.extensions ??= []).push(block);
     function addMethod(method) {
       if (!method.static && !receiver.name) fail('Instance extension requires a receiver name');
       const signature = method.static ? method.parameters : [receiver,...method.parameters];
       cls.methods.push({...method,static:true,extensionType:receiver.type,
+        constraints:[...clauses,...(method.constraints ?? [])],
         generic:[...generic,...method.generic],parameters:signature,params:signature.map(x => x.name)});
     }
     for (const method of block.methods) addMethod(method);
@@ -315,7 +322,7 @@ export function declarations(p) {
         if (!['this','base'].includes(peek())) fail('Expected constructor initializer');
         method.initializer = {target:next(),args:p.args()};
       }
-      constraints();
+      method.constraints = constraints();
       if ((cls.kind === 'interface' || flags.has('abstract') || flags.has('extern') || flags.has('partial')) && take(';'))
         method.body = null;
       else method.body = p.withAsync(flags.has('async'),()=>methodBody(result));
@@ -368,7 +375,7 @@ export function declarations(p) {
       } while (take(','));
       cls.base = bases[0];
     }
-    constraints();
+    cls.constraints = constraints();
     if (kind === 'delegate') {
       if (!signature) fail('Expected delegate signature');
       cls.methods.push({name:'Invoke',result,...signature,refReturn,readonlyReturn,body:null});
@@ -443,7 +450,7 @@ export function declarations(p) {
     contents('',true);
     if (topLevel.length) classes.push({
       name:'Program',kind:'class',namespace:'',usings:visibleUsings,fields:[],base:null,bases:[],
-      partial:true,generic:[],arity:0,declaringArities:[],
+      partial:true,generic:[],constraints:[],arity:0,declaringArities:[],
       methods:[{name:'Main',result:'object',static:true,params:[],parameters:[],
         body:{kind:'block',items:topLevel,async:containsAwait(topLevel)}}],
     });
@@ -476,6 +483,7 @@ function mergePartials(classes) {
     if (!first) { partials.set(key,cls); return true; }
     if (first.kind !== cls.kind) throw new SyntaxError('Conflicting partial declarations of ' + cls.name);
     first.base ??= cls.base;
+    first.constraints.push(...cls.constraints);
     if (cls.caseTypes) first.caseTypes = cls.caseTypes;
     first.bases.push(...cls.bases);
     first.fields.push(...cls.fields);
@@ -484,14 +492,33 @@ function mergePartials(classes) {
     return false;
   });
   for (const cls of partials.values()) {
+    cls.constraints = uniqueConstraints(cls.constraints);
     cls.fields = combineMembers(cls.fields, field => field.get || field.set || field.add || field.remove);
     cls.methods = combineMembers(cls.methods, method => method.body);
   }
   return merged;
 }
 
+// Partial declarations can repeat the same constraints or specify them on
+// only one part. Preserve source order without checking semantic consistency.
+function uniqueConstraints(clauses) {
+  const grouped = new Map();
+  for (const {parameter,types} of clauses) {
+    if (!grouped.has(parameter)) grouped.set(parameter,new Set());
+    for (const name of types) grouped.get(parameter).add(name);
+  }
+  return Array.from(grouped,([parameter,types])=>({parameter,types:[...types]}));
+}
+
 function combineMembers(members, implemented) {
   const signature = m => JSON.stringify([m.name,m.generic?.length,m.parameters?.map(p => [p.type,p.modifier])]);
-  const definitions = new Set(members.filter(m => m.partial && implemented(m)).map(signature));
-  return members.filter(m => !m.partial || implemented(m) || !definitions.has(signature(m)));
+  const definitions = new Map(members.filter(m => m.partial && implemented(m)).map(m=>[signature(m),m]));
+  return members.filter(member=>{
+    if (!member.partial || implemented(member)) return true;
+    const implementation = definitions.get(signature(member));
+    if (!implementation) return true;
+    if (member.constraints?.length)
+      implementation.constraints = uniqueConstraints([...member.constraints,...implementation.constraints]);
+    return false;
+  });
 }

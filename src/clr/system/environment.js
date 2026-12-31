@@ -15,7 +15,18 @@ export function captureEnvironment(options = {}) {
   if (platform !== undefined && (typeof platform !== 'string' || !Object.hasOwn(PlatformID, platform)))
     throw new TypeError('Expected a PlatformID name for environment.platform');
   const newLine = platform !== undefined && PlatformID[platform] <= PlatformID.WinCE ? '\r\n' : '\n';
-  return Object.freeze({ machineName, platform, newLine });
+  const result = {machineName,platform,newLine};
+  for (const key of ['osPlatform','osDescription','osArchitecture','processArchitecture','frameworkDescription','runtimeIdentifier']) {
+    if (!Object.hasOwn(options,key)) continue;
+    const value = options[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || value.length > 1048576 || key==='osPlatform' && !value.trim())
+      throw new TypeError('Expected a string for environment.' + key);
+    if (key.endsWith('Architecture') && !['X86','X64','Arm','Arm64','Wasm','S390x','LoongArch64','Armv6','Ppc64le','RiscV64'].includes(value))
+      throw new TypeError('Expected an Architecture name for environment.' + key);
+    result[key] = value;
+  }
+  return Object.freeze(result);
 }
 
 export function environmentMembers({ machineName, platform, newLine }) {

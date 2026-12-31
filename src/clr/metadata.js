@@ -385,5 +385,6 @@ export function metadata(context = {}) {
     }
   }
 
-  return {globals:{Type,TypeCode,Enum,Reflection,BindingFlags,MethodBase,Assembly},member,describe};
+  return {globals:{Type,TypeCode,Enum,Reflection,BindingFlags,MethodBase,Assembly},member,describe,
+    descriptorType:value=>declarations.get(value) ?? sourceNames.get(value)};
 }

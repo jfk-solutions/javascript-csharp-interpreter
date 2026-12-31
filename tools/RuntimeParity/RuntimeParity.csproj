@@ -15,5 +15,6 @@
     <Compile Include="../../test/parity/DecimalConversions.cs" Link="DecimalConversions.cs" />
     <Compile Include="../../test/parity/DecimalFormatting.cs" Link="DecimalFormatting.cs" />
     <Compile Include="../../test/parity/UserConversions.cs" Link="UserConversions.cs" />
+    <Compile Include="../../test/parity/GenericConstraints.cs" Link="GenericConstraints.cs" />
   </ItemGroup>
 </Project>

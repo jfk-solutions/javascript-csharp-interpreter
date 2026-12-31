@@ -254,5 +254,33 @@
     "LocalInitializer": "16",
     "ReturnConversion": "15",
     "SpecificTargetWins": "code 11"
+  },
+  "GenericConstraints": {
+    "ArrayExtension": "Int32",
+    "BaseAccepted": "8",
+    "BaseFallback": "-1",
+    "ClassAccepted": "class",
+    "ClassFallback": "object",
+    "ConstrainedProperty": "UInt32",
+    "ConstructorFallback": "-1",
+    "DefaultArray": "0",
+    "DefaultStruct": "0",
+    "GenericType": "8",
+    "InterfaceAndConstructor": "8",
+    "InterfaceFallback": "-1",
+    "LocalFactory": "8",
+    "ManagedField": "object",
+    "NestedStruct": "0",
+    "NestedUnmanaged": "unmanaged",
+    "NewInteger": "0",
+    "NewStruct": "42",
+    "ParameterConstraint": "8",
+    "ReferenceDefault": "True",
+    "ScalarExtension": "UInt32",
+    "StructAccepted": "struct",
+    "StructFallback": "object",
+    "UnmanagedAccepted": "unmanaged",
+    "UnmanagedFallback": "object",
+    "ValueDefault": "0"
   }
 }

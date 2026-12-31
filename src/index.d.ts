@@ -35,7 +35,14 @@ export interface ParameterDeclaration {
   readonly modifier?: string | null;
   readonly init?: SyntaxNode | null;
 }
+export interface GenericConstraint {
+  readonly parameter: string;
+  readonly types: readonly string[];
+}
+export type Architecture = 'X86' | 'X64' | 'Arm' | 'Arm64' | 'Wasm' | 'S390x' | 'LoongArch64' | 'Armv6' | 'Ppc64le' | 'RiscV64';
 export interface MethodDeclaration {
+  readonly generic?: readonly string[];
+  readonly constraints?: readonly GenericConstraint[];
   readonly name: string;
   readonly result: string;
   readonly static: boolean;
@@ -52,6 +59,8 @@ export interface FieldDeclaration {
   readonly init: SyntaxNode | null;
 }
 export interface TypeDeclaration extends SyntaxNode {
+  readonly generic: readonly string[];
+  readonly constraints: readonly GenericConstraint[];
   readonly name: string;
   readonly namespace: string;
   readonly declaringType?: string;
@@ -77,6 +86,12 @@ export type HostConverter = (targetType: string, mode: 'explicit' | 'implicit') 
 export interface InterpreterOptions {
   /** Virtual System.Environment values. Undefined machine and platform properties throw when accessed. */
   environment?: {
+    osPlatform?: string;
+    osDescription?: string;
+    osArchitecture?: Architecture;
+    processArchitecture?: Architecture;
+    frameworkDescription?: string;
+    runtimeIdentifier?: string;
     machineName?: string;
     /** Windows platforms use CRLF. Unspecified and other platforms use LF. */
     platform?: 'Win32S' | 'Win32Windows' | 'Win32NT' | 'WinCE' | 'Unix' | 'Xbox' | 'MacOSX' | 'Other';

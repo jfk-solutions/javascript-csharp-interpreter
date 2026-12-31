@@ -158,11 +158,11 @@ export function statements(p) {
     let name = head.name;
     if (allowFunction && peek() === '(') {
       const signature = parameters();
-      p.constraints();
+      const constraints = p.constraints();
       const body = modifiers.includes('extern') && take(';') ? null :
         p.withAsync(modifiers.includes('async'),()=>methodBody(result));
       if (body && modifiers.includes('async')) body.async = true;
-      return {kind:'function',name,result,generic,attributes,modifiers,...signature,body,modifier};
+      return {kind:'function',name,result,generic,constraints,attributes,modifiers,...signature,body,modifier};
     }
     if (modifiers.length || attributes.length || generic.length) fail('Expected local function');
     const items = [];

@@ -1,8 +1,98 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
+import { scriptAssignable } from '../src/runtime/assignability.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
+
+test('type checks traverse interface diamonds and the secondary interfaces of a base class',()=>{
+  assert.equal(run(`
+    interface IRoot {}
+    interface ILeft : IRoot {}
+    interface IRight : IRoot {}
+    interface ILeaf : ILeft, IRight {}
+    class Parent {}
+    class Base : Parent, ILeaf {}
+    class Derived : Base {}
+    class Test {
+      bool Run() {
+        object item = new Derived();
+        return item is Parent && item is ILeft && item is IRight &&
+          item is IRoot && (item as IRoot) != null;
+      }
+    }
+  `),true);
+});
+
+test('transitive generic interfaces retain substituted arguments and namespace identity',()=>{
+  assert.equal(run(`
+    namespace Domain {
+      interface ISource<T> {}
+      interface IReader<T> : ISource<T[]> {}
+      interface ITable<T> : IReader<T> {}
+      class Base<T> : ITable<T> {}
+      class Child : Base<int> {}
+    }
+    namespace Other {
+      interface ISource<T> {}
+      interface IReader<T> {}
+    }
+    class Test {
+      bool Run() {
+        object item = new Domain.Child();
+        return item is Domain.ISource<System.Int32[]> && item is Domain.IReader<int> &&
+          !(item is Domain.ISource<string[]>) && !(item is Domain.ISource<int>) &&
+          !(item is Other.IReader<int>) && !(item is Other.ISource<int[]>);
+      }
+    }
+  `),true);
+});
+
+test('closed interface argument aliases resolve in the declaring namespace',()=>{
+  assert.equal(run(`
+    namespace Data { class Row {} }
+    namespace Other { class Row {} }
+    namespace Model {
+      using Entry = Data.Row;
+      using Id = System.Int64;
+      interface ISource<T> {}
+      interface IView : ISource<Entry>, ISource<Entry[]>, ISource<Id> {}
+      class Screen : IView {}
+    }
+    class Test {
+      bool Run() {
+        object screen = new Model.Screen();
+        return screen is Model.ISource<Data.Row> && !(screen is Model.ISource<Other.Row>)
+          && screen is Model.ISource<Data.Row[]> && !(screen is Model.ISource<Data.Row[,]>)
+          && screen is Model.ISource<long> && !(screen is Model.ISource<ulong>);
+      }
+    }
+  `),true);
+});
+
+test('nested interfaces use the enclosing generic specialization',()=>{
+  assert.equal(run(`
+    class Model<T> {
+      public interface IRoot {}
+      public interface IView : IRoot {}
+      public class Child : IView {}
+    }
+    class Test {
+      bool Run() {
+        object item = new Model<string>.Child();
+        return item is Model<string>.IRoot && !(item is Model<int>.IRoot);
+      }
+    }
+  `),true);
+});
+
+test('assignability terminates cyclic and expanding interface graphs',()=>{
+  const a = {name:'IA',bases:['IB']}, b = {name:'IB',bases:['IA']}, unrelated = {name:'IC'};
+  const lookup = name=>({IA:a,IB:b})[name];
+  assert.equal(scriptAssignable(a,b,lookup),true);
+  assert.equal(scriptAssignable(a,unrelated,lookup),false);
+  assert.throws(()=>scriptAssignable(a,unrelated,()=>({...a})),/depth limit/);
+});
 
 test('implicit conversions preserve small unsigned inputs across storage and returns',()=>{
   assert.equal(run(`
