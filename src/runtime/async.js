@@ -13,8 +13,8 @@ import { isHandler } from './interpolation-handlers.js';
 import { bounded } from './operators.js';
 import { asyncExceptions } from './async-exceptions.js';
 
-// Only branches that can suspend require a continuation. Ordinary subtrees
-// still use the synchronous evaluator (including its access checks).
+// Suspendable branches and value returns need the async execution path.
+// Ordinary subtrees still use the synchronous evaluator and its checks.
 const suspends = new WeakMap();
 const yielded = Symbol('yield return');
 const endIterator = Symbol('dispose async iterator');
@@ -24,7 +24,8 @@ function asynchronous(node) {
   const cached = suspends.get(node);
   if (cached !== undefined) return cached;
   const nested = node.kind === 'lambda' || node.kind === 'function' || node.kind === 'literal';
-  const result = !nested && (node.cooperative || node.awaited || node.kind === 'yield' || node.op === 'await' || Object.values(node).some(asynchronous));
+  const result = !nested && (node.cooperative || node.awaited || node.kind === 'yield' ||
+    node.kind === 'return' && !!node.expr || node.op === 'await' || Object.values(node).some(asynchronous));
   suspends.set(node,result);
   return result;
 }
@@ -681,7 +682,10 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
       case 'return': {
         const hint = {};
         const value = yield* expression(node.expr,frame,frame.result,hint);
-        return {value,type:hint.type,boxedType:hint.boxedType};
+        // Convert and copy before unwinding the containing try/using.
+        // A conversion may throw into its catch, and a finally may mutate
+        // the struct's original storage before the task completes.
+        return {value:p.implicit(value,frame.result,hint.type,false),type:hint.type,boxedType:hint.boxedType};
       }
       case 'yield': {
         if (!node.expr) return {flow:'stop'};

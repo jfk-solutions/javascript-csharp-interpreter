@@ -5,6 +5,64 @@ import { CSharpInterpreter, createReference } from '../src/index.js';
 
 const tick = () => {};
 
+test('collection builders select the inherited generic iteration type before spreading values',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections;
+    using System.Collections.Generic;
+    using System.Runtime.CompilerServices;
+    public class Base<T> : IEnumerable<T> {
+      public T[] Items;
+      public Base(T[] items) { Items = items; }
+      public IEnumerator<T> GetEnumerator() { foreach(var item in Items) yield return item; }
+      IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+    [CollectionBuilder(typeof(Factory),nameof(Factory.Create))]
+    public class Bag : Base<int> {
+      public Bag(int[] items):base(items) {}
+    }
+    public static class Factory {
+      public static Bag Create(ReadOnlySpan<int> values) => new Bag(values.ToArray());
+      public static Bag Create(ReadOnlySpan<string> values) => throw new InvalidOperationException();
+    }
+    class Probe {
+      public int Run() {
+        Bag a = [1,2];
+        Bag b = [0,..a,3];
+        return b.Items.Length*100+b.Items[1]*10+b.Items[2];
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),412);
+});
+
+test('collection builder resolves inherited IEnumerable without invoking explicit enumerators',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections;
+    using System.Collections.Generic;
+    using System.Runtime.CompilerServices;
+    public interface IItems<T> : IEnumerable<T> {}
+    [CollectionBuilder(typeof(Factory),nameof(Factory.Create))]
+    public class Bag : IItems<int> {
+      public int Count;
+      IEnumerator<int> IEnumerable<int>.GetEnumerator() => throw new Exception("enumerated");
+      IEnumerator IEnumerable.GetEnumerator() => throw new Exception("enumerated");
+    }
+    public static class Factory {
+      public static Bag Create(ReadOnlySpan<string> values) => throw new InvalidOperationException();
+      public static Bag Create(ReadOnlySpan<int> values) => new Bag {Count = values.Length};
+    }
+    class Probe {
+      public int Run() {
+        Bag a = [1,2,3];
+        return a.Count;
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),3);
+});
+
 test('List range imports retain deferred box types and invalid operations throw CLR exceptions', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

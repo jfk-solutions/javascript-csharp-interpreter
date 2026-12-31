@@ -374,6 +374,57 @@ test('async starts synchronously, preserves operand order, and resumes with host
   assert.deepEqual(calls,[1,3]);
 });
 
+test('async lambda results convert inside the return statement before catch and finally unwind',async t=>{
+  const instance = await create(`
+    class Box {
+      public static int Log;
+      public int Value;
+      public static implicit operator Box(int x) {
+        Log = Log*10+x;
+        if (x==3) throw new FormatException();
+        return new Box { Value=x*10 };
+      }
+    }
+    async Task<int> Run() {
+      Func<Task<Box>> read = async () => {
+        try { return await Task.FromResult(3); }
+        catch (FormatException) { return 5; }
+        finally { await Task.Yield(); Box.Log = Box.Log*10+7; }
+      };
+      Box result = await read();
+      return Box.Log*100+result.Value;
+    }
+    async Task<int> Expression() {
+      Func<ValueTask<Box>> read = async () => await Task.FromResult(4);
+      return (await read()).Value;
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run'),35750);
+  assert.equal(await instance.invoke('Expression'),40);
+});
+
+test('async lambdas snapshot returned structs before synchronous or suspended cleanup and repeated awaits',async t=>{
+  const instance = await create(`
+    struct Point { public int X; }
+    async Task<int> Run() {
+      Point point = new Point { X = 3 };
+      Func<Task<Point>> first = async () => {
+        await Task.Yield();
+        try { return point; } finally { point.X = 5; }
+      };
+      Func<Task<Point>> second = async () => {
+        try { return point; } finally { await Task.Yield(); point.X = 7; }
+      };
+      var job = first();
+      int n = (await job).X;
+      n = n*10 + (await second()).X;
+      n = n*10 + point.X;
+      return n*10 + (await job).X;
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run'),3573);
+});
+
 test('async methods, closures, loops, exceptions and finally', async () => {
   const script = await create(`
     int count;

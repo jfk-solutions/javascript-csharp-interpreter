@@ -1,5 +1,5 @@
 import {scriptAssignable} from './assignability.js';
-import {canonical} from './generics.js';
+import {canonical,projection} from './generics.js';
 import {managedSpan} from './spans.js';
 import {typeArguments} from './types.js';
 
@@ -7,16 +7,37 @@ const builderName = /^(?:System\.Runtime\.CompilerServices\.)?CollectionBuilder(
 const enumerable = /^(?:System\.Collections\.Generic\.)?IEnumerable</;
 
 function iterationType(cls,p) {
-  const enumerator = cls.methods.find(m=>m.name==='GetEnumerator' && !m.static && !m.parameters.length);
-  if (enumerator) {
-    const type = p.lookupType(enumerator.result,enumerator.lexical ?? cls);
-    const current = type?.fields.find(f=>f.name==='Current' && !f.static);
-    if (current) return p.expand(current.type,current.lexical ?? type);
+  // A collection may inherit its iteration pattern from a closed generic
+  // base. Resolve that pattern before considering IEnumerable<T> interfaces.
+  const seen = new Set([cls]), queue = [{type:cls,depth:0}];
+  let fallback;
+  for (const {type,depth} of queue) {
+    p.tick();
+    const enumerator = type.methods.find(m=>m.name==='GetEnumerator' && !m.static && !m.parameters.length &&
+      (type.kind==='interface' || m.modifiers.includes('public')));
+    if (enumerator) {
+      const owner = enumerator.lexical ?? type;
+      const name = p.expand(enumerator.result,owner);
+      const iterator = p.lookupType(name,owner);
+      const current = iterator?.fields.find(f=>f.name==='Current' && !f.static);
+      if (current) return p.expand(current.type,current.lexical ?? iterator);
+      if (!iterator && /^(?:System\.Collections\.Generic\.)?IEnumerator</.test(name))
+        return typeArguments(name)[0];
+    }
+    for (const base of type.bases ?? []) {
+      const owner = type.baseLexical ?? type;
+      const name = p.expand(base,owner);
+      const parent = p.lookupType(name,owner);
+      if (!parent) {
+        fallback ??= enumerable.test(name) ? typeArguments(name)[0] : projection('IEnumerable',name)?.[0];
+      } else if (!seen.has(parent)) {
+        if (depth >= 63) throw new RangeError('Collection inheritance depth limit exceeded');
+        seen.add(parent);
+        queue.push({type:parent,depth:depth+1});
+      }
+    }
   }
-  for (const base of cls.bases ?? []) {
-    const name = p.expand(base,cls.baseLexical ?? cls);
-    if (enumerable.test(name)) return typeArguments(name)[0];
-  }
+  return fallback;
 }
 
 // Inspect syntax and closed declarations only. Probing a params overload
