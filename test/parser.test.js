@@ -460,3 +460,96 @@ test('lambda parameter modifiers and pointer results preserve the declared types
   assert.deepEqual(named.params,['scoped']);
   assert.deepEqual(named.scoped,[false]);
 });
+
+test('typed query sources, joins and continuations preserve parenthesized expressions', () => {
+  const [method] = parse(`class Query {
+    object M() =>
+      from (int Id, string Name) p in (rows)
+      join global::Model.Item<string?>[] e in (others)
+          on (p.Id) equals (e.Length) into matches
+      select (p,matches) into pair
+      select pair;
+  }`).classes[0].methods;
+  const projection = method.body.expr;
+  assert.equal(projection.callee.name,'Select');
+  assert.deepEqual(projection.args[0].params,['pair']);
+  const join = projection.callee.target;
+  assert.equal(join.callee.name,'GroupJoin');
+  assert.deepEqual(join.callee.target.callee.typeArgs,['(int,string)']);
+  assert.deepEqual(join.args[0].callee.typeArgs,['Model.Item<string?>[]']);
+  assert.equal(join.args[1].body.expr.name,'Id');
+  assert.equal(join.args[2].body.expr.name,'Length');
+  assert.deepEqual(join.args[3].params,['p','matches']);
+});
+
+test('query keywords terminate type tests, nullable casts, open ranges and generic method groups', () => {
+  const [join,order,range,select] = parse(`class Query {
+    object Join() => from x in xs join y in ys on x is int equals y is int select x;
+    object Sort() => from x in xs orderby x is int descending, x as int? ascending select x;
+    object Range() => from x in xs select 1.. into range select range;
+    object Map() => from x in xs select Convert<int> into convert select convert(1);
+  }`).classes[0].methods.map(m => m.body.expr);
+  assert.equal(join.args[1].body.expr.pattern.binding,undefined);
+  assert.equal(join.args[2].body.expr.pattern.binding,undefined);
+  assert.equal(order.callee.target.callee.name,'OrderByDescending');
+  assert.equal(order.callee.name,'ThenBy');
+  assert.equal(order.args[0].body.expr.name,'int?');
+  assert.equal(range.callee.target.args[0].body.expr.right,null);
+  assert.deepEqual(select.callee.target.args[0].body.expr.typeArgs,['int']);
+});
+
+test('nested queries restore the outer contextual keywords and allow escaped names', () => {
+  const [nested,outside] = parse(`class Query {
+    object Nested() => from x in (xs)
+        let a = from @select in ys where (flag) select (@select)
+        group (x) by (a) into grouped select grouped.Key;
+    int Outside(int select) => (int)select;
+  }`).classes[0].methods.map(m => m.body.expr);
+  const group = nested.callee.target;
+  const inner = group.callee.target.args[0].body.expr.items[1];
+  assert.equal(group.callee.name,'GroupBy');
+  assert.equal(inner.callee.name,'Where');
+  assert.deepEqual(inner.args[0].params,['select']);
+  assert.equal(outside.kind,'cast');
+  assert.equal(outside.arg.name,'select');
+});
+
+test('queries preserve conditional access where the final clause ends a true branch', () => {
+  const [direct,nested,group,many] = parse(`class Query {
+    object Direct() => flag ? from x in a select (x as int[])?[0] : null;
+    object Nested() => from x in a select flag ? from y in b select (y as int[])?[0] : null;
+    object Group() => flag ? from x in a group x by (x as int[])?[0] : null;
+    object Many() => flag ? from x in a from y in b select (y as int[])?[0] : null;
+  }`).classes[0].methods.map(m => m.body.expr);
+  for (const branch of [direct,nested.args[0].body.expr,group,many]) {
+    assert.equal(branch.kind,'conditional');
+    assert.equal(branch.no.value,null);
+    const key = branch.yes.args.at(-1).body.expr;
+    assert.equal(key.kind,'index');
+    assert.equal(key.optional,true);
+  }
+});
+
+test('contextual aliases remain return types before generic methods, indexers and operators', () => {
+  for (const alias of ['async','partial','safe']) {
+    const [type] = parse(`
+      using ${alias} = System.Int32;
+      class C : I<int> {
+        public ${alias} Read<T>() => default;
+        public ${alias} this[int i] => i;
+        public static ${alias} operator +(C left, C right) => 0;
+        ${alias} I<int>.Get() => 1;
+        public async System.Threading.Tasks.Task<int> Load() => 2;
+      }
+      interface I<T> { T Get(); }
+    `).classes;
+    const [read,add,get,load] = type.methods;
+    assert.deepEqual(read.generic,['T']);
+    assert.equal(type.fields[0].type,alias);
+    assert.equal(add.name,'operator +');
+    assert.equal(get.explicitInterface,'I<int>');
+    for (const method of [read,add,get]) assert.equal(method.result,alias);
+    assert.equal(load.result,'System.Threading.Tasks.Task<int>');
+    assert.ok(load.body.async);
+  }
+});

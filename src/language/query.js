@@ -7,6 +7,12 @@ const call = (target, name, args, typeArgs) => ({
 const keywords = new Set('from let where join on equals into orderby ascending descending select group by'.split(' '));
 const ranges = new WeakMap();
 
+// Query words end the preceding expression only inside a clause. Testing
+// the original token also keeps escaped identifiers such as @select legal.
+export function queryKeyword(p) {
+  return ranges.has(p) && keywords.has(p.peek());
+}
+
 function selector(names, expr, extra = []) {
   const result = {kind:'return', expr};
   if (names.length === 1) return {kind:'lambda', params:[...names,...extra], body:result};
@@ -23,7 +29,7 @@ function selector(names, expr, extra = []) {
   return {kind:'lambda', params:[row,...extra], body:{kind:'block',items}};
 }
 
-export function query(p) {
+export function query(p, beforeColon = 0) {
   const {mark, reset, take, peek, expect, type, id, expression, fail} = p;
   const outer = ranges.get(p);
   function identifier() {
@@ -36,9 +42,11 @@ export function query(p) {
   }
   // Nested queries have access to the variables in scope in the enclosing
   // clause. A join's inner key sees only its own range variable and outer names.
-  function clause(visible = names) {
+  function clause(visible = names, terminal = false) {
     ranges.set(p,new Set([...(outer ?? []), ...visible]));
-    try { return expression(); }
+    // The final select or group key can end the true arm of a conditional.
+    // Pass that context through so a trailing ?[index] stays an element access.
+    try { return expression(1, terminal ? beforeColon : 0); }
     finally {
       if (outer) ranges.set(p,outer);
       else ranges.delete(p);
@@ -76,10 +84,10 @@ export function query(p) {
     // A final select is the two-argument result selector. Avoid creating a
     // transparent row (and requiring another Select on a custom provider).
     if (!value && take('select')) {
-      append(method,...args,selector(names,clause([...names,name]),[name]));
+      append(method,...args,selector(names,clause([...names,name],true),[name]));
       return true;
     }
-    const row = {kind:'array', items:[...names.map(nameOf), value ?? nameOf(name)]};
+    const row = {kind:'array', queryRow:true, items:[...names.map(nameOf), value ?? nameOf(name)]};
     append(method, ...args, selector(names,row,value ? [] : [name]));
     names.push(name);
   }
@@ -114,16 +122,16 @@ export function query(p) {
         method = 'ThenBy';
       } while (take(','));
     } else {
-      const identity = expr => names.length === 1 && expr.kind === 'name' && expr.name === names[0];
+      const identity = expr => names.length === 1 && expr.kind === 'name' && !expr.receiver && expr.name === names[0];
       if (take('group')) {
         const element = clause();
         expect('by');
-        const key = selector(names,clause());
+        const key = selector(names,clause(names,true));
         if (identity(element)) append('GroupBy',key);
         else append('GroupBy',key,selector(names,element));
       } else {
         expect('select');
-        const result = clause();
+        const result = clause(names,true);
         if (stages === startStage || !identity(result)) append('Select',selector(names,result));
       }
       projected = true;

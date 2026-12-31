@@ -14,6 +14,20 @@ async function run(query, ...args) {
   finally { instance.dispose(); }
 }
 
+test('escaped range variables remain distinct from the instance receiver',async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      int Offset = 10;
+      int[] Run(int[] a) => (from @this in a
+                            let @base = @this + this.Offset
+                            where @base > 11
+                            select @this + @base).ToArray();
+    }`);
+  try { assert.deepEqual(instance.invoke('Run',[1,2,3]),[14,16]); }
+  finally { instance.dispose(); }
+});
+
 test('typed range, let, filter, stable multiple orderings and continuation', async () => {
   const rows = await run(`
     from int x in a

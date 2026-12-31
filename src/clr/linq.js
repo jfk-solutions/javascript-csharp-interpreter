@@ -99,7 +99,7 @@ function* flatten(value, tick, rank) {
   }
 }
 
-export function linq({ tick, isType, resume = fn => fn(), capture, running, member: resolve, scriptType,
+export function linq({ tick, isType, typedLambda = identity, resume = fn => fn(), capture, running, member: resolve, scriptType,
   defaultValue = () => null, lookupType, copyValue = identity, structKey }) {
   const generic = collections({ tick, defaultValue, isType, copyValue, structKey });
   const elementTypes = new WeakMap();
@@ -116,6 +116,8 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
     const groups = new Map();
     const keyType = selectorType(selector,element);
     const groupType = selectorType(project,element);
+    selector = typedLambda(selector,element);
+    project = typedLambda(project,element);
     for (const item of items) {
       const key = canonical(copyValue(normalized(selector(item)),keyType));
       if (skipNullKeys && key == null) continue;
@@ -204,7 +206,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
         else if (scriptType?.(comparer)) compare = resolve(comparer,'Compare',{call:true}).get();
         else throw new TypeError('Unsupported ordering comparer');
       }
-      const clause = { source: previous?.source ?? items, selector, descending, previous, compare };
+      const clause = { source: previous?.source ?? items, selector:typedLambda(selector,element), descending, previous, compare };
       const result = query(() => sorted(clause, tick));
       ordering.set(result, clause);
       return typed(result,element);
@@ -212,10 +214,11 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
 
     function transform(callback, filter, outputType = filter ? element : undefined) {
       if (callback == null) throw error('ArgumentNullException','Missing sequence callback');
+      const invoke = typedLambda(callback,element,'int');
       return typed(query(function* () {
         let index = 0;
         for (const item of items()) {
-          const output = callback.length > 1 ? callback(item, index) : callback(item);
+          const output = callback.length > 1 ? invoke(item, index) : invoke(item);
           if (!filter || output) yield filter ? item : output;
           index++;
         }
@@ -297,6 +300,8 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
     function join(inner, outerKey, innerKey, project, grouped) {
       if (inner == null) throw error('ArgumentNullException','Missing inner sequence');
       const innerType = context.types?.[1] ?? elementTypes.get(inner) ?? sequenceElement(inner,context.innerType);
+      outerKey = typedLambda(outerKey,element);
+      project = typedLambda(project,element,grouped && innerType ? 'IEnumerable<'+innerType+'>' : innerType);
       return query(function* () {
         let groups;
         const canonical = makeKeySelector(tick, structKey);
@@ -357,11 +362,14 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
       Where: predicate => transform(predicate, true),
       Select: selector => transform(selector, false,context.types?.[1] ?? selectorType(selector,element)),
       SelectMany(selector, project = (_, item) => item) {
+        const select = typedLambda(selector,element,'int');
         return query(function* () {
           let i = 0;
           for (const item of items()) {
-            const inner = selector.length > 1 ? selector(item, i) : selector(item);
-            for (const child of values(inner)) yield project(item, child);
+            const inner = selector.length > 1 ? select(item, i) : select(item);
+            const innerType = context.types?.[1] ?? elementTypes.get(inner) ?? sequenceElement(inner);
+            const combine = typedLambda(project,element,innerType);
+            for (const child of values(inner)) yield combine(item, child);
             i++;
           }
         });

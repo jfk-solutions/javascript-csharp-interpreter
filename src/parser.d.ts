@@ -1,5 +1,5 @@
 export { parse } from './index.js';
 export type {
   CompilationUnit, UsingDirective, TypeDeclaration, MethodDeclaration,
-  FieldDeclaration, ParameterDeclaration, SyntaxNode
+  AttributeDeclaration, FieldDeclaration, ParameterDeclaration, SyntaxNode
 } from './index.js';

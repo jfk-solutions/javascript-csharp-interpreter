@@ -7,6 +7,15 @@ function run(body,options) {
   return new CSharpInterpreter(options).create('class Demo { object Run() {' + body + '} }').invoke('Run');
 }
 
+test('parentheses terminate conditional access before the next member',()=>{
+  assert.equal(run('string x=null; return x?.Trim().Length;'),null);
+  assert.equal(run('string x=null; return (x?.Trim())?.Length;'),null);
+  for (const expression of ['(x?.Trim()).Length','(xs?[0]).Length']) {
+    assert.equal(run(`string x=null; string[] xs=null;
+      try { return ${expression}; } catch (System.NullReferenceException) { return -1; }`),-1);
+  }
+});
+
 test('update operators, bitwise operations, integer division and explicit conversions',()=>{
   assert.equal(run('int x=3; int y=x++; y <<= 2; return y | ++x;'),13);
   assert.equal(run('int x=5; return x/2;'),2);

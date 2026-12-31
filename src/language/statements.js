@@ -77,23 +77,32 @@ export function statements(p) {
     do {
       const nestedVar = !inferred && peek() === 'var' && peek(1) === '(';
       if (nestedVar) next();
-      const nested = peek() === '(' && (followsTuple(',') || followsTuple(')'));
+      // ((a, b), int n) starts with a nested binding, but ((a), int n)
+      // and ((flag ? ref a : ref b), int n) have a single grouped target.
+      // Keep provisional steps separate until the nested binding succeeds.
+      const start = mark(), tails = [];
+      const nested = peek() === '(' && (followsTuple(',') || followsTuple(')')) &&
+        attempt(() => binding(inferred || nestedVar,tails));
       if (nested) {
-        const name = '$tuple' + mark().i;
+        const name = '$tuple' + start.i;
         names.push({name});
-        const tails = [];
-        const target = binding(inferred || nestedVar,tails);
-        steps.push({kind:'var',type:'var',...target,init:{kind:'name',name}},...tails);
+        steps.push({kind:'var',type:'var',...nested,init:{kind:'name',name}},...tails);
+      } else if (nestedVar) {
+        fail('Expected deconstruction');
       } else if (inferred || (peek() === '_' && [',',')'].includes(peek(1)))) {
         names.push({name:id()});
       } else {
         const local = attempt(() => ({type:type(),name:id()}));
         if (local) names.push(local);
         else {
-          // A mixed declaration can assign some elements to existing locals.
+          // A method call may return a writable reference. Determining its
+          // actual return modifier requires binding, not syntax inspection.
           const name = '$target' + mark().i;
           const left = expression();
-          if (!['name','member','index'].includes(left.kind)) fail('Expected deconstruction target');
+          const byRef = left.kind === 'conditional' && left.yes.op === 'ref' && left.no.op === 'ref';
+          if (!['name','member','index','call','pointer'].includes(left.kind) &&
+              !(left.kind === 'unary' && left.op === '*') && !byRef)
+            fail('Expected deconstruction target');
           names.push({name});
           steps.push({kind:'expr',expr:{kind:'assign',op:'=',left,right:{kind:'name',name}}});
         }
@@ -125,12 +134,9 @@ export function statements(p) {
     return names;
   }
 
-  // A qualified name or a generic invocation may look like a type.
-  // Speculate only up to the declarator, never through an initializer/body.
-  function declaration(allowFunction = false) {
-    if ((peek() === 'await' && p.isAsync()) || (!identifier() && !['(', '[', 'static', 'const', 'delegate','ref','unsafe'].includes(peek()))) return null;
-    const start = mark();
+  function deconstruction() {
     if (followsTuple('=') || (peek() === 'var' && peek(1) === '(')) {
+      const start = mark();
       const inferred = take('var'), steps = [];
       const target = attempt(() => binding(inferred,steps));
       if (target && take('=')) {
@@ -139,6 +145,15 @@ export function statements(p) {
       }
       reset(start);
     }
+  }
+
+  // A qualified name or a generic invocation may look like a type.
+  // Speculate only up to the declarator, never through an initializer/body.
+  function declaration(allowFunction = false) {
+    if ((peek() === 'await' && p.isAsync()) || (!identifier() && !['(', '[', 'static', 'const', 'delegate','ref','unsafe'].includes(peek()))) return null;
+    const start = mark();
+    const tuple = deconstruction();
+    if (tuple) return tuple;
     const constant = take('const');
     const modifiers = [];
     let attributes = [];
@@ -174,6 +189,17 @@ export function statements(p) {
       if (!take(',')) break;
       name = id();
     } while (true);
+    return items.length === 1 ? items[0] : {kind:'declarations',items};
+  }
+
+  function forInitializer() {
+    if (peek() === ';') return null;
+    // The initializer list permits deconstruction declarations between
+    // ordinary expressions. The update list permits expressions only.
+    const items = [declaration() ?? {kind:'expr',expr:expression()}];
+    while (take(',')) items.push(deconstruction() ?? {kind:'expr',expr:expression()});
+    if (items.every(item=>item.kind === 'expr'))
+      return {kind:'expressions',items:items.map(item=>item.expr)};
     return items.length === 1 ? items[0] : {kind:'declarations',items};
   }
 
@@ -235,7 +261,7 @@ export function statements(p) {
     }
     if (take('for')) {
       expect('(');
-      const init = peek() === ';' ? null : declaration() ?? {kind:'expressions',items:expressions()};
+      const init = forInitializer();
       expect(';');
       const test = peek() === ';' ? null : expression();
       expect(';');

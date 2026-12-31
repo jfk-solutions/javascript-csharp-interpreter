@@ -40,7 +40,14 @@ export interface GenericConstraint {
   readonly types: readonly string[];
 }
 export type Architecture = 'X86' | 'X64' | 'Arm' | 'Arm64' | 'Wasm' | 'S390x' | 'LoongArch64' | 'Armv6' | 'Ppc64le' | 'RiscV64';
+export interface AttributeDeclaration {
+  readonly name: string;
+  readonly target: string | null;
+  readonly args: readonly SyntaxNode[];
+}
 export interface MethodDeclaration {
+  readonly attributes?: readonly AttributeDeclaration[];
+  readonly modifiers?: readonly string[];
   readonly generic?: readonly string[];
   readonly constraints?: readonly GenericConstraint[];
   readonly name: string;

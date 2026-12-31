@@ -1,5 +1,5 @@
 import { stringParts } from './lexer.js';
-import { query } from './query.js';
+import { query, queryKeyword } from './query.js';
 
 const operators = new Map([
   '', '= += -= *= /= %= &= ^= |= <<= >>= >>>= ??=', '?', '??', '||', '&&',
@@ -187,7 +187,7 @@ export function expressions(p) {
     const name = type();
     expect(')');
     const t = peek();
-    if (inPattern && ['and','or','when'].includes(t)) return null;
+    if (queryKeyword(p) || (inPattern && ['and','or','when'].includes(t))) return null;
     if (t === '!' && ['.', '?.', ')', ']', '}', ',', ';', ':', '?', '??', '==', '!='].includes(peek(1)))
       return null;
     // A simple name may instead denote a value, as in (rows)[i] or (n)-1.
@@ -203,7 +203,11 @@ export function expressions(p) {
     if (cast) return {kind:'cast', name:cast, arg:expression(16)};
     const items = list(')', argument);
     if (!items.length) fail('Expected expression');
-    return items.length === 1 ? items[0] : {kind:'tuple', items};
+    if (items.length !== 1) return {kind:'tuple', items};
+    const item = items[0];
+    // Grouping ends a conditional access chain while preserving the lvalue.
+    if (['member','index','call'].includes(item.kind)) item.parenthesized = true;
+    return item;
   }
   function decimalValue(text) {
     const [mantissa, exponent = '0'] = text.split(/[eE]/);
@@ -281,7 +285,7 @@ export function expressions(p) {
   function primary(min, beforeColon) {
     const t = peek();
     if (t === 'from') {
-      const result = query(p);
+      const result = query(p,beforeColon);
       if (result) return result;
     }
     if (min === 1 && (['(', '[', 'ref', 'async', 'static', 'delegate'].includes(t) ||
@@ -386,12 +390,13 @@ export function expressions(p) {
       return t === 'global' ? {kind:'name',name} :
         {kind:'member',target:{kind:'name',name:alias},name,alias:true};
     }
-    return {kind:'name', name:take('this') || take('base') ? t : id()};
+    if (take('this') || take('base')) return {kind:'name',name:t,receiver:true};
+    return {kind:'name',name:id()};
   }
 
   function range(left) {
     expect('..');
-    const right = [']',')',',',';','}'].includes(peek()) ? null : expression(16);
+    const right = queryKeyword(p) || [']',')',',',';','}'].includes(peek()) ? null : expression(16);
     return {kind:'range', left, right};
   }
   function switchArm() {
@@ -443,7 +448,7 @@ export function expressions(p) {
     const start = mark();
     const name = type();
     // A '?' followed by an expression starts the conditional operator.
-    if (name.endsWith('?') && (identifier() || /^(?:[0-9"'@$]|\.\d)/.test(peek()) ||
+    if (name.endsWith('?') && !queryKeyword(p) && (identifier() || /^(?:[0-9"'@$]|\.\d)/.test(peek()) ||
         ['(', '!', '~', 'this', 'new', 'default', 'true', 'false', 'null', 'throw'].includes(peek()))) {
       reset(start);
       return type({nullable:false});
@@ -467,7 +472,7 @@ export function expressions(p) {
           (identifier(peek(1)) || peek(1) === '(' || peek(1) === 'delegate')) {
         const types = attempt(() => {
           const values = typeArgs();
-          return genericFollowers.has(peek()) ? values : null;
+          return genericFollowers.has(peek()) || queryKeyword(p) ? values : null;
         });
         if (types) { left.typeArgs = types; continue; }
       }
@@ -518,11 +523,9 @@ export function expressions(p) {
   }
 
   function binding() {
-    if (!identifier()) return;
+    if (!identifier() || queryKeyword(p)) return;
     if (['and','or','when'].includes(peek()) &&
         ![')',']','}',',',':','=>','&&','||','?',';','==','!='].includes(peek(1))) return;
-    if (['select','where','orderby','join','group','let','from','into','by'].includes(peek()) &&
-        ![')',']','}',',',':','=>','&&','||','?','when',';'].includes(peek(1))) return;
     return id();
   }
   function listPattern() {

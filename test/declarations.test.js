@@ -504,3 +504,62 @@ test('constructors and destructors reject invalid signatures and initializers', 
     'class record { public record(int value {} }'
   ]) assert.throws(()=>parse(source),SyntaxError,source);
 });
+
+test('mixed deconstruction preserves grouped, ref-return and nested assignment targets', () => {
+  const [type] = parse(`
+    class Example {
+      int x, y;
+      ref int Slot() => ref x;
+      void Bind(bool first) {
+        ((x), int a) = (1, 2);
+        ((Slot(), int b), int c) = ((3, 4), 5);
+        ((first ? ref x : ref y), int d) = (6, 7);
+        (int e, (y, _), var (f, (g, h))) = (8, (9, 10), (11, (12, 13)));
+      }
+    }
+  `).classes;
+  const [grouped,nested,choice,mixed] = type.methods[1].body.items;
+  assert.equal(grouped.items[1].expr.left.name,'x');
+  assert.equal(nested.items[1].names[1].name,'b');
+  assert.equal(nested.items[2].expr.left.callee.name,'Slot');
+  assert.equal(choice.items[1].expr.left.kind,'conditional');
+  assert.equal(choice.items[1].expr.left.yes.op,'ref');
+  assert.deepEqual(mixed.items.at(-1).names.map(x=>x.name),['g','h']);
+});
+
+test('unsafe deconstruction keeps pointer syntax separate from ordinary members', () => {
+  const [type] = parse(`
+    unsafe struct Pair {
+      public int X;
+      void Bind(int* x, Pair* p) {
+        (*x, int a) = (1, 2);
+        (p->X, int b) = (3, 4);
+      }
+    }
+  `).classes;
+  const [dereference,member] = type.methods[0].body.items;
+  assert.equal(dereference.items[1].expr.left.op,'*');
+  assert.equal(member.items[1].expr.left.kind,'pointer');
+});
+
+test('for initializers mix deconstruction declarations and expressions in source order', () => {
+  const [type] = parse(`
+    class Example {
+      void Bind() {
+        int x;
+        for (x = 0, (int i, x) = (1, 5), var (a, b) = (2, 3); i < x; i++) {}
+      }
+    }
+  `).classes;
+  const init = type.methods[0].body.items[1].init;
+  assert.deepEqual(init.items.map(step=>step.kind),['expr','declarations','var']);
+  assert.equal(init.items[1].items[0].names[0].name,'i');
+  assert.deepEqual(init.items[2].names.map(x=>x.name),['a','b']);
+  for (const statement of [
+    '(1, int n) = (2, 3);',
+    '((x ? y : z), int n) = (2, 3);',
+    'var (one) = (1, 2);',
+    'for (; true; (int n, x) = (1, 2)) {}',
+    'for (x = 1, int i = 0; i < 2; i++) {}'
+  ]) assert.throws(()=>parse('class Bad { void M() {' + statement + '} }'),SyntaxError,statement);
+});

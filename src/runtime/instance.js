@@ -7,11 +7,12 @@ import { getInvocationList } from './operators.js';
 import { library } from '../clr/index.js';
 import { asyncBody } from './async.js';
 import { iteratorBody } from './iterator.js';
-import { expressions } from './expressions.js';
+import { expressions, typedLambda } from './expressions.js';
 import { statements } from './statements.js';
 import { simple, defaultValue as primitiveDefault, convert, primitiveMatch, typeArguments } from './types.js';
 import { blocked, own, read, scope, cell, declare, hostReference, select, bind } from './bindings.js';
 
+import {Thrown,makeException} from './errors.js';
 import {scriptConversions} from './conversions.js';
 import {scriptAssignable} from './assignability.js';
 import {satisfiesConstraints} from './constraints.js';
@@ -112,7 +113,7 @@ export function instantiate(unit,className,options,extra) {
     });
   const {copyValue,structKey,clone,valueEquals} = scriptValues(objects,lookupType,coerce,tick);
   const execution = {tick,run,resume,capture,copyValue,structKey,valueEquals,running:()=>depth>0,signal:lifetime.signal};
-  const clr = library({...execution,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
+  const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,
     tag:(value,...types)=>runtimeTypes.set(value,types),
     defaultValue,staticObject,currentMethod:()=>currentMethod,
@@ -302,6 +303,8 @@ export function instantiate(unit,className,options,extra) {
     const extraMember = extension.member(target,key,context,info?.static ? fullName(info.chain[0]) : clr.staticName(target));
     if (extraMember) return extraMember;
     if (context.optional) return;
+    if (target == null)
+      throw new Thrown(makeException('NullReferenceException','Object reference not set to an instance of an object.'));
     throw new Error('Unavailable member: ' + key);
   }
   function reference(node,locals) {
@@ -312,11 +315,11 @@ export function instantiate(unit,className,options,extra) {
       return member(target,key,{...context,types:node.typeArgs});
     }
     if (node.kind !== 'name' || blocked.has(key)) throw new Error('Unavailable member: ' + key);
-    if (key === 'this') return read(locals.receiver);
+    if (node.receiver && key === 'this') return read(locals.receiver);
     for (let frame=locals;frame;frame=frame.parent)
       if (frame.bindings.has(key)) return frame.bindings.get(key);
     const info = objects.get(locals.receiver);
-    if (info && key === 'base' && info.chain.length > 1) {
+    if (info && node.receiver && key === 'base' && info.chain.length > 1) {
       const base = Object.create(null);
       objects.set(base,{...info,chain:info.chain.slice(1),methods:new Map()});
       return read(base);

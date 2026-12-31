@@ -37,10 +37,8 @@ export function declarations(p) {
     while (modifiers.has(peek())) {
       if (['async','partial','scoped','safe'].includes(peek()) &&
           constructorName(owner) && followsConstructorParameters()) break;
-      // Contextual keywords can also be the member's type, e.g. "async x;".
       if (['async','scoped','safe','partial','file','closed','required'].includes(peek()) &&
-          !startsDeclarationAfterModifier(owner) && (['.', '::', '<', '[', '?', '*'].includes(peek(1)) ||
-          (p.identifier(peek(1)) && [';', '=', ',', '(', '=>', '{'].includes(peek(2))))) break;
+          isContextualType(owner)) break;
       flags.add(next());
     }
     return flags;
@@ -65,8 +63,23 @@ export function declarations(p) {
     return ['{',':','=>',';'].includes(peek(offset));
   }
 
-  function startsDeclarationAfterModifier(owner) {
-    return kinds.has(peek(1)) || (peek() === 'partial' && constructorName(owner,1));
+  function isContextualType(owner) {
+    if (kinds.has(peek(1)) || (peek() === 'partial' && constructorName(owner,1))) return false;
+    if (['.', '::', '<', '[', '?', '*', 'this', 'operator'].includes(peek(1))) return true;
+    if (!p.identifier(peek(1))) return false;
+    if (!['<','.','::'].includes(peek(2))) return [';', '=', ',', '(', '=>', '{'].includes(peek(2));
+
+    // Distinguish "async Read<T>()" (alias return type) from "async Task<T> Read()".
+    // A qualified name can likewise be either a return type or an interface member.
+    const start = mark();
+    try {
+      next();
+      type();
+      return !p.identifier() && !['this','operator'].includes(peek());
+    } catch (error) {
+      if (!(error instanceof SyntaxError) || /limit/i.test(error.message)) throw error;
+      return true;
+    } finally { reset(start); }
   }
 
   function metadata(flags) {
@@ -204,7 +217,7 @@ export function declarations(p) {
       cls.fields.push({name,type,init:null,property:cls.kind === 'record',public:cls.kind === 'record',auto:true,
         attributes:attributes.filter(a => a.target === 'property' || a.target === 'field'),static:false});
       items.push({kind:'expr',expr:{kind:'assign',op:'=',
-        left:{kind:'member',target:{kind:'name',name:'this'},name},right:{kind:'name',name}}});
+        left:{kind:'member',target:{kind:'name',name:'this',receiver:true},name},right:{kind:'name',name}}});
     }
     cls.methods.push({name:cls.name,result:'void',...signature,initializer,primary:true,static:false,body:{kind:'block',items}});
   }

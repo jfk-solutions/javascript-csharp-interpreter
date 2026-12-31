@@ -13,6 +13,50 @@ async function report(body,...args) {
   finally { instance.dispose(); }
 }
 
+test('query and fluent selectors keep the same long overload as a direct call',async ()=>{
+  const output = await report(`
+    string Name<T>(T value) => typeof(T).Name;
+    string Pick(int n) => "int";
+    string Pick(long n) => "long";
+    long Lift(int n) => n;
+    string[] Run(long[] rows) {
+      long direct = 1;
+      var first = from n in rows where Pick(n) == "long" select Name(n) + Pick(n);
+      var second = from x in new int[] {1}
+                   let n = Lift(x)
+                   let other = (long)x
+                   where Pick(n) == "long" && Pick(other) == "long" && Pick(x) == "int"
+                   select Name(n) + Pick(other);
+      return new[] { Name(direct) + Pick(direct), first.First(), second.First(),
+        rows.Select(n => Name(n) + Pick(n)).First() };
+    }`,[1]);
+  assert.deepEqual(output,Array(4).fill('Int64long'));
+});
+
+test('nullable query values retain their declared type even when null',async ()=>{
+  const output = await report(`
+    string Name<T>(T value) => typeof(T).Name;
+    string Pick(long n) => "long";
+    string Pick(long? n) => "nullable";
+    string[] Run() =>
+      (from n in new long?[] {1,null} let copy = n select Name(copy) + Pick(copy)).ToArray();`);
+  assert.deepEqual(output,Array(2).fill('Nullable`1nullable'));
+});
+
+test('join and multiple from clauses keep independent types in a transparent row',async ()=>{
+  const output = await report(`
+    string Name<T>(T value) => typeof(T).Name;
+    string[] Run() {
+      var outer = new long[]{1};
+      var inner = new uint[]{1U};
+      var pairs = from x in outer from y in inner let a = x select Name(a) + Name(y);
+      var matched = from x in outer join y in inner on x equals (long)y
+                    let b = y select Name(x) + Name(b);
+      return new[] {pairs.First(),matched.First()};
+    }`);
+  assert.deepEqual(output,['Int64UInt32','Int64UInt32']);
+});
+
 test('let and where run once per visited item and grouping is rebuilt on enumeration',async () => {
   const output = await report(`
     int calls;

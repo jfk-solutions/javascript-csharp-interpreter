@@ -14,6 +14,15 @@ const fromEnd = Symbol('from end');
 const range = Symbol('range');
 const dimensions = Symbol.for('csharp.dimensions');
 const arrayType = Symbol.for('csharp.arrayType');
+const lambdaBodies = new WeakMap();
+
+// Each deferred operation supplies its own parameter types. Never mutate the
+// lambda or inspect host functions for an alternate invocation path.
+export function typedLambda(fn,...types) {
+  const body = lambdaBodies.get(fn);
+  return body ? (...args)=>body(args,types) : fn;
+}
+
 const integralType = /^(?:s?byte|u?short|u?int|u?long|n?u?int|(?:System\.)?U?Int(?:16|32|64))$/;
 function integerType(value,type,other) {
   if ((!type || type === 'dynamic' || type === 'var') && typeof other === 'bigint' && Number.isSafeInteger(value))
@@ -42,9 +51,9 @@ function offset(key,length) {
 
 export function expressions(p) {
   const {tick,reference,scope,invokeBody,construct,convert,isType,declare,member,format,defaultValue} = p;
+  const rowTypes = new WeakMap();
 
-  function stored(node,locals,expectedType) {
-    const hint = {};
+  function stored(node,locals,expectedType,hint = {}) {
     const value = evaluate(node,locals,expectedType,hint);
     return p.copyValue(value,hint.type);
   }
@@ -119,6 +128,8 @@ export function expressions(p) {
       } else {
         const pos = key?.[fromEnd] !== undefined ? offset(key,member(target,'Length').get()) : key;
         ref = member(target,pos,{...context,index:true});
+        const row = rowTypes.get(target);
+        if (row && Number.isInteger(pos)) ref = {...ref,type:row[pos]};
       }
     }
     // Keep the receiver live for a[i].Field and a[i].Mutate(). Only writes
@@ -260,7 +271,7 @@ export function expressions(p) {
   function evaluate(node,locals,expectedType,context = {}) {
     tick();
     const run = (n,type) => evaluate(n,locals,type);
-    const skip = () => context.chain ? skipped : null;
+    const skip = () => context.chain && !node.parenthesized ? skipped : null;
     const read = ref => {
       if (context.receiverNode === node && ref.set && !ref.property && !ref.constant)
         context.receiverRef = ref;
@@ -314,6 +325,19 @@ export function expressions(p) {
       case 'with': return initialize(p.clone(run(node.arg)),node.init,locals);
       case 'stackalloc': case 'pointer': throw new Error('Unsafe memory access is unavailable');
       case 'array': {
+        if (node.queryRow) {
+          // A transparent query row can contain values with different types
+          // even when all of their JavaScript representations are numbers.
+          const types = [];
+          const row = node.items.map(item=>{
+            const hint = {};
+            const value = stored(item,locals,undefined,hint);
+            types.push(hint.type);
+            return value;
+          });
+          rowTypes.set(row,types);
+          return row;
+        }
         if (node.constructorArgs) {
           if (!expectedType || expectedType === 'var') throw new TypeError('Missing collection target type');
           const args = argumentsList(node.constructorArgs,locals);
@@ -361,7 +385,7 @@ export function expressions(p) {
       }
       case 'lambda': {
         context.lambda = node;
-        const fn = (...args) => {
+        const body = (args,types) => {
           const inner = scope(locals);
           inner.result = node.result;
           node.params.forEach((name,i)=>{
@@ -371,10 +395,12 @@ export function expressions(p) {
             else if (i >= args.length && node.defaults?.[i]) value = evaluate(node.defaults[i],inner);
             if (['ref','out','in'].includes(node.modifiers?.[i]) && isReference(value))
               inner.bindings.set(name,value);
-            else declare(inner,name,value,node.types?.[i]);
+            else declare(inner,name,value,node.types?.[i] ?? types?.[i]);
           });
           return invokeBody(node.body,inner);
         };
+        const fn = (...args)=>body(args);
+        lambdaBodies.set(fn,body);
         const expr = node.body.kind === 'return' ? node.body.expr : undefined;
         const result = node.result ?? (expr?.kind === 'cast' ? expr.name :
           expr?.kind === 'name' && expr.name === node.params[0] ? 'identity' : expr?.numericType);
