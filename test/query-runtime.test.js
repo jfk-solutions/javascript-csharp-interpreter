@@ -550,6 +550,43 @@ test('keyed aggregates support deconstruction with only System.Linq imported',as
   finally { instance.dispose(); }
 });
 
+test('join method groups bind declared source types on both sides, including grouped arguments',async ()=>{
+  assert.deepEqual(await report(`
+    string Key(long v) => "L";
+    string Key(int v) => "I";
+    string Name(long x,long y) => "LL";
+    string Name(int x,int y) => "II";
+    string Group(long x,IEnumerable<long> items) => "L"+items.Count();
+    string Group(int x,IEnumerable<long> items) => "I"+items.Count();
+    string[] Run(){
+      var a = new long[]{1,2};
+      var b = new long[]{1,2};
+      return new[]{
+        a.Join(b,Key,y=>"L",(x,y)=>x).Count().ToString(),
+        a.Join(b,x=>1,y=>1,Name).First(),
+        a.GroupJoin(b,x=>1,y=>1,Group).First(),
+        a.LeftJoin(b,x=>1,y=>1,Name).First(),
+        a.RightJoin(b,x=>1,y=>1,Name).First()};
+    }`),['4','LL','L2','LL','LL']);
+});
+
+test('outer join method groups keep argument order and typed defaults without invoking empty projections',async ()=>{
+  assert.deepEqual(await report(`
+    int calls;
+    long Project(long a,uint b) { calls++; return a*10+b; }
+    int Project(int a,int b) => -1;
+    string Name<T>(T value) => typeof(T).Name;
+    string[] Run() {
+      var a = new long[]{1,2};
+      var b = new uint[]{2,3};
+      var empty = a.Join(b,x=>0,y=>1,Project);
+      var left = a.LeftJoin(b,x=>x,y=>(long)y,Project);
+      var right = Enumerable.RightJoin(a,b,x=>x,y=>(long)y,Project);
+      return new[]{Name(empty.FirstOrDefault()),calls.ToString(),
+        string.Join(",",left),string.Join(",",right),calls.ToString()};
+    }`),['Int64','0','10,22','22,3','4']);
+});
+
 test('outer joins preserve driving order, duplicate matches and original selector arguments',async ()=>{
   assert.deepEqual(await report(`
     object Run() {

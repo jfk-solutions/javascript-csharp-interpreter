@@ -178,6 +178,23 @@ export function linq(runtime) {
   // Source types infer untyped lambdas only. Func<in T,...> can accept a
   // narrower sequence without changing the types inside its compiled body.
   function typedLambda(fn,...hints) {
+    // Calling a script method group as a bare JS function loses the declared
+    // source types. Pass a fresh set of hints for each invocation, including
+    // the current boxes on either side of an outer join.
+    if (isType?.methodGroups?.has(fn)) return (...args) => {
+      const inputs = args.map((_,i)=>{
+        const hint = hints[i];
+        return hint?.box ? {type:hint.declared ?? hint.box.declared,boxedType:hint.box.type} : {type:hint};
+      });
+      Object.defineProperty(args,Symbol.for('csharp.hints'),{value:inputs});
+      const result = {}, value = runtime.call(fn,args,undefined,result);
+      const output = hints[0]?.output;
+      if (output) {
+        output.declared = result.type;
+        output.type = result.boxedType ?? result.type;
+      }
+      return value;
+    };
     const signature = runtime.extraLevels?.get(fn)?.[0]?.methods?.[0];
     if (signature?.declared) {
       for (let i=0;i<signature.parameters.length;i++) {
@@ -567,11 +584,7 @@ export function linq(runtime) {
       const resultType = aggregateType(operation,output);
       if (context.result && output) context.result.type = resultType;
       const input = {};
-      const select = methods ? item => {
-        const args = [item];
-        Object.defineProperty(args,Symbol.for('csharp.hints'),{value:[{type:element,boxedType:input.type}]});
-        return runtime.call(selector,args);
-      } : selector === identity ? identity : typedLambda(selector,{declared:element,box:input});
+      const select = selector === identity ? identity : typedLambda(selector,{declared:element,box:input});
       const single = simple(underlying(output)) === 'float';
       const chars = simple(underlying(output)) === 'char' && (operation === 'Sum' || operation === 'Average');
       let decimals = decimalType(output);
@@ -624,7 +637,7 @@ export function linq(runtime) {
         if (typeof selector !== 'function') throw new TypeError('Expected join selector');
       }
       const comparison = equality(comparer,runtime);
-      const innerType = context.types?.[1] ?? elementTypes.get(inner) ?? sequenceElement(inner,context.innerType);
+      const innerType = context.types?.[1] ?? elementOf(inner,context.innerType);
       const grouped = mode === 'group', reversed = mode === 'right';
       // A right join enumerates the right sequence first, buffering the left.
       // The result selector still receives the original argument order.
@@ -632,15 +645,17 @@ export function linq(runtime) {
       const [drive,buffer,key,bufferKey,driveType,bufferType] = reversed
         ? [innerItems,items,innerKey,outerKey,innerType,element]
         : [items,innerItems,outerKey,innerKey,element,innerType];
-      const output = context.types?.[3] ?? selectorType(project,element,
-        grouped && innerType ? 'IEnumerable<'+innerType+'>' : innerType);
+      const second = grouped && innerType ? 'IEnumerable<'+innerType+'>' : innerType;
+      const methods = element && second && isType?.methodGroups?.get(project);
+      const output = context.types?.[3] ?? (methods ? isType.groupOutput(methods,[element,second],isType)
+        : selectorType(project,element,second));
       return typed(query(function* (box) {
         const left = {}, right = {};
         const driving = reversed ? right : left, buffered = reversed ? left : right;
         const keyHint = {};
         const select = typedLambda(key,{declared:driveType,box:driving,output:keyHint});
         const combine = typedLambda(project,{declared:element,box:left,output:box},
-          grouped ? innerType && 'IEnumerable<'+innerType+'>' : {declared:innerType,box:right});
+          grouped ? second : {declared:innerType,box:right});
         let groups,empty,matchType;
         const canonical = groupingKeys(comparison,comparer);
         for (const item of drive(driving)) {

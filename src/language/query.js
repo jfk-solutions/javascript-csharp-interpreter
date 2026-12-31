@@ -29,7 +29,7 @@ export function withQueryParameters(p,params,read) {
   finally { p.queryContext.conflicts = previous; }
 }
 
-function selector(names, expr, extra = []) {
+function selectorLambda(names, expr, extra = []) {
   const result = {kind:'return', expr};
   if (names.length === 1) return {kind:'lambda', params:[...names,...extra], body:result};
 
@@ -48,6 +48,12 @@ function selector(names, expr, extra = []) {
 export function query(p, beforeColon = 0) {
   const {mark, reset, take, peek, expect, type, id, expression, fail} = p;
   const outer = p.queryContext.conflicts;
+  const texts = p.callerText && new WeakMap();
+  function selector(names,expr,extra) {
+    const lambda = selectorLambda(names,expr,extra);
+    if (texts?.has(expr)) lambda.callerText = texts.get(expr);
+    return lambda;
+  }
   function identifier() {
     if (keywords.has(peek()) || reservedNames.has(peek())) fail('Expected range variable');
     return id();
@@ -67,7 +73,12 @@ export function query(p, beforeColon = 0) {
     // needs to distinguish those outer colons from ones inside the clause.
     const outerColons = terminal ? beforeColon : 0;
     p.queryContext.outerColons = outerColons;
-    const read = () => expression(1,outerColons);
+    const read = () => {
+      const start = texts && mark();
+      const expr = expression(1,outerColons);
+      if (texts) texts.set(expr,p.callerText(start,mark()));
+      return expr;
+    };
     try { return visible === null ? read() : withQueryParameters(p,visible,read); }
     finally {
       p.inQuery = previous;
@@ -90,7 +101,15 @@ export function query(p, beforeColon = 0) {
   // The initial source and join source are arguments, not selector bodies.
   function source({cast}, visible = null) {
     const value = clause(visible);
-    return cast ? call(value,'Cast',[],[cast]) : value;
+    // The source is a complete expression. Its conditional access cannot
+    // skip a generated Cast or a subsequent query-provider extension call.
+    if (['member','index','call'].includes(value.kind)) value.parenthesized = true;
+    if (texts) value.callerText = texts.get(value);
+    if (!cast) return value;
+    const converted = call(value,'Cast',[],[cast]);
+    if (p.callerLocation) converted.callerLocation = p.callerLocation(site);
+    if (texts) texts.set(converted,p.callerText(site,mark()));
+    return converted;
   }
 
   // "from" is contextual. Commit only after recognising the first "in".
@@ -104,25 +123,37 @@ export function query(p, beforeColon = 0) {
     return null;
   }
 
+  let site = start;
   let names = [check(first.name)], current = source(first), stages = 0, startStage = 0;
+  let receiverText = p.callerText?.(start,mark());
   function append(method, ...args) {
     if (++stages > 128) fail('Query length limit exceeded');
+    if (texts) {
+      current.callerText = receiverText;
+      receiverText = p.callerText(site,mark());
+    }
     current = call(current,method,args);
+    if (p.callerLocation) current.callerLocation = p.callerLocation(site);
   }
   function extend(name, method, args, value) {
     check(name,names);
     // A final select is the two-argument result selector. Avoid creating a
     // transparent row (and requiring another Select on a custom provider).
+    const projection = texts && mark();
     if (!value && take('select')) {
       append(method,...args,selector(names,clause([...parameters(),name],true),[name]));
+      if (texts) receiverText = p.callerText(projection,mark());
       return true;
     }
     const row = {kind:'array', queryRow:true, items:[...names.map(nameOf), value ?? nameOf(name)]};
-    append(method, ...args, selector(names,row,value ? [] : [name]));
+    const project = selector(names,row,value ? [] : [name]);
+    if (texts) project.callerText = value ? texts.get(value) : p.callerText(site,mark());
+    append(method,...args,project);
     names.push(name);
   }
 
   for (;;) {
+    if (p.callerLocation) site = mark();
     let projected = false;
     if (take('where')) {
       append('Where',selector(names,clause()));
@@ -141,16 +172,21 @@ export function query(p, beforeColon = 0) {
       expect('equals');
       const right = selector([inner.name],clause([inner.name]));
       const grouped = take('into');
-      projected = extend(grouped ? identifier() : inner.name,grouped ? 'GroupJoin' : 'Join',[sequence,left,right]);
+      const name = grouped ? identifier() : inner.name;
+      if (texts && inner.cast) sequence.callerText = p.callerText(site,mark());
+      projected = extend(name,grouped ? 'GroupJoin' : 'Join',[sequence,left,right]);
     } else if (take('orderby')) {
+      const ordering = site;
       let method = 'OrderBy';
       do {
+        if (p.callerLocation) site = mark();
         const key = selector(names,clause());
         if (take('descending')) method += 'Descending';
         else take('ascending');
         append(method,key);
         method = 'ThenBy';
       } while (take(','));
+      if (texts) receiverText = p.callerText(ordering,mark());
     } else {
       // Only a bare identifier suppresses a projection. Parentheses and
       // postfix ! disappear from name nodes, but still affect query lowering.

@@ -366,6 +366,34 @@ test('typed query sources and explicit projections select the correct provider o
   ]) assert.equal(instance.invoke(method),trace,method);
 });
 
+test('query continuation preserves caller syntax and conditional access stops at the source',t=>{
+  const instance = new CSharpInterpreter().create(`using System;
+using System.Runtime.CompilerServices;
+class Provider { public Provider Child; public string Log = ""; }
+static class Extensions {
+  public static Provider Select(this Provider source,Func<int,int> projection,
+    [CallerLineNumber] int line = 0,
+    [CallerArgumentExpression("source")] string receiver = "",
+    [CallerArgumentExpression("projection")] string body = "") {
+    if (source == null) return new Provider { Log = "null source" };
+    source.Log += line+"|"+receiver+"|"+body+";";
+    return source;
+  }
+}
+class Sample {
+  public string Continue() => (from x in new Provider()
+    select (x + 1) into x
+    select x * 2).Log;
+  public string Conditional() {
+    Provider value = null;
+    return (from x in value?.Child select x).Log;
+  }
+}`,'Sample');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Continue'),'16|from x in new Provider()|(x + 1);17|select (x + 1)|x * 2;');
+  assert.equal(instance.invoke('Conditional'),'null source');
+});
+
 test('group and join keys use named anonymous fields and positional tuple components', async () => {
   const grouped = await run(`
     from n in a group n by new { Values = (n % 2, n % 3), Kind = "n" }
