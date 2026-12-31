@@ -2,7 +2,7 @@
 // The parser never needs to know how a particular LINQ provider runs them.
 const nameOf = name => ({kind:'name', name});
 const call = (target, name, args, typeArgs) => ({
-  kind:'call', callee:{kind:'member', target, name, typeArgs}, args
+  kind:'call', callee:{kind:'member', target, name, typeArgs}, args, types:typeArgs
 });
 const keywords = new Set('from let where join on equals into orderby ascending descending select group by'.split(' '));
 // The general id reader also accepts predefined types and several tokens
@@ -152,18 +152,20 @@ export function query(p, beforeColon = 0) {
         method = 'ThenBy';
       } while (take(','));
     } else {
-      const identity = expr => names.length === 1 && expr.kind === 'name' && !expr.receiver && expr.name === names[0];
-      if (take('group')) {
-        const element = clause();
+      // Only a bare identifier suppresses a projection. Parentheses and
+      // postfix ! disappear from name nodes, but still affect query lowering.
+      const grouping = take('group');
+      if (!grouping) expect('select');
+      const start = mark();
+      const expr = clause(parameters(),!grouping);
+      const identity = names.length === 1 && expr.kind === 'name' && !expr.receiver &&
+        expr.name === names[0] && mark().i === start.i+1;
+      if (grouping) {
         expect('by');
         const key = selector(names,clause(parameters(),true));
-        if (identity(element)) append('GroupBy',key);
-        else append('GroupBy',key,selector(names,element));
-      } else {
-        expect('select');
-        const result = clause(parameters(),true);
-        if (stages === startStage || !identity(result)) append('Select',selector(names,result));
-      }
+        if (identity) append('GroupBy',key);
+        else append('GroupBy',key,selector(names,expr));
+      } else if (stages === startStage || !identity) append('Select',selector(names,expr));
       projected = true;
     }
     if (projected) {

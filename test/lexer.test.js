@@ -459,6 +459,18 @@ test('errors in nested interpolation expressions, alignments and raw text use ab
   errorAt(start + '"""\n text"""; }', '"""');
 });
 
+test('a trailing literal width cannot hide a second interpolation alignment', () => {
+  const start = 'class C { string M() => ';
+  errorAt(start + '$"{1,5,6}"; }', '5,6');
+  errorAt(start + '$@"{1,Width,0:X2}"; }', 'Width');
+  errorAt(start + '$$"""{{F<A,B>(),5,-6}}"""; }', '5,-6');
+  const valid = start + '$"{F<A,B>(),-2:X2}"; }';
+  const [part] = parse(valid).classes[0].methods[0].body.expr.parts;
+  assert.deepEqual(part.expr.types, ['A','B']);
+  assert.equal(part.alignment, -2);
+  assert.equal(part.format, 'X2');
+});
+
 test('interpolation widths follow the integer parser beyond safe JS integers', () => {
   const start = 'class C { string M() => ';
   const literal = '$"{Get<A,B>(),18446744073709551615:X2}"';

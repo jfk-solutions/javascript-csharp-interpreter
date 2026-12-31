@@ -547,18 +547,50 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         value = cell.get();
       } else value = p.copyValue(value,hint.type);
       if (node.awaited || value != null)
-        resources.push({value,type,restore:node.awaited && handlers.suspendSearch()});
+        resources.push({value,type,owner:frame.owner,caller:frame.declaring,restore:node.awaited && handlers.suspendSearch()});
     }
   }
 
-  function* disposeAsync(value,type,optional = false,owner) {
+  function disposalContract(type,owner) {
+    const name = simple(p.expand(type,owner));
+    return name==='IAsyncDisposable' || name==='IAsyncEnumerator';
+  }
+
+  function disposalPattern(cls,caller) {
+    let local = false;
+    for (let scope=caller;scope;scope=scope.enclosing) if (scope===cls) local = true;
+    return p.methodsFor(cls,'DisposeAsync',false)?.some(method=>
+      !method.generic?.length &&
+      (local || cls.kind==='interface' || method.modifiers.includes('public') || method.modifiers.includes('internal')) &&
+      method.parameters.every(param=>param.init || param.modifier==='params'));
+  }
+
+  function* disposeAsync(value,type,optional = false,owner,caller) {
     tick();
     // Concrete resources use the accessible disposal pattern first. A
     // receiver typed as the interface dispatches its explicit implementation.
     const explicit = p.explicitDisposer(value,true);
-    const viaInterface = ['IAsyncDisposable','IAsyncEnumerator'].includes(simple(type));
-    const dispose = explicit && viaInterface ? explicit :
-      p.member(value,'DisposeAsync',{receiverType:type,owner,call:true,optional:optional || !!explicit})?.get() ?? explicit;
+    const script = p.scriptType(value);
+    const declared = script && type && p.lookupType(type,owner);
+    const viaInterface = script && !declared && type && disposalContract(type,owner);
+    let declaring;
+    if (script && (viaInterface || explicit)) {
+      // An interface call starts at the declaration that introduced the
+      // contract. A derived 'new' method does not reimplement that slot.
+      if (viaInterface && explicit) return yield* awaitValue(explicit());
+      let cls = declared || script;
+      for (let depth=0; cls && depth<64; depth++) {
+        tick();
+        const applicable = viaInterface ? cls.bases.some(base=>disposalContract(base,cls)) : disposalPattern(cls,caller);
+        if (applicable) {
+          declaring = cls;
+          break;
+        }
+        cls = cls.base && p.lookupType(cls.base,cls.baseLexical ?? cls);
+      }
+      if (!declaring && explicit) return yield* awaitValue(explicit());
+    }
+    const dispose = p.member(value,'DisposeAsync',{receiverType:type,owner,declaring,call:true,optional:optional || !!explicit})?.get() ?? explicit;
     if (dispose) yield* awaitValue(dispose());
   }
 
@@ -567,7 +599,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
   function* release(resources,pending) {
     let failure = pending;
     while (resources.length) {
-      const {value,type,restore} = resources.pop();
+      const {value,type,owner,caller,restore} = resources.pop();
       if (restore) restore();
       else if (failure) {
         try { handlers.search(failure.error); }
@@ -575,7 +607,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
       }
       try {
         if (value == null) continue;
-        if (restore) yield* disposeAsync(value,type);
+        if (restore) yield* disposeAsync(value,type,false,owner,caller);
         else p.dispose([value]);
       } catch (error) {
         // A later script exception supersedes an earlier script exception,
@@ -718,7 +750,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
           } finally {
             restore();
             if (it != null) {
-              try { yield* disposeAsync(it,iteratorHint.type,true,cursor.owner); }
+              try { yield* disposeAsync(it,iteratorHint.type,true,cursor.owner,frame.declaring); }
               catch (error) { if (!failed) throw error; }
             }
           }

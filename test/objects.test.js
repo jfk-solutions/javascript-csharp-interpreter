@@ -7,6 +7,37 @@ import { parse } from '../src/parser.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
 
+test('partial generic signatures ignore annotation differences on class and unconstrained parameters',()=>{
+  const instance = new CSharpInterpreter().create(`
+    #nullable enable
+    partial class Test<T> where T:class {
+      public partial int A(T? value);
+      public partial int A(T target) => 1;
+      public partial int B<K>(K? value);
+      public partial int B<U>(U target) => 2;
+      public partial int C<K>(K[]? values) where K:class;
+      public partial int C<U>(U?[] items) where U:class => items.Length;
+      int Run() => A(value:null) + B<int>(value:7) + C<string>(values:["a","b"]);
+    }`,'Test<string>');
+  assert.equal(instance.invoke('Run'),5);
+});
+
+test('partial signatures retain distinct struct and unmanaged nullable overloads',()=>{
+  for (const constraint of ['struct','unmanaged']) {
+    const source = `
+      partial class Test {
+        public partial int Read<T>(T value) where T:${constraint};
+        public partial int Read<T>(T? maybe) where T:${constraint};
+        public partial int Read<U>(System.Nullable<U> optional) where U:${constraint} => 2;
+        public partial int Read<U>(U exact) where U:${constraint} => 1;
+        int Run() => Read<int>(maybe:null) * 10 + Read<int>(value:3);
+      }`;
+    const {classes:[type]} = parse(source);
+    assert.deepEqual(type.methods.slice(0,2).map(m=>m.parameters[0].definitionName),['maybe','value']);
+    assert.equal(run(source),21);
+  }
+});
+
 test('Expression.Call compiles typed Math and string overloads, snapshotting the argument list',async()=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

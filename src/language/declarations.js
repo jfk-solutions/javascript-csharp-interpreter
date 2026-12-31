@@ -719,6 +719,26 @@ const predefined = new Map([
 
 const typeToken = /((?:global::)?[\p{L}\p{N}\p{M}\p{Pc}.]+|\[,*\])(\??)/gu;
 
+// On an unconstrained T (and on a reference-constrained T) the '?' is
+// only an annotation. A struct or unmanaged constraint instead makes T?
+// a distinct System.Nullable<T> overload.
+function valueConstrained(declaration,name) {
+  return declaration.constraints?.some(c=>c.parameter===name &&
+    (c.types.includes('struct') || c.types.includes('unmanaged')));
+}
+
+function nullableSignature(type) {
+  if (!type.includes('System.Nullable<')) return type;
+  const nested = [];
+  return type.replace(/[\p{L}\p{N}\p{M}\p{Pc}.]+<?|[<>]/gu,token=>{
+    if (token === '>') return nested.pop() ? '?' : token;
+    if (!token.endsWith('<')) return token;
+    const nullable = token === 'System.Nullable<';
+    nested.push(nullable);
+    return nullable ? '' : token;
+  });
+}
+
 function partialSignature(member,owner,aliases) {
   const usings = member.lexical?.usings ?? owner.usings;
   let imports = aliases.get(usings);
@@ -731,8 +751,13 @@ function partialSignature(member,owner,aliases) {
     if (name[0] === '[') return name;
     const absolute = name.startsWith('global::');
     if (absolute) name = name.slice(8);
-    const position = absolute ? -1 : member.generic?.indexOf(name);
-    if (position >= 0) return '$' + position + nullable;
+    if (!absolute) {
+      const position = member.generic?.indexOf(name);
+      if (position >= 0)
+        return '$' + position + (nullable && valueConstrained(member,name) ? '?' : '');
+      if (owner.generic.includes(name))
+        return name + (nullable && valueConstrained(owner,name) ? '?' : '');
+    }
     if (!absolute && imports?.size) {
       const root = name.split('.',1)[0];
       if (imports.has(root)) name = imports.get(root) + name.slice(root.length);
@@ -740,7 +765,7 @@ function partialSignature(member,owner,aliases) {
     const normalized = predefined.get(name) ?? name;
     return normalized === 'string' || normalized === 'object' ? normalized : normalized + nullable;
   };
-  const types = member.parameters?.map(p=>[p.type.replace(typeToken,token),p.modifier]);
+  const types = member.parameters?.map(p=>[nullableSignature(p.type.replace(typeToken,token)),p.modifier]);
   return JSON.stringify([member.name,member.generic?.length,types]);
 }
 

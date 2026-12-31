@@ -1,6 +1,7 @@
 import {simple,typePath,typeArguments,canonicalToken} from './types.js';
 import {promotion} from './integral.js';
 import {isReference} from './references.js';
+import {isTuple,tupleFields,tupleSlot} from './tuples.js';
 import {isDecimal} from '../decimal.js';
 import {anonymousType,anonymousField} from './anonymous-types.js';
 
@@ -186,12 +187,42 @@ export function inferExpressionType(node,locals,tick,scope,isType) {
   return expressionType(node,new Map([[captured,locals]]),tick,scope,isType);
 }
 
+function tupleType(fields) {
+  if (!fields.every(Boolean)) return;
+  if (fields.reduce((length,type)=>length+type.length+1,1)>1_000_000)
+    throw new RangeError('Tuple type limit');
+  return '('+fields.join(',')+')';
+}
+
+// A tuple literal has no declared outer type. Its interpreter-owned slots
+// retain narrower and wider scalar types even when JS represents both by
+// numbers. Only inspect a nested tuple when the outer slot has no type.
+function literalTuple(value,tick,formal,infer,depth=0) {
+  if (!isTuple(value)) return;
+  if (depth>=64) throw new RangeError('Tuple inference depth limit');
+  const params = tupleFields(formal);
+  if (params && params.length!==value.length) return;
+  const fields = [];
+  for (let i=0;i<value.length;i++) {
+    tick();
+    const target = params?.[i].type;
+    const type = tupleSlot(value,'Item'+(i+1))?.type ??
+      literalTuple(Object.getOwnPropertyDescriptor(value,i)?.value,tick,target,infer,depth+1);
+    // Even when a null literal prevents a natural tuple type, the other
+    // positions can still contribute bounds to a tuple-shaped parameter.
+    if (!target) fields.push(type);
+    else if (type) infer(target,canonical(type));
+  }
+  if (!params) return tupleType(fields);
+}
+
 function expressionType(node,params,tick,scope,isType) {
   if (!node) return;
   tick();
   const read = child=>expressionType(child,params,tick,scope,isType);
   switch (node.kind) {
     case 'literal': return node.numericType ?? scalarType(node.value);
+    case 'tuple': return tupleType(node.items.map(read));
     case 'interpolate': return node.utf8 ? 'ReadOnlySpan<byte>' : 'string';
     case 'name': {
       if (node.global || node.aliasRoot) return;
@@ -503,6 +534,16 @@ export function generics(tick,declaring) {
         if (receiverArgs && template.generic.indexOf(formal)<receiverArgs.length) return;
         if (!bounds.has(formal)) bounds.set(formal,new Set());
         bounds.get(formal).add(actual);
+      } else if (formal.startsWith('(')) {
+        // Tuple labels belong to the declaration, not the type identity.
+        // Infer each field separately, including nested array and tuple ranks.
+        const fields = tupleFields(formal), values = tupleFields(actual);
+        if (fields && fields.length===values?.length) {
+          for (let i=0;i<fields.length;i++) {
+            tick();
+            infer(fields[i].type,values[i].type);
+          }
+        }
       } else if (formal.includes('<')) {
         for (const [param,arg] of match(formal,actual,cls) ?? []) infer(param,arg);
       }
@@ -581,7 +622,7 @@ export function generics(tick,declaring) {
       const cls = scriptType(arg);
       const scriptName = cls?.closedName ?? cls?.name;
       const actual = (hint && hint !== 'var' ? hint : null) ?? scriptName ??
-        (Array.isArray(arg) ? arg[Symbol.for('csharp.arrayType')] : undefined) ?? scalarType(arg);
+        (Array.isArray(arg) ? arg[Symbol.for('csharp.arrayType')] ?? literalTuple(arg,tick,formal,infer) : undefined) ?? scalarType(arg);
       if (actual) infer(formal,canonical(actual),actual === scriptName ? cls : undefined);
     }
     // Infer inputs from the whole argument list before considering outputs.

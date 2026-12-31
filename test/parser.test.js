@@ -1032,7 +1032,8 @@ test('nested queries restore the outer contextual keywords and allow escaped nam
   const group = nested.callee.target;
   const inner = group.callee.target.args[0].body.expr.items[1];
   assert.equal(group.callee.name,'GroupBy');
-  assert.equal(inner.callee.name,'Where');
+  assert.equal(inner.callee.name,'Select');
+  assert.equal(inner.callee.target.callee.name,'Where');
   assert.deepEqual(inner.args[0].params,['select']);
   assert.equal(outside.kind,'cast');
   assert.equal(outside.arg.name,'select');

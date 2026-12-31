@@ -490,6 +490,35 @@ test('constructed types participate in overload selection for temporaries and lo
   assert.throws(()=>instance.invoke('Missing'),/Ambiguous/);
 });
 
+test('generic inference follows positional tuple fields inside arrays, collections and lambda results',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Handler {
+      string Pair<K,V>((K Key,V Value) p) => typeof(K).Name + "/" + typeof(V).Name;
+      string Rows<K,V>((K Key,V Value)[] rows) => typeof(K).Name + "/" + typeof(V).Name;
+      string Map<K,V>(Dictionary<string,(K Key,V[] Values)> map) => typeof(K).Name + "/" + typeof(V).Name;
+      string Nested<K,V>((K Id,(string Name,V Score) Data) p) => typeof(K).Name + "/" + typeof(V).Name;
+      string Label<T>((T Key,string? Caption) pair) => typeof(T).Name;
+      string Project<T,K,V>(T item,Func<T,(K Key,V Value)> selector) => typeof(K).Name + "/" + typeof(V).Name;
+      string Literal() => Pair((1L,"a"));
+      string MissingCaption() => Label((12,null));
+      string Local() { (int Id,string Text) row = (1,"a"); return Pair(row); }
+      string Empty() { (long Id,bool Active)[] rows = []; return Rows(rows); }
+      string Collection() => Map(new Dictionary<string,(int Id,bool[] Active)>());
+      string Deep() => Nested((1L,("a",false)));
+      string Lambda() => Project(2L,x => (x,"a"));
+    }`,'Handler');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Literal'),'Int64/String');
+  assert.equal(instance.invoke('MissingCaption'),'Int32');
+  assert.equal(instance.invoke('Local'),'Int32/String');
+  assert.equal(instance.invoke('Empty'),'Int64/Boolean');
+  assert.equal(instance.invoke('Collection'),'Int32/Boolean');
+  assert.equal(instance.invoke('Deep'),'Int64/Boolean');
+  assert.equal(instance.invoke('Lambda'),'Int64/String');
+});
+
 test('nested generic argument aliases and ref types retain their shape', () => {
   const instance = new CSharpInterpreter().create(`
     class Pair<T,U> {}

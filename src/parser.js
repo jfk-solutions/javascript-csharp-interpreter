@@ -256,6 +256,9 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
       try {
         const nested = parser(source,depth + 1,position,base + literalStart + span.start,mapping);
         const expr = nested.expression();
+        // A trailing literal width was already consumed by the scanner.
+        // Generic commas belong to expr, but a second alignment is invalid.
+        if (part.alignment !== undefined && nested.take(',')) nested.fail('Duplicate interpolation alignment');
         const alignment = nested.take(',') ? nested.expression() : part.alignment;
         if (nested.peek()) nested.fail('Unexpected token in interpolation');
         return {expr,format,alignment};

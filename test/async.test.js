@@ -471,6 +471,60 @@ test('await using disposes the converted value and rejects assignment to a resou
   assert.deepEqual(log,[5,7]);
 });
 
+test('await using honors inherited interface slots, reimplementations and virtual overrides',async t=>{
+  const instance = await create(`
+    class Base : IAsyncDisposable {
+      public int Log;
+      public virtual async ValueTask DisposeAsync() { await Task.Yield(); Log = Log*10+1; }
+    }
+    class Hidden : Base {
+      public new ValueTask DisposeAsync() { Log = Log*10+2; return default; }
+    }
+    class Rebound : Base, IAsyncDisposable {
+      public new ValueTask DisposeAsync() { Log = Log*10+3; return default; }
+    }
+    class Override : Base {
+      public override ValueTask DisposeAsync() { Log = Log*10+4; return default; }
+    }
+    async Task<int> Run() {
+      var hidden = new Hidden();
+      await using (IAsyncDisposable x = hidden) {}
+      await using (hidden) {}
+      var rebound = new Rebound();
+      await using (IAsyncDisposable x = rebound) {}
+      var changed = new Override();
+      await using (IAsyncDisposable x = changed) {}
+      return hidden.Log*100 + rebound.Log*10 + changed.Log;
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run'),1234);
+});
+
+test('await using selects an accessible parameterless pattern or falls back to explicit disposal',async t=>{
+  const calls = [];
+  const instance = await create(`
+    struct Secret : IAsyncDisposable {
+      private ValueTask DisposeAsync() { Record(-1); return default; }
+      async ValueTask IAsyncDisposable.DisposeAsync() { await Task.Yield(); Record(1); }
+    }
+    class Required : IAsyncDisposable {
+      public ValueTask DisposeAsync(int n) { Record(-2); return default; }
+      ValueTask IAsyncDisposable.DisposeAsync() { Record(2); return default; }
+    }
+    class Optional : IAsyncDisposable {
+      public ValueTask DisposeAsync(int n = 3) { Record(n); return default; }
+      ValueTask IAsyncDisposable.DisposeAsync() { Record(-3); return default; }
+    }
+    async Task Run() {
+      await using var a = new Optional();
+      await using var b = new Required();
+      await using var c = new Secret();
+    }`,{globals:{Record:n=>calls.push(n)}});
+  t.after(()=>instance.dispose());
+  await instance.invoke('Run');
+  assert.deepEqual(calls,[1,2,3]);
+});
+
 test('await using unwinds every declaration even when acquisition or several disposals throw',async()=>{
   const calls = [];
   const script = await create(`

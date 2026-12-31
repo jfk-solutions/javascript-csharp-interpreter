@@ -330,6 +330,42 @@ test('lowering uses direct query provider overloads and preserves a bare project
   assert.deepEqual(projection.args[1].params,['x','y']);
 });
 
+test('typed query sources and explicit projections select the correct provider overloads',t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    public class Provider {
+      public string Trace="";
+      public Provider Cast<T>() { Trace+="Cast"+typeof(T).Name;return this; }
+      public Provider Select(Func<int,int> f) {Trace+="Select";return this;}
+      public Provider Where(Func<int,bool> f){Trace+="Where";return this;}
+      public Provider GroupBy(Func<int,int> key){Trace+="Key";return this;}
+      public Provider GroupBy(Func<int,int> key,Func<int,int> project){Trace+="Element";return this;}
+      public Provider Join(Provider other,Func<int,int> left,Func<int,int> right, Func<int,int,int> select) {
+        Trace+="Join"+other.Trace;return this;
+      }
+      public Provider OrderBy(Func<int,int> key){Trace+="Order";return this;}
+    }
+    class Sample {
+      public string Cast() => (from int x in new Provider() select x).Trace;
+      public string CastWhere() => (from int x in new Provider() where x>0 select x).Trace;
+      public string Paren() => (from x in new Provider() where x>0 select (x)).Trace;
+      public string Continuation() => (from x in new Provider() where x>0 select x into y select y).Trace;
+      public string ContinuationWhere() => (from x in new Provider() select x into y where y>0 select y).Trace;
+      public string ParenthesizedGroup() => (from x in new Provider() group (x) by x).Trace;
+      public string Escaped() => (from x in new Provider() where x>0 select @x).Trace;
+      public string Bang() => (from x in new Provider() where x>0 select x!).Trace;
+      public string Joined() => (from int x in new Provider() join int y in new Provider() on x equals y select x+y).Trace;
+      public string Ordered() => (from x in new Provider() orderby x select x).Trace;
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  for (const [method,trace] of [
+    ['Cast','CastInt32Select'],['CastWhere','CastInt32Where'],['Joined','CastInt32JoinCastInt32'],
+    ['Paren','WhereSelect'],['Bang','WhereSelect'],['ParenthesizedGroup','Element'],
+    ['Continuation','WhereSelect'],['ContinuationWhere','SelectWhere'],
+    ['Escaped','Where'],['Ordered','Order']
+  ]) assert.equal(instance.invoke(method),trace,method);
+});
+
 test('group and join keys use named anonymous fields and positional tuple components', async () => {
   const grouped = await run(`
     from n in a group n by new { Values = (n % 2, n % 3), Kind = "n" }
