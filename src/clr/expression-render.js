@@ -5,15 +5,22 @@ const binary = new Map(Object.entries({
   Add:'+',AddChecked:'+',Subtract:'-',SubtractChecked:'-',Multiply:'*',MultiplyChecked:'*',
   Divide:'/',Modulo:'%',Power:'**',LeftShift:'<<',RightShift:'>>',ExclusiveOr:'^',
   And:'&',Or:'|',AndAlso:'AndAlso',OrElse:'OrElse',Equal:'==',NotEqual:'!=',
-  GreaterThan:'>',LessThan:'<',GreaterThanOrEqual:'>=',LessThanOrEqual:'<=',Coalesce:'??'
+  GreaterThan:'>',LessThan:'<',GreaterThanOrEqual:'>=',LessThanOrEqual:'<=',Coalesce:'??',
+  Assign:'=',AddAssign:'+=',AddAssignChecked:'+=',SubtractAssign:'-=',SubtractAssignChecked:'-=',
+  MultiplyAssign:'*=',MultiplyAssignChecked:'*=',DivideAssign:'/=',ModuloAssign:'%=',
+  PowerAssign:'**=',LeftShiftAssign:'<<=',RightShiftAssign:'>>=',ExclusiveOrAssign:'^=',
+  AndAssign:'&=',OrAssign:'|='
 }));
+const logical = new Map([['And','And'],['Or','Or'],['AndAssign','&&='],['OrAssign','||=']]);
 
 // Constant.Value may be a host object. Never inspect its members or invoke
 // conversion hooks, even when it happens to expose a ToString method.
-function literal(node) {
+function literal(node,descriptorType) {
   const value = node.Value;
   if (value == null) return 'null';
   if (isDecimal(value)) return decimalText(value);
+  // Only runtime-issued descriptors pass the session's WeakMap check.
+  if (descriptorType?.(value) != null) return value.FullName ?? value.Name;
   switch (typeof value) {
     case 'string': return node.Type?.Name==='Char' ? value : '"'+value+'"';
     case 'boolean': return value ? 'True' : 'False';
@@ -27,7 +34,7 @@ function literal(node) {
 
 // Expression.ToString() uses tree notation such as IIF, AndAlso and Convert.
 // Emit to a bounded buffer to avoid repeatedly copying nested subexpressions.
-export function renderExpression(node,tick) {
+export function renderExpression(node,tick,descriptorType) {
   const parts = [], unnamed = new Map();
   let length = 0, depth = 0, count = 0;
   function write(text) {
@@ -49,7 +56,7 @@ export function renderExpression(node,tick) {
     const op = binary.get(kind);
     if (op) {
       write('('); visit(item.Left); write(' ');
-      write((kind==='And' || kind==='Or') && item.Type?.Name==='Boolean' ? kind : op);
+      write(item.Type?.Name==='Boolean' ? logical.get(kind) ?? op : op);
       write(' '); visit(item.Right); write(')');
     } else switch (kind) {
       case 'Lambda': {
@@ -61,13 +68,14 @@ export function renderExpression(node,tick) {
         break;
       }
       case 'Parameter':
+        if (item.IsByRef) write('ref ');
         if (item.Name) write(item.Name);
         else {
           if (!unnamed.has(item)) unnamed.set(item,'Param_'+unnamed.size);
           write(unnamed.get(item));
         }
         break;
-      case 'Constant': write(literal(item)); break;
+      case 'Constant': write(literal(item,descriptorType)); break;
       case 'MemberAccess':
         if (item.Expression) visit(item.Expression);
         else write(item.Member.DeclaringType.Name);
@@ -114,14 +122,27 @@ export function renderExpression(node,tick) {
       case 'Default':
         write('default('); write(item.Type.Name); write(')');
         break;
+      case 'Block':
+        write('{');
+        for (const variable of item.Variables) {
+          write('var '); visit(variable); write(';');
+        }
+        write(' ... }');
+        break;
       case 'Quote': visit(item.Operand); break;
+      case 'PreIncrementAssign': case 'PreDecrementAssign':
+        write(kind==='PreIncrementAssign' ? '++' : '--'); visit(item.Operand);
+        break;
+      case 'PostIncrementAssign': case 'PostDecrementAssign':
+        visit(item.Operand); write(kind==='PostIncrementAssign' ? '++' : '--');
+        break;
       case 'Negate': case 'NegateChecked': case 'UnaryPlus':
         write(kind==='UnaryPlus' ? '+' : '-'); visit(item.Operand);
         break;
       default:
         if (!item.Operand || !kind) throw new TypeError('Unsupported expression node');
         write(kind==='OnesComplement' ? '~' : kind); write('('); visit(item.Operand);
-        if (kind==='Convert' || kind==='ConvertChecked' || kind==='Unbox') {
+        if (kind==='Convert' || kind==='ConvertChecked') {
           write(', '); write(item.Type.Name);
         }
         write(')');

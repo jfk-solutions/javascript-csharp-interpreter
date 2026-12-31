@@ -6,12 +6,49 @@ import { CSharpInterpreter } from '../src/index.js';
 const { globals, classes, member } = system();
 const method = (value, name) => member(value, name).get();
 
+test('manual expression trees number unnamed parameter identities and retain nested invocation syntax',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class App {
+      public string[] Render() {
+        var x = Expression.Parameter(typeof(int));
+        var y = Expression.Parameter(typeof(int));
+        var n = Expression.Parameter(typeof(int), "n");
+        var add = Expression.Add(y,x);
+        var fn = Expression.Lambda<Func<int,int>>(Expression.Add(x,x),x);
+        return new string[]{
+          add.ToString(),
+          Expression.Lambda<Func<int,int,int>>(add,x,y).ToString(),
+          Expression.Invoke(fn,y).ToString(),
+          Expression.Convert(x,typeof(long)).ToString(),
+          Expression.Default(typeof(int)).ToString(),
+          Expression.Constant(typeof(int)).ToString(),
+          Expression.NewArrayInit(typeof(int),x,n).ToString(),
+          Expression.NewArrayBounds(typeof(int),n).ToString()
+        };
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Render'),[
+    '(Param_0 + Param_1)',
+    '(Param_0, Param_1) => (Param_1 + Param_0)',
+    'Invoke(Param_0 => (Param_0 + Param_0), Param_1)',
+    'Convert(Param_0, Int64)',
+    'default(Int32)',
+    'System.Int32',
+    'new [] {Param_0, n}',
+    'new System.Int32[](n)'
+  ]);
+});
+
 test('expression rendering never invokes host coercion and bounds recursive output',async ()=>{
   const {renderExpression} = await import('../src/clr/expression-render.js');
   const {ExpressionType: T} = await import('../src/clr/expression-types.js');
   const value = new Proxy({}, {get(){ assert.fail('Unexpected host member read'); }});
   const constant = {NodeType:T.Constant,Value:value,Type:{FullName:'Demo.Value'}};
-  assert.equal(renderExpression(constant),'value(Demo.Value)');
+  const descriptors = new WeakMap();
+  assert.equal(renderExpression(constant,undefined,value=>descriptors.get(value)),'value(Demo.Value)');
   const cycle = {NodeType:T.Not};
   cycle.Operand = cycle;
   assert.throws(()=>renderExpression(cycle),/Expression rendering limit/);
@@ -22,6 +59,21 @@ test('expression rendering never invokes host coercion and bounds recursive outp
   let ticks = 0;
   assert.equal(renderExpression(lambda,()=>ticks++),'Param_0 => (Param_0 + 3)');
   assert.equal(ticks,5);
+});
+
+test('factory expression notation preserves ref parameters, blocks and unary operator shapes',async ()=>{
+  const {renderExpression} = await import('../src/clr/expression-render.js');
+  const {ExpressionType: T} = await import('../src/clr/expression-types.js');
+  const variable = {NodeType:T.Parameter,Name:'n'};
+  const flag = {NodeType:T.Parameter,Name:'flag'};
+  const unnamed = {NodeType:T.Parameter,Name:''};
+  assert.equal(renderExpression({...variable,IsByRef:true}),'ref n');
+  assert.equal(renderExpression({NodeType:T.Block,Variables:[variable,unnamed]}),'{var n;var Param_0; ... }');
+  assert.equal(renderExpression({NodeType:T.PreIncrementAssign,Operand:variable}),'++n');
+  assert.equal(renderExpression({NodeType:T.PostDecrementAssign,Operand:variable}),'n--');
+  assert.equal(renderExpression({NodeType:T.Unbox,Operand:variable,Type:{Name:'Int32'}}),'Unbox(n)');
+  assert.equal(renderExpression({NodeType:T.AndAssign,Left:flag,Right:flag,Type:{Name:'Boolean'}}),
+    '(flag &&= flag)');
 });
 
 test('LINQ expression ToString renders .NET operators, methods, members and branches',async t=>{

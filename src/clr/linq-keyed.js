@@ -6,8 +6,8 @@ function fail(Name, Message) {
   throw new Thrown({Name,Message});
 }
 
-export function keyedAggregates({runtime,context,items,element,query,typed,selectorType,normalized,pair}) {
-  const {typedLambda = f => f,copyValue = v => v,scriptType} = runtime;
+export function keyedAggregates({runtime,context,items,element,query,typed,typedLambda,selectorType,normalized,pair}) {
+  const {copyValue = v => v,scriptType} = runtime;
   function infer(value) {
     const type = scriptType?.(value);
     return type?.closedName ?? type?.name ?? scalarType(value) ?? 'object';

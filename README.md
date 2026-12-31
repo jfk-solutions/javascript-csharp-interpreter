@@ -302,7 +302,17 @@ Console.WriteLine(calculate(4));                 // 14
 
 `Compile()` and `Compile(true)` both return an interpreted delegate. The runtime keeps captured variables live and applies the same host permissions and execution limits as for other script callbacks. It emits no IL or JavaScript source. See the [comparison cases](test/parity/ExpressionTrees.cs) for the supported shapes.
 
-The current implementation builds trees from typed, expression-bodied lambdas. Captured locals appear as symbolic closure members when inspected. The delegate reads their live values. Programmatic tree construction with `Expression.Parameter` and `Expression.Lambda`, rewriting with `ExpressionVisitor` and query-provider translation are outside this subset.
+You can also build a formula at runtime. Reuse the same parameter object in the body and in the parameter list. A second parameter with the same name represents a different variable.
+
+```csharp
+var x = Expression.Parameter(typeof(int), "x");
+var product = Expression.Multiply(x, Expression.Constant(3));
+var sum = Expression.Add(product, Expression.Constant(2));
+var formula = Expression.Lambda<Func<int, int>>(sum, x);
+Console.WriteLine(formula.Compile()(4)); // 14
+```
+
+The [factory examples](test/parity/TreeFactories.cs) and [operator examples](test/parity/TreeOperators.cs) cover binding, invocation, arithmetic, conversions, conditions and one-dimensional arrays. The runtime validates node identity and translates supported operations to interpreter instructions. Captured locals appear as symbolic closure members when inspected. The delegate reads their live values. Closure names and constant folding can differ from Roslyn. Rewriting with `ExpressionVisitor` and query-provider translation remain outside this subset.
 
 ## Pass objects and classes from JavaScript
 
@@ -649,6 +659,8 @@ try {
 ```
 
 ### Virtual files and session-local writes
+
+Both `XDocument.Load(path)` and `XElement.Load(path)` use the same mounted text and path aliases as `File.ReadAllText`. They parse the text in memory. Loading a URL never issues a network request.
 
 Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs. The interpreter captures the iterable once. Each session gets its own index, released on disposal. There is no operating system fallback.
 

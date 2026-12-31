@@ -103,6 +103,58 @@ test('GetInstance resolves only local immutable providers and skips host accesso
   assert.equal(script.invoke('Null'),true);
 });
 
+test('numeric Convert, Parse and TryParse use explicit culture and number format providers',async t=>{
+  const script = await example(t,`
+    string ConvertValues(string input) {
+      var c = CultureInfo.GetCultureInfo("de-DE");
+      object boxed = input;
+      var d = Convert.ToDouble(boxed,c);
+      var f = Convert.ToSingle(input,c.NumberFormat);
+      if ((double)Convert.ChangeType(boxed,typeof(double),c) != d) return "change type";
+      if (d != double.Parse(input,c.NumberFormat) || f != float.Parse(input,c)) return "parse";
+      if (!double.TryParse(input,c,out var parsed) || parsed != d) return "try";
+      return Convert.ToString(d,c) + "/" + Convert.ToString(f,c.NumberFormat)
+        + "/" + Convert.ToString(d,CultureInfo.InvariantCulture);
+    }
+    string DecimalValue(string input) {
+      var c = new CultureInfo("de-DE");
+      var d = Convert.ToDecimal(input,c);
+      if (!decimal.TryParse(input,c.NumberFormat,out var parsed) || d != parsed) return "try";
+      return Convert.ToString(decimal.Parse(input,c),c.NumberFormat);
+    }
+    bool French() {
+      var fr = CultureInfo.GetCultureInfo("fr-FR");
+      return Convert.ToDouble("1 234,5",fr) == 1234.5 && !double.TryParse("Infinity",fr,out var infinity)
+        && !double.TryParse("1.234,5",fr,out var invalid) && invalid == 0;
+    }
+    string Special() {
+      var de = CultureInfo.GetCultureInfo("de-DE");
+      var n = Convert.ToDouble(de.NumberFormat.NegativeInfinitySymbol,de);
+      return Convert.ToString(n,de) + "/" + Convert.ToString("3.4",de);
+    }
+  `);
+  assert.equal(script.invoke('ConvertValues','-1.234,5'),'-1234,5/-1234,5/-1234.5');
+  assert.equal(script.invoke('ConvertValues','1,25E+2'),'125/125/125');
+  assert.equal(script.invoke('DecimalValue','9.007.199.254.740.993,2500'),'9007199254740993,2500');
+  assert.equal(script.invoke('French'),true);
+  assert.equal(script.invoke('Special'),'-∞/3.4');
+});
+
+test('numeric providers never invoke host accessors or conversions',async t=>{
+  let touched = false;
+  const host = {
+    get NumberFormat(){ touched=true; return null; },
+    get NumberDecimalSeparator(){ touched=true; return ','; },
+    GetFormat(){ touched=true; },
+    toString(){ touched=true; return '1'; }
+  };
+  const script = await example(t,`
+    string Run(object provider) => Convert.ToString(Convert.ToDouble("42.5",provider),provider);
+  `);
+  assert.equal(script.invoke('Run',host),'42.5');
+  assert.equal(touched,false);
+});
+
 test('invalid calendar indices raise script exceptions', async t => {
   const script = await example(t, `
     string Run(int month, int day) {

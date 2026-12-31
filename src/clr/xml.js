@@ -1,4 +1,4 @@
-import { Thrown } from '../runtime/errors.js';
+import { Thrown, makeException } from '../runtime/errors.js';
 import { isSequence, iterate } from './sequence.js';
 
 const entities = new Map([['amp','&'],['lt','<'],['gt','>'],['quot','"'],['apos',"'"]]);
@@ -69,19 +69,39 @@ function decode(source) {
 
 // Preserve original SVG markup, including whitespace, prefixes and comments.
 // Only edited attribute spans are replaced. No DOM, DTD, URLs or file access.
-export function parseDocument(source, tick, directText) {
+export function parseDocument(source, tick, directText, tagElement) {
   if (typeof source !== 'string') invalid('Expected XML text');
   if (source.length > limit) throw new RangeError('XML length limit exceeded');
   if (illegal.test(source)) invalid('Invalid XML character');
-  const elements = [], spans = [], stack = [];
+  const elements = [], spans = [], stack = [], textRuns = [];
   let pos = 0, length = source.length;
 
   // XmlSerializer needs the text directly inside each element. Preserve
   // those runs separately from descendant content and the original markup.
   function append(text) {
-    if (!directText || !stack.length) return;
+    if (!stack.length) return;
+    textRuns.push(text);
+    if (!directText) return;
     const element = stack.at(-1).element;
     directText.set(element,(directText.get(element) ?? '') + text);
+  }
+  // Every element refers to ranges in shared buffers. Descendant text and
+  // edited attributes need not be duplicated for every ancestor.
+  function finish(record) {
+    record.end = elements.length;
+    record.stop = pos;
+    record.lastText = textRuns.length;
+    record.lastSpan = spans.length;
+  }
+  function render(from,stop,first,last) {
+    const parts = [];
+    for (let i=first;i<last;i++) {
+      tick();
+      const {start,end,text} = spans[i];
+      parts.push(source.slice(from,start),text);
+      from = end;
+    }
+    return parts.join('') + source.slice(from,stop);
   }
   function scan(pattern) {
     pattern.lastIndex = pos;
@@ -141,14 +161,16 @@ export function parseDocument(source, tick, directText) {
     if (scan(/<\//y)) {
       const record = stack.pop();
       if (name() !== record?.tag || !scan(/\s*>/y)) invalid();
-      record.end = elements.length;
+      finish(record);
       continue;
     }
     if (!scan(/</y) || (!stack.length && elements.length)) invalid();
     if (directText && elements.length >= 16384) throw new RangeError('XML object graph limit exceeded');
+    const startTag = pos-1;
     const tag = name(), pending = new Map(), attributes = new Map();
     const scope = {parent:stack.at(-1)?.scope, bindings:new Map()};
-    const record = {tag,scope,index:elements.length,end:elements.length + 1,depth:stack.length};
+    const record = {tag,scope,index:elements.length,depth:stack.length,
+      firstText:textRuns.length,firstSpan:spans.length};
     elements.push(record);
     for (;;) {
       tick();
@@ -180,6 +202,12 @@ export function parseDocument(source, tick, directText) {
     }
     record.element = Object.freeze({
       Name:resolve(scope,tag,false),
+      get Value() {
+        const parts = [];
+        for (let i=record.firstText;i<record.lastText;i++) { tick(); parts.push(textRuns[i]); }
+        return parts.join('');
+      },
+      ToString:()=>render(startTag,record.stop,record.firstSpan,record.lastSpan),
       Attribute(key) {
         const {NamespaceName,LocalName} = named(key,true);
         return attributes.get(NamespaceName)?.get(LocalName) ?? null;
@@ -188,25 +216,35 @@ export function parseDocument(source, tick, directText) {
       Elements: key => select(record,key,true),
       Element: key => select(record,key,true,true),
     });
+    if (stack.at(-1) !== record) finish(record);
+    tagElement?.(record.element);
   }
   if (stack.length || !elements.length) invalid();
   return Object.freeze({
     Root: elements[0].element,
     Descendants: key => select({index:-1,end:elements.length},key,false),
-    ToString() {
-      const parts = [];
-      let from = 0;
-      for (const {start,end,text} of spans) {
-        tick();
-        parts.push(source.slice(from,start),text);
-        from = end;
-      }
-      return parts.join('') + source.slice(from);
-    }
+    ToString:()=>render(0,source.length,0,spans.length)
   });
 }
 
-export function xml({tick}) {
+export function xml(runtime) {
+  const {tick} = runtime;
+  function parse(source) {
+    const doc = parseDocument(source,tick,undefined,
+      node=>runtime.tag?.(node,'XElement','System.Xml.Linq.XElement','XContainer','XNode'));
+    runtime.tag?.(doc,'XDocument','System.Xml.Linq.XDocument','XContainer','XNode');
+    return doc;
+  }
+  function load(path) {
+    // Namespace factories can run in either order. Resolve the session's
+    // virtual reader at invocation so later writes are visible as well.
+    if (!runtime.readVirtualText)
+      throw new Thrown(makeException('NotSupportedException','XML loading requires mounted virtual files.'));
+    if (path == null) throw new Thrown(makeException('ArgumentNullException','Missing virtual XML path.',null,'uri'));
+    if (arguments.length !== 1 || typeof path !== 'string')
+      throw new TypeError('Expected a virtual XML path');
+    return parse(runtime.readVirtualText(path));
+  }
   const nodes = new WeakMap(), declarations = new WeakSet();
   function scalar(value) {
     if (!['boolean','string','number'].includes(typeof value)) invalid('Expected XML text or node');
@@ -328,7 +366,8 @@ export function xml({tick}) {
   }
   return {
     globals: {
-      XDocument:Object.freeze({Parse:source => parseDocument(source,tick)}),
+      XDocument:Object.freeze({Parse:parse,Load:load}),
+      XElement:Object.freeze({Parse:source=>parse(source).Root,Load:(...args)=>load(...args).Root}),
       XNamespace:Object.freeze({Get:namespace,None:'',Xml:namespace(xmlUri),Xmlns:namespace(xmlnsUri)}),
     },
     convert(value,type) {

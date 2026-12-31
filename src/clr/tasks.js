@@ -254,6 +254,10 @@ export function tasks(context) {
     state.status = TaskStatus.RanToCompletion;
     return task;
   }
+  // Both Task and ValueTask expose this generic factory. An explicit T
+  // supplies the target type before the argument expression is evaluated.
+  context.extraLevels?.set(FromResult,[{methods:[{name:'FromResult',generic:['T'],
+    params:['result'],parameters:[{name:'result',type:'T'}]}]}]);
   withCallContext(FromResult,(context,[hint],value)=>{
     const task = FromResult(value);
     if (boxes(context.types?.[0] ?? hint?.type)) resultBoxes.set(task,hint?.boxedType ?? hint?.type);

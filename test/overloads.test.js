@@ -48,6 +48,70 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('inline expression trees retain their captured cells across an awaited sibling',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    using System.Threading.Tasks;
+    class Sample {
+      int z = 2;
+      async Task<int> Go() { await Task.Yield(); z = 5; return 3; }
+      int Eval(Expression<Func<int,int>> expression, int value) => expression.Compile()(value);
+      async Task<int> Run() => Eval(x => x + z, await Go());
+      int Direct() => Eval(x => 2 * x, 3);
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Direct'),6);
+  assert.equal(await instance.invoke('Run'),8);
+});
+
+test('explicit FromResult type arguments target inline expression trees',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    using System.Threading.Tasks;
+    class Sample {
+      async Task<int> Run() {
+        int z = 2;
+        var first = await Task.FromResult<Expression<Func<int,int>>>(x => x + z);
+        var second = await ValueTask.FromResult<Expression<Func<int,int>>>(x => 3 * x);
+        z = 4;
+        return second.Compile()(first.Compile()(1));
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run'),15);
+});
+
+test('named expression tree arguments and ordinary delegate overloads keep separate targets',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Sample {
+      int Eval(Expression<Func<int,int>> expr, int n) => expr.Compile()(n);
+      int Eval(Func<int,int> fn, string s) => fn(s.Length);
+      int Compose(Expression<Func<int,int>> first, Expression<Func<int,int>> last)
+        => last.Compile()(first.Compile()(4));
+      int Run() => Eval(x => x + 1, 3) + Eval(n => n * 2, "abc")
+        + Compose(last: n => n * 3, first: n => n - 2);
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),16);
+});
+
+test('expression tree aliases are resolved in the file declaring the parameter',async t=>{
+  const instance = await new CSharpInterpreter().createAsync([
+    {path:'Api.cs',source:`
+      using System.Linq.Expressions;
+      using Tree = System.Linq.Expressions.Expression<System.Func<int,int>>;
+      static class Api { public static int Eval(Tree tree) => tree.Compile()(4); }
+    `},
+    {path:'Sample.cs',source:'class Sample { int Run() => Api.Eval(x => x + 3); }'}
+  ],'Sample');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),7);
+});
+
 test('caller defaults belong to the visible interface and follow named argument order',t=>{
   const script = new CSharpInterpreter().create(`
     using System.Runtime.CompilerServices;

@@ -26,15 +26,16 @@ function unavailable() {
   throw new Error('Cannot read an argument during target type inference');
 }
 
-function needsTarget(node) {
+function needsTarget(node,trees = false) {
   switch (node.kind) {
+    case 'lambda': return trees;
     case 'new': return !node.name && !node.anonymous;
     case 'default': return !node.name;
     case 'array': return !node.queryRow;
     case 'stackalloc': return true;
-    case 'conditional': return needsTarget(node.yes) || needsTarget(node.no);
-    case 'switch': return node.arms.some(arm=>needsTarget(arm.expr));
-    case 'tuple': return node.items.some(needsTarget);
+    case 'conditional': return needsTarget(node.yes,trees) || needsTarget(node.no,trees);
+    case 'switch': return node.arms.some(arm=>needsTarget(arm.expr,trees));
+    case 'tuple': return node.items.some(item=>needsTarget(item,trees));
     default: return false;
   }
 }
@@ -118,7 +119,9 @@ function probe(p,method,owner,args,names,index) {
       const type = targetType(p,param,values.length,params.length,scope);
       if (!type) return;
       if (hint.collection && !acceptsItems(p,hint.collection,type,scope,hint.typeOwner)) return;
-      if (i===index) target = type;
+      // The lambda is built in the caller's frame, where aliases imported
+      // by the declaration's file need not exist.
+      if (i===index) target = hint.lambda ? p.expand(type,scope) : type;
       metadata[i] = hint = {...hint,type,typeOwner:scope};
       if (param.modifier==='params' && values.length===params.length) values[i] = null;
     }
@@ -158,7 +161,8 @@ export function staticCandidate(p,template,owner,node,locals) {
 
 export function argumentTargets(p) {
   return function plan(fn,nodes,locals,types,delegateType) {
-    if (!nodes.some(needsTarget)) return;
+    const trees = !!p.expressionTree;
+    if (!nodes.some(node=>needsTarget(node,trees))) return;
     let levels;
     if (typeof fn==='string') {
       const owner = p.lookupType(fn,locals.owner);
@@ -169,7 +173,7 @@ export function argumentTargets(p) {
     const names = nodes.map(node=>node.argName);
     const later = [];
     return (index,values)=>{
-      if (!needsTarget(nodes[index])) return;
+      if (!needsTarget(nodes[index],trees)) return;
       const args = values.slice(0,index), metadata = values[hints].slice(0,index);
       Object.defineProperty(args,hints,{value:metadata});
       // The async evaluator holds reference locations separately until the

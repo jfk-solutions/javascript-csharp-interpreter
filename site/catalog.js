@@ -190,6 +190,8 @@ export const catalog = [
     name:'System.Linq.Expressions',
     description:'Inspect a typed lambda and call Compile() to get an interpreted delegate. Both Compile overloads run inside the interpreter.',
     types:[
+      type('Expression', 'Parameter Variable Constant Default Empty Add Subtract Multiply Divide Modulo Equal NotEqual LessThan GreaterThan AndAlso OrElse Condition Convert TypeIs ArrayLength ArrayIndex NewArrayInit NewArrayBounds Property Field PropertyOrField Invoke Lambda',
+        'Build formulas at runtime. Reuse the parameter object when you bind the body to a lambda.'),
       type('Expression<TDelegate>', 'Body Parameters ReturnType NodeType Type Compile ToString'),
       type('ParameterExpression', 'Name NodeType Type ToString'),
       type('BinaryExpression', 'Left Right NodeType Type ToString'),
@@ -300,10 +302,10 @@ export const catalog = [
     name:'System.Xml.Linq',
     description:'Parse XML text, edit existing attributes or build a new document in memory.',
     types:[
-      type('XDocument', 'Parse Root Declaration Add Descendants Elements Element ToString',
-        'Parsed documents expose Root, Descendants and ToString. Constructed documents also support Declaration, Add, Elements and Element. File access and DTDs are unavailable.'),
+      type('XDocument', 'Load Parse Root Declaration Add Descendants Elements Element ToString',
+        'Load reads only text in the virtual file tree. Parsed documents expose Root, Descendants and ToString. DTDs are unavailable.'),
       type('XDeclaration', 'Version Encoding Standalone'),
-      type('XElement', 'Name Attribute Elements Element Descendants Add ToString',
+      type('XElement', 'Load Name Value Attribute Elements Element Descendants Add ToString',
         'Use Add and ToString on constructed elements. Parsed elements support navigation and attribute edits.'),
       type('XName', 'LocalName NamespaceName Namespace ToString', 'Parsed names resolve namespace prefixes in their XML scope.'),
       type('XNamespace', 'Get None Xml Xmlns'),

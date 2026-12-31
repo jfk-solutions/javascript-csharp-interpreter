@@ -2,6 +2,59 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('async expression tree factories return trees and Compile retains live captured cells across awaits',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    using System.Threading.Tasks;
+    class App {
+      async Task<Expression<Func<int,int>>> Create(int delta) {
+        await Task.Yield();
+        if (delta > 0) return x => x + delta;
+        return x => x - delta;
+      }
+      async Task<int> Run() {
+        int delta = 1;
+        Expression<Func<int,int>> tree = x => x + delta;
+        var fn = tree.Compile();
+        int first = fn(await Task.FromResult(5));
+        delta = await Task.FromResult(2);
+        int second = fn(await Task.FromResult(5));
+        int third = (await Create(3)).Compile()(await Task.FromResult(5));
+        int fourth = (await Create(-4)).Compile().Invoke(await Task.FromResult(5));
+        return first * 1000 + second * 100 + third * 10 + fourth;
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run'),6789);
+});
+
+test('skipped expression tree invocations retain nullable results and omit awaited arguments',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    using System.Threading.Tasks;
+    class App {
+      int Sync() {
+        Expression<Func<int,int>> tree = null;
+        var missing = tree?.Compile()(1);
+        return missing.GetValueOrDefault(8);
+      }
+      async Task<int> Run(bool active) {
+        int calls = 0;
+        Expression<Func<int,int>> tree = null;
+        if (active) tree = x => x + 1;
+        var a = tree?.Compile()(await Task.FromResult(++calls));
+        var b = (await Task.FromResult(tree))?.Compile().Invoke(await Task.FromResult(++calls));
+        return a.GetValueOrDefault(8)*100 + b.GetValueOrDefault(9)*10 + calls;
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Sync'),8);
+  assert.equal(await instance.invoke('Run',false),890);
+  assert.equal(await instance.invoke('Run',true),232);
+});
+
 test('awaited arguments reach interpolation gates before holes run',async t=>{
   const app = await new CSharpInterpreter().createAsync(`
     using System.Runtime.CompilerServices;

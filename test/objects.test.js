@@ -7,6 +7,58 @@ import { parse } from '../src/parser.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
 
+test('expression member factories resolve script declarations without evaluating getters',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Root<T> { public T Data; }
+    class Item : Root<string> {
+      public int Reads;
+      public string Label { get { Reads++; return Data; } }
+    }
+    class Test {
+      string Run() {
+        var item = new Item { Data = "abc" };
+        var p = Expression.Parameter(typeof(Item), "p");
+        var field = Expression.Field(p,"data");
+        var label = Expression.PropertyOrField(p,"LABEL");
+        var size = Expression.Property(label,"length");
+        var read = Expression.Lambda<Func<Item,int>>(size,p).Compile();
+        return $"{field.Member.Name}:{field.Type.Name}:{label.Member.Name}:{size.Type.Name}:{item.Reads}:{read(item)}:{item.Reads}";
+      }
+    }`,'Test');
+  assert.equal(instance.invoke('Run'),'Data:String:Label:Int32:0:3:1');
+});
+
+test('expression member factories reject wrong member kinds, static members and host probes',async()=>{
+  let probes = 0;
+  const host = {
+    get Secret() { probes++; return 17; },
+    get Type() { probes++; return null; },
+    toString() { probes++; return 'Value'; }
+  };
+  const instance = await new CSharpInterpreter({globals:{host}}).createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Item { public int Value; public string Text => ""; public static int Shared; }
+    class Test {
+      int Run() {
+        int failures = 0;
+        var p = Expression.Parameter(typeof(Item),"p");
+        try { Expression.Property(p,"Value"); } catch (ArgumentException) { failures++; }
+        try { Expression.Field(p,"Text"); } catch (ArgumentException) { failures++; }
+        try { Expression.PropertyOrField(p,"Shared"); } catch (ArgumentException) { failures++; }
+        try { Expression.PropertyOrField(Expression.Constant(host),"Secret"); }
+        catch (ArgumentException) { failures++; }
+        try { Expression.Property(host,"Secret"); } catch (ArgumentException) { failures++; }
+        try { Expression.Field(p,host); } catch (ArgumentException) { failures++; }
+        return failures;
+      }
+    }`,'Test');
+  assert.equal(instance.invoke('Run'),6);
+  assert.equal(probes,0);
+});
+
 test('only optional partial declarations without an implementation omit calls and side effects',()=>{
   assert.equal(run(`
     partial class Test {

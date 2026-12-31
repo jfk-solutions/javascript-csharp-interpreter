@@ -7,6 +7,7 @@ import { withArgumentTypes } from '../../runtime/host.js';
 import { simple } from '../../runtime/types.js';
 import { isDecimal, decimal, decimalInteger, decimalNumber, roundDecimal } from '../../decimal.js';
 import { Decimal, parseDecimal, decimalSign } from './decimal.js';
+import { invariantNumber, localNumber } from './numeric-provider.js';
 export { decimalConstructor, MidpointRounding } from './decimal.js';
 
 import {math,mathResult,round} from './math.js';
@@ -19,7 +20,7 @@ function parser(parse, fallback) {
       const out = args.at(-1);
       if (!isReference(out) || out.modifier !== 'out') throw new TypeError('Expected an out argument');
       let value;
-      try { value = parse(input); }
+      try { value = parse(input,...args.slice(0,-1)); }
       catch (error) {
         if (!(error instanceof Thrown)) throw error;
         out.set(fallback);
@@ -71,7 +72,7 @@ numbers.Char = numbers.char;
 export const Convert = {
   ToString: withArgumentTypes((v, radix) => convertString([], v, radix), convertString),
   ToBoolean: v => isDecimal(v) ? decimalSign(v) !== 0 : typeof v === 'string' ? parseBool(v) : numeric(v) !== 0,
-  ToDecimal: withArgumentTypes(v => convertDecimal([], v), convertDecimal),
+  ToDecimal: withArgumentTypes((v,provider) => convertDecimal([], v,provider), convertDecimal),
   ToChar: v => typeof v === 'string' ? parseChar(v) : String.fromCharCode(Convert.ToUInt16(v)),
 };
 
@@ -124,13 +125,13 @@ for (const [alias, name, bits, signed] of [
     if (n < min || n > max) overflow(name);
     return Number(n) || 0;
   };
-  const parse = v => checked(parseInteger(v, undefined, bits, signed, name));
+  const parse = (v,styles,provider) => checked(parseInteger(invariantNumber(v,provider ?? styles),undefined,bits,signed,name));
   numbers[alias] = numbers[name] = { MinValue:min, MaxValue:max, ...parser(parse, 0) };
   numericTypes.set(numbers[alias],alias);
   const convert = (v, radix) => {
     // Decimal.ToInt32 truncates. Convert.ToInt32 rounds to the nearest even integer.
     if (isDecimal(v)) return checked(decimalInteger(roundDecimal(v)));
-    if (typeof v === 'string') return checked(parseInteger(v, radix, bits, signed, name));
+    if (typeof v === 'string') return checked(parseInteger(invariantNumber(v,radix), radix, bits, signed, name));
     if (v == null && typeof radix === 'number') checkRadix(radix);
     return checked(typeof v === 'bigint' ? v : round(numeric(v)));
   };
@@ -139,10 +140,10 @@ for (const [alias, name, bits, signed] of [
   Decimal['To' + name] = v => checked(decimalInteger(decimal(v)));
 }
 
-function convertDecimal([hint], value) {
+function convertDecimal([hint], value, provider) {
   if (value == null) return Decimal.Zero;
   if (typeof value === 'boolean') return value ? Decimal.One : Decimal.Zero;
-  if (typeof value === 'string') return parseDecimal(value);
+  if (typeof value === 'string') return parseDecimal(value,provider);
   if (typeof value === 'number' && simple(hint) === 'float' && Number.isFinite(value))
     return decimal(Number(value.toPrecision(7)));
   return decimal(value);
@@ -150,14 +151,14 @@ function convertDecimal([hint], value) {
 
 for (const [alias, name] of [['float','Single'], ['double','Double']]) {
   const narrow = alias === 'float' ? Math.fround : v => v;
-  const parse = v => narrow(parseNumber(v));
+  const parse = (v,styles,provider) => narrow(parseNumber(invariantNumber(v,provider ?? styles)));
   numbers[alias] = numbers[name] = {
     ...parser(parse, 0), NaN, PositiveInfinity: Infinity, NegativeInfinity: -Infinity,
     IsFinite: v => Number.isFinite(v), IsNaN: v => Number.isNaN(v), IsInfinity: v => Math.abs(v) === Infinity,
     IsPositiveInfinity: v => v === Infinity, IsNegativeInfinity: v => v === -Infinity,
   };
   numericTypes.set(numbers[alias],alias);
-  Convert['To' + name] = v => typeof v === 'string' ? parse(v) : narrow(numeric(v));
+  Convert['To' + name] = (v,provider) => typeof v === 'string' ? parse(v,provider) : narrow(numeric(v));
 }
 
 export function bitConverter(tick) {
@@ -202,12 +203,12 @@ export function conversions(tick) {
   const methods = Object.freeze({
     ...Convert,
     ...byteCodec(tick),
-    ChangeType(value, type) {
-      const name = type?.Name;
+    ChangeType(value, type, provider) {
+      const name = type && Object.getOwnPropertyDescriptor(type,'Name')?.value;
       if (typeof name !== 'string') throw new TypeError('Expected a type');
       const key = 'To' + name;
       if (!Object.hasOwn(Convert, key)) throw new TypeError('Unsupported conversion to ' + name);
-      return Convert[key](value);
+      return Convert[key](value,provider);
     },
   });
   conversionObjects.add(methods);
@@ -254,7 +255,11 @@ function parseInteger(text, radix, bits, signed, name) {
 }
 
 function convertString([hint], value, radix) {
-  if (typeof radix !== 'number') return format(value, undefined, hint);
+  if (typeof radix !== 'number') {
+    const text = format(value,undefined,hint);
+    return typeof value === 'number' || typeof value === 'bigint' || isDecimal(value)
+      ? localNumber(text,value,radix) : text;
+  }
   checkRadix(radix);
   if (typeof value !== 'bigint' && !Number.isInteger(value)) throw new TypeError('Expected an integer');
   let n = BigInt(value);

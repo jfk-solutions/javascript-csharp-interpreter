@@ -534,7 +534,7 @@ export function expressions(p) {
         const callee = {chain:true,call:true,invocation:node};
         const fn = evaluate(node.callee,locals,undefined,callee);
         if (fn === skipped) {
-          context.type = callee.result;
+          context.type = callee.result ?? lifted.accessType(callee.type,{name:'Invoke'},locals.owner,node);
           return lifted.finishAccess(context,node,skip());
         }
         if (typeof fn !== 'function') throw new TypeError('Expected callable');

@@ -432,6 +432,28 @@ Console.WriteLine($"Right  {sum.Right.NodeType.ToString()}");
 var calculate = formula.Compile();
 for (int x = 0; x < 5; x++)
     Console.WriteLine($"f({x}) = {calculate(x),2}");`
+  },
+  {
+    title: 'Expression trees · build a price rule',
+    file: 'PriceRule.cs',
+    source: `using System;
+using System.Linq.Expressions;
+
+// Give the first three seats free, then charge per seat.
+var seats = Expression.Parameter(typeof(int), "seats");
+var free = Expression.Constant(3);
+var rate = Expression.Constant(8);
+var charge = Expression.Multiply(
+    Expression.Subtract(seats, free), rate);
+var price = Expression.Condition(
+    Expression.GreaterThan(seats, free),
+    charge, Expression.Constant(0));
+
+var rule = Expression.Lambda<Func<int, int>>(price, seats);
+var quote = rule.Compile();
+Console.WriteLine(rule.ToString());
+foreach (int count in new[] { 2, 3, 5, 10 })
+    Console.WriteLine($"{count,2} seats   {quote(count),3} EUR");`
   }
 ];
 

@@ -233,6 +233,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       wait = delay;
     } : undefined,
     tag:(value,...types)=>runtimeTypes.set(value,types),
+    expressionContext:()=>p,
     defaultValue,staticObject,currentMethod:()=>currentMethod,
     scriptType:value=>objects.get(value)?.chain[0]},extra);
   function asSpan(value,type) {
@@ -346,6 +347,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   };
   p.suspended = result=>suspensions.has(result);
   p.describe = (type,owner)=>clr.describe(type,owner);
+  p.descriptorType = clr.descriptorType;
   p.formatEnum = clr.formatEnum;
   Object.assign(p,hostOperands(options.hostConversions,options.hostScalarTypes),expressions(p));
   p.collectionBuilder = isType.collectionBuilder = collectionBuilders({...p,resolveMethod,invoke,staticObject,expand});

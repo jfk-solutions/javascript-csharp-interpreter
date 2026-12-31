@@ -534,7 +534,7 @@ test('in-memory SVG attribute updates preserve other markup and escape inserted 
   assert.equal(script.invoke('Render','<svg xmlns:s="urn:test"><s:path style="old"/></svg>','x&"'),
     '<svg xmlns:s="urn:test"><s:path style="x&amp;&quot;"/></svg>');
   assert.throws(() => script.invoke('Render','<!DOCTYPE svg><svg/>','x'),/Invalid XML/);
-  assert.throws(() => script.invoke('Load'),/Unavailable/);
+  assert.throws(() => script.invoke('Load'),/requires mounted virtual files/i);
 });
 
 test('XML name lookup resolves scoped prefixes and default namespaces, independent of attribute order',async () => {

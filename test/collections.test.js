@@ -5,6 +5,54 @@ import { CSharpInterpreter, createReference } from '../src/index.js';
 
 const tick = () => {};
 
+test('expression array factories snapshot params and preserve binary, unary and array metadata',async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Probe {
+      int[] Create() {
+        var x = Expression.Parameter(typeof(int),"x");
+        Expression[] items = { Expression.Constant(1), x };
+        var body = Expression.NewArrayInit(typeof(int),items);
+        items[0] = Expression.Constant(90);
+        if (!(body is NewArrayExpression) || body.Expressions.Count != 2 || body.Type != typeof(int[]))
+          return new int[0];
+        return Expression.Lambda<Func<int,int[]>>(body,x).Compile()(5);
+      }
+      int Access() {
+        var a = Expression.NewArrayBounds(typeof(int),Expression.Constant(4));
+        var n = Expression.ArrayLength(a);
+        var index = Expression.ArrayIndex(a,Expression.Constant(3));
+        if (!(index is BinaryExpression) || index.Left != a || index.Type != typeof(int)) return -1;
+        if (!(n is UnaryExpression) || n.Operand != a || n.Type != typeof(int)) return -2;
+        return Expression.Lambda<Func<int>>(Expression.Add(index,n)).Compile()();
+      }
+    }`, 'Probe');
+  assert.deepEqual(instance.invoke('Create'),[1,5]);
+  assert.equal(instance.invoke('Access'),4);
+});
+
+test('expression array factories reject invalid types without evaluating expressions',async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Probe {
+      int Invalid() {
+        int n = 0;
+        var a = Expression.Parameter(typeof(int[]),"a");
+        var i = Expression.Constant(1);
+        try { Expression.ArrayLength(i); } catch (ArgumentException) { n++; }
+        try { Expression.ArrayIndex(a,Expression.Constant(1L)); } catch (ArgumentException) { n++; }
+        try { Expression.NewArrayBounds(typeof(int)); } catch (ArgumentException) { n++; }
+        try { Expression.NewArrayBounds(typeof(int),Expression.Constant(false)); } catch (ArgumentException) { n++; }
+        try { Expression.NewArrayInit(typeof(long),i); } catch (InvalidOperationException) { n++; }
+        try { Expression.NewArrayInit(typeof(object),i); } catch (InvalidOperationException) { n++; }
+        return n;
+      }
+    }`, 'Probe');
+  assert.equal(instance.invoke('Invalid'),6);
+});
+
 test('Index and Range keys use value equality before any positional indexing', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

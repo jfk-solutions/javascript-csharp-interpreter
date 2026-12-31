@@ -33,6 +33,7 @@ export function ioErrors(context = {}) {
       ? openText(source,...args) : fromStream(source,...args);
     Object.assign(memory.classes,{DirectoryInfo,FileInfo,FileStream});
     Object.assign(memory.globals,globals);
+    context.readVirtualText = globals.File.ReadAllText;
     if (context.virtualDrives !== undefined) {
       const {DriveInfo,GetDrives} = virtualDrives(context,{DirectoryInfo,Path:globals.Path});
       memory.classes.DriveInfo = DriveInfo;

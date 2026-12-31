@@ -37,6 +37,11 @@ export function liftedOperators(p,nullableType) {
       if (inner) return key==='HasValue' ? 'bool' : inner;
     }
     let declaration = p.lookupType(type,owner);
+    if (!declaration && call && key==='Compile' && p.expressionTree) {
+      const expanded = p.expand(type,owner);
+      if (/^(?:System\.Linq\.Expressions\.)?Expression</.test(expanded))
+        return typeArguments(expanded)[0];
+    }
     for (let depth=0; declaration && depth<64; depth++) {
       const field = declaration.fields.find(f=>!f.static && f.name===key);
       if (field) return storedType(field.type);
@@ -84,8 +89,11 @@ export function liftedOperators(p,nullableType) {
       return {type:'string',value:arithmeticResult('+',a??'',b??'',p.format,undefined,locals)};
     const comparison = comparisons.has(op);
     const inner = resultType(node,x ?? y,y ?? x);
-    const type = comparison ? 'bool' : inner+'?';
+    // Expression.Equal and related factories can request a nullable Boolean
+    // result. Ordinary C# comparison syntax retains its usual null rules.
+    const type = comparison ? (node.liftToNull ? 'bool?' : 'bool') : inner+'?';
     if (a==null || b==null) {
+      if (comparison && node.liftToNull) return {type,value:null};
       if (op==='==' || op==='!=') return {type,value:(a==null && b==null)===(op==='==')};
       if (comparison) return {type,value:false};
       if (inner==='bool') {

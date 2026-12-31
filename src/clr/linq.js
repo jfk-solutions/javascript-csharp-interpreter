@@ -146,10 +146,23 @@ function* sorted(order, tick, box) {
 }
 
 export function linq(runtime) {
-  const { tick, isType, typedLambda = identity, resume = fn => fn(), capture, running, member: resolve, scriptType,
+  const { tick, isType, typedLambda:bindLambda = identity, resume = fn => fn(), capture, running, member: resolve, scriptType,
     defaultValue = () => null, lookupType, copyValue = identity } = runtime;
   const generic = collections(runtime);
   const sizes = sequenceSizes(tick);
+  // Source types infer untyped lambdas only. Func<in T,...> can accept a
+  // narrower sequence without changing the types inside its compiled body.
+  function typedLambda(fn,...hints) {
+    const signature = runtime.extraLevels?.get(fn)?.[0]?.methods?.[0];
+    if (signature?.declared) {
+      for (let i=0;i<signature.parameters.length;i++) {
+        const declared = signature.parameters[i].type;
+        const hint = hints[i];
+        hints[i] = hint?.box ? {...hint,declared} : declared;
+      }
+    }
+    return bindLambda(fn,...hints);
+  }
   runtime.linqContains = (source,item,comparer) => operator(source,{},'Contains')(item,comparer);
   function keySet(comparer,element) {
     // Validate once, but allocate a fresh key space for each enumeration.
@@ -837,7 +850,7 @@ export function linq(runtime) {
       };
     }
     if (key === 'CountBy' || key === 'AggregateBy')
-      return keyedAggregates({runtime,context,items,element,query,typed,selectorType,normalized,
+      return keyedAggregates({runtime,context,items,element,query,typed,typedLambda,selectorType,normalized,
         pair:generic.classes.KeyValuePair})[key];
     return linqOperator(key,{items,values,query,typed,element,fallbackValue,tick,callTypes:context.types,
       matching,resultBox:()=>context.result,seedType:()=>context.innerType,copyValue,typedLambda,keySet,

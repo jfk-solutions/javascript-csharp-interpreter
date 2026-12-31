@@ -14,6 +14,40 @@ async function report(body,...args) {
   finally { instance.dispose(); }
 }
 
+test('compiled expression selectors retain delegate parameter types and captured cells across LINQ queries',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    using System.Linq.Expressions;
+    class Report {
+      string Name<T>(T value) => typeof(T).Name;
+      string[] Run() {
+        string prefix = "A";
+        string[] data = new[]{"x","y"};
+        Expression<Func<object,bool>> allowed = x => Name(x) == "Object" && prefix == "B";
+        Expression<Func<object,string>> project = x => prefix + Name(x);
+        Expression<Func<object,string[]>> expand = x => new[]{Name(x)};
+        Expression<Func<object,object,string>> combine = (x,y) => prefix + Name(x) + Name(y) + y;
+        var select = project.Compile();
+        var rows = data.Where(allowed.Compile()).Select(select);
+        var pairs = data.Zip(data,combine.Compile(true));
+        var many = data.SelectMany(expand.Compile(),combine.Compile());
+        var grouped = data.CountBy(select);
+        var empty = rows.Count();
+        prefix = "B";
+        string first = rows.First();
+        string paired = pairs.First();
+        string key = grouped.Single().Key;
+        prefix = "C";
+        return new[]{empty.ToString(),first,paired,key,many.First(),rows.Count().ToString(),
+          data.Select(select).First(),data.Select(x => Name(x)).First()};
+      }
+    }
+  `,'Report');
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Run'),['0','BObject','BObjectObjectx','BObject','CObjectObjectObject','0','CObject','String']);
+});
+
 test('TryGetNonEnumeratedCount tracks live sizes without invoking selectors, predicates or Count getters',async ()=>{
   const data = [1,2,3];
   Object.defineProperty(data,'Count',{get(){ throw new Error('host Count'); }});

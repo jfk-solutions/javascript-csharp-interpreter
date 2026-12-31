@@ -3,6 +3,7 @@ import {simple} from '../runtime/types.js';
 import {decimal} from '../decimal.js';
 import {ExpressionType,expressionTypes,nodeKinds} from './expression-types.js';
 import {renderExpression} from './expression-render.js';
+import {expressionFactories} from './expression-factories.js';
 
 const binary = new Map(Object.entries({
   '+':'Add', '-':'Subtract', '*':'Multiply', '/':'Divide', '%':'Modulo',
@@ -19,6 +20,15 @@ function list(items) {
 export function expressionTrees(runtime) {
   const types = expressionTypes(runtime);
   const metadata = new WeakMap();
+  function create(kind,name,fields,className,owner,delegate) {
+    runtime.tick();
+    if (!Object.hasOwn(ExpressionType,kind)) throw new TypeError('Unsupported expression tree node');
+    const result = immutable({NodeType:ExpressionType[kind],Type:types.describe(name ?? 'object',owner),
+      CanReduce:false,...fields,ToString:()=>renderExpression(result,runtime.tick,runtime.descriptorType)});
+    metadata.set(result,{kind,type:name,delegate});
+    types.register(result,className ?? nodeKinds[kind]);
+    return result;
+  }
   function member(target,key,context) {
     const info = metadata.get(target);
     if (info) {
@@ -44,13 +54,8 @@ export function expressionTrees(runtime) {
     const parameters = new Map();
     const declared = expr=>p.staticHint(expr,scope)?.type;
     function make(kind,name,fields) {
-      p.tick();
-      if (!Object.hasOwn(ExpressionType,kind)) throw new TypeError('Unsupported expression tree node');
-      const result = immutable({NodeType:ExpressionType[kind],Type:describe(name),CanReduce:false,
-        ...fields,ToString:()=>renderExpression(result,p.tick)});
-      metadata.set(result,{kind,type:name});
-      types.register(result,kind === 'Lambda' ? type : nodeKinds[kind]);
-      return result;
+      return create(kind,name,fields,kind==='Lambda' ? type : undefined,owner,
+        kind==='Lambda' ? delegate : undefined);
     }
     const args = node.params.map((name,i)=>{
       const input = signature.args[i];
@@ -187,5 +192,6 @@ export function expressionTrees(runtime) {
         return delegate;
       }});
   }
-  return {globals:{ExpressionType},expressionTree,member};
+  const Expression = expressionFactories(runtime,metadata,create,list,immutable);
+  return {globals:{ExpressionType,Expression},expressionTree,member};
 }

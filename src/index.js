@@ -131,7 +131,7 @@ export class CSharpInterpreter {
 
   async #loadSession(source,perEntry) {
     const unit = parse(source,this.symbols,true,this.diagnostics);
-    const modules = await loadNamespaces(unit);
+    const modules = await loadNamespaces(unit,this.virtualFiles !== undefined);
     if (this.cooperativeSleep && modules.some(([name])=>name==='System.Threading')) markCooperative(unit);
     return createSession(unit,this,modules,perEntry);
   }

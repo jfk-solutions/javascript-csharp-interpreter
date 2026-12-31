@@ -349,7 +349,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         const callee = {chain:true,call:true,invocation:node};
         const fn = yield* expression(node.callee,frame,undefined,callee);
         if (fn === p.skipped) {
-          context.type = callee.result;
+          context.type = callee.result ?? p.accessType(callee.type,{name:'Invoke'},frame.owner,node);
           return p.finishAccess(context,node,context.chain && !node.parenthesized ? p.skipped : null);
         }
         if (typeof fn !== 'function') throw new TypeError('Expected callable');
@@ -648,7 +648,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         break;
       case 'return': {
         const hint = {};
-        const value = yield* expression(node.expr,frame,taskResult(frame.result),hint);
+        const value = yield* expression(node.expr,frame,frame.result,hint);
         return {value,type:hint.type,boxedType:hint.boxedType};
       }
       case 'yield': {
@@ -794,7 +794,10 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
   }
   const resultType = taskResult(locals.result);
   const nested = ['Task','ValueTask'].includes(simple(resultType));
-  const task = drive(execute(body,locals)).then(({value:result}) => {
+  // Both suspended returns and ordinary return statements inside this
+  // body target T, even when the last await is in a preceding statement.
+  const executionFrame = resultType ? {...locals,result:resultType} : locals;
+  const task = drive(execute(body,executionFrame)).then(({value:result}) => {
     if (boxes(resultType) && result) resultBoxes.set(task,result.boxedType ?? result.type);
     return nested ? preserveTask(result?.value) : result?.value;
   });

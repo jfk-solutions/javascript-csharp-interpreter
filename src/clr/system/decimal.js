@@ -5,6 +5,7 @@ import { Thrown } from '../../runtime/errors.js';
 import { withArgumentTypes } from '../../runtime/host.js';
 import { isReference } from '../../runtime/references.js';
 import { simple } from '../../runtime/types.js';
+import { invariantNumber } from './numeric-provider.js';
 
 export const MidpointRounding = Object.freeze({
   ToEven: 0, AwayFromZero: 1, ToZero: 2, ToNegativeInfinity: 3, ToPositiveInfinity: 4,
@@ -57,12 +58,12 @@ function getBits(value) {
     (scale << 16) | (negative ? 0x80000000 : 0)];
 }
 
-export function parseDecimal(value) {
+export function parseDecimal(value,styles,provider) {
   if (value == null) fail('ArgumentNullException', 'Expected a decimal string');
   if (typeof value !== 'string') fail('FormatException', 'Invalid decimal');
   // NumberStyles.Number accepts a trailing sign and group separators, but no
   // exponent. Pass the original digits to the exact parser, never via Number.
-  let text = value.trim();
+  let text = invariantNumber(value,provider ?? styles).trim();
   if (/[+-]$/.test(text)) text = text.at(-1) + text.slice(0,-1).trimEnd();
   if (!/^[+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)$/.test(text))
     fail('FormatException', 'Invalid decimal');
@@ -73,7 +74,7 @@ function tryParse(input, ...args) {
   const out = args.at(-1);
   if (!isReference(out) || out.modifier !== 'out') throw new TypeError('Expected an out argument');
   let result;
-  try { result = parseDecimal(input); }
+  try { result = parseDecimal(input,...args.slice(0,-1)); }
   catch (error) {
     if (!(error instanceof Thrown)) throw error;
     out.set(makeDecimal(0n));

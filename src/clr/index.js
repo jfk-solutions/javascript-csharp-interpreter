@@ -38,7 +38,7 @@ const loaders = new Map([
   ['System.Xml.Serialization', async () => (await import('./xml-serializer.js')).xmlSerializer],
 ]);
 
-export async function loadNamespaces(unit) {
+export async function loadNamespaces(unit,hasFiles = false) {
   const selected = new Set();
   for (const path of [...unit.usings.map(u=>u.name),...(unit.qualified ?? [])]) {
     let best;
@@ -48,7 +48,19 @@ export async function loadNamespaces(unit) {
     }
     if (best) selected.add(best);
   }
-  return Promise.all([...selected].map(async name => [name,await loaders.get(name)()]));
+  const modules = await Promise.all([...selected].map(async name => [name,await loaders.get(name)()]));
+  // XML-only scripts can read mounted text without exposing the IO namespace.
+  // When both are imported, IO owns the one writable index for this session.
+  if (hasFiles && selected.has('System.Xml.Linq') && !selected.has('System.IO')) {
+    const {virtualFiles} = await import('./virtual-files.js');
+    const entry = modules.find(([name])=>name==='System.Xml.Linq');
+    const xml = entry[1];
+    entry[1] = context=>{
+      context.readVirtualText = virtualFiles(context.virtualFiles,context).File.ReadAllText;
+      return xml(context);
+    };
+  }
+  return modules;
 }
 
 export function library(context, extra) {
@@ -93,6 +105,7 @@ export function library(context, extra) {
   return {
     globals, classes, defaults, collectionTargets, format, describe:reflection.describe, formatEnum:reflection.formatEnum,
     expressionTree:modules.find(module=>module.expressionTree)?.expressionTree,
+    descriptorType:reflection.descriptorType,
     namespace:path=>namespacePaths.get(path),
     deconstruct(value) {
       for (const module of modules) {

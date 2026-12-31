@@ -988,6 +988,57 @@
     "ThisInitializer": ".ctor/2 * 3",
     "UnaryOperatorName": "op_UnaryNegation"
   },
+  "TreeFactories": {
+    "BooleanNot": "True",
+    "Comparison": "True",
+    "ConditionalNegation": "11",
+    "InferredDelegateType": "True",
+    "InvocationShape": "True",
+    "InvokeCapturedLambda": "14",
+    "NamedLambda": "True",
+    "NestedInvoke": "25",
+    "NoParameters": "42",
+    "ParameterArray": "42",
+    "ParameterIdentity": "True",
+    "ParameterOrder": "7",
+    "ParameterShape": "Parameter/value/Int32",
+    "RenderTwoParameters": "(x, y) =\u003E ((x * y) \u002B 1)",
+    "RepeatedCompilation": "46",
+    "SameNameDifferentParameters": "11",
+    "ScaleAndShift": "17",
+    "ShortCircuit": "True",
+    "TypedNull": "True"
+  },
+  "TreeOperators": {
+    "AndAlso": "True",
+    "ArrayIndex": "9",
+    "ArrayLength": "4",
+    "CheckedNegation": "throws OverflowException",
+    "Conditional": "12",
+    "ConvertNumber": "-8",
+    "IntegralNot": "-13",
+    "LiftedEquality": "True",
+    "LiftedMetadata": "True",
+    "LogicalNot": "True",
+    "MakeBinary": "21",
+    "MakeUnary": "11",
+    "Negate": "-23",
+    "NewArrayBounds": [
+      0,
+      0,
+      0
+    ],
+    "NewArrayInit": [
+      3,
+      5,
+      -5
+    ],
+    "NullableCoalesce": "23",
+    "OrElse": "True",
+    "ReadAllocatedLength": "6",
+    "ReadInitializedArray": "7",
+    "TypeIs": "True"
+  },
   "ExpressionTrees": {
     "BinaryNodeKinds": "Add/Parameter/Constant",
     "Compile": "14",

@@ -107,6 +107,61 @@ test('target-typed arguments follow reduced extensions, local functions and dele
   ]) assert.equal(instance.invoke(method),expected,method);
 });
 
+test('lambda and invocation factories snapshot arguments and bind parameters by identity',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Sample {
+      int[] Run() {
+        var x = Expression.Parameter(typeof(int),"n");
+        var other = Expression.Parameter(typeof(int),"n");
+        var parameters = new[]{x};
+        var tree = Expression.Lambda<Func<int,int>>(x,"identity",true,parameters);
+        parameters[0] = other;
+        var arguments = new Expression[]{Expression.Constant(13)};
+        var call = Expression.Invoke(tree,arguments);
+        arguments[0] = Expression.Constant(100);
+        var inferred = Expression.Lambda(x,x);
+        var empty = Expression.Lambda(Expression.Empty());
+        var action = Expression.Lambda(Expression.Empty(),x);
+        var explicitType = Expression.Lambda(typeof(Func<int,int>),x,x);
+        return new[]{
+          tree.Name=="identity" && tree.TailCall ? 1 : 0,
+          object.ReferenceEquals(tree.Parameters[0],x) ? 1 : 0,
+          inferred.Type==typeof(Func<int,int>) ? 1 : 0,
+          empty.Type==typeof(Action) && action.Type==typeof(Action<int>) ? 1 : 0,
+          explicitType.ReturnType==typeof(int) ? 1 : 0,
+          Expression.Lambda<Func<int>>(call).Compile()()
+        };
+      }
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Run'),[1,1,1,1,1,13]);
+});
+
+test('expression factories reject duplicate identities, bad arity and implicit numeric conversions',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Sample {
+      int Run() {
+        var p = Expression.Parameter(typeof(int),"x");
+        var f = Expression.Lambda<Func<int,int>>(p,p);
+        int checks=0;
+        try { Expression.Lambda(p,p,p); } catch (ArgumentException) { checks++; }
+        try { Expression.Lambda<Func<int>>(p,p); } catch (ArgumentException) { checks++; }
+        try { Expression.Lambda<Func<long,int>>(p,p); } catch (ArgumentException) { checks++; }
+        try { Expression.Lambda<Func<int,long>>(p,p); } catch (ArgumentException) { checks++; }
+        try { Expression.Invoke(p); } catch (ArgumentException) { checks++; }
+        try { Expression.Invoke(f); } catch (InvalidOperationException) { checks++; }
+        try { Expression.Invoke(f,Expression.Constant("text")); } catch (ArgumentException) { checks++; }
+        return checks;
+      }
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),7);
+});
+
 test('compiled expression trees use captured cells and never execute the body during construction',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

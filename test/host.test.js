@@ -59,6 +59,78 @@ test('compiled expression delegates enforce the step limit on calls from a host'
   assert.throws(()=>fn(0),/disposed/i);
 });
 
+test('factory expression parameters bind by identity and compiled calls stop on disposal', async () => {
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Probe {
+      Func<int,int,int> Build(string name) {
+        var a = Expression.Parameter(typeof(int), name);
+        var b = Expression.Parameter(typeof(int), name);
+        var product = Expression.Multiply(a, Expression.Constant(10));
+        return Expression.Lambda<Func<int,int,int>>(Expression.Add(product, b), a, b).Compile();
+      }
+      Func<int,int> Unbound() {
+        var a = Expression.Parameter(typeof(int), "x");
+        var b = Expression.Parameter(typeof(int), "x");
+        return Expression.Lambda<Func<int,int>>(Expression.Add(a,b), a).Compile();
+      }
+    }`);
+  assert.throws(()=>script.invoke('Unbound'),/unbound expression parameter/i);
+  const calls = ['__proto__','constructor','prototype','x + 99',''].map(name=>script.invoke('Build',name));
+  for (const fn of calls) assert.equal(fn(4,2),42);
+  script.dispose();
+  for (const fn of calls) assert.throws(()=>fn(4,2),/disposed/i);
+});
+
+test('factory methods reject forged host expression nodes without inspecting their properties', async () => {
+  let reads = 0;
+  const forged = Object.create(null);
+  for (const key of ['NodeType','Type','Name','Value','Left','Right','ToString','Compile','kind'])
+    Object.defineProperty(forged,key,{get() { reads++; throw new Error('Host property read'); }});
+  const script = await new CSharpInterpreter({globals:{Forged:forged}}).createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Probe {
+      object Operand() => Expression.Add(Forged, Expression.Constant(1));
+      object Body() => Expression.Lambda<Func<int>>(Forged).Compile();
+      object Parameter() => Expression.Lambda<Func<int,int>>(Expression.Constant(1), Forged).Compile();
+    }`);
+  for (const method of ['Operand','Body','Parameter']) {
+    assert.throws(()=>script.invoke(method),e=>e.value?.Name === 'ArgumentException');
+    assert.equal(reads,0);
+  }
+});
+
+test('factory expression compilation bounds depth and shared subtrees, and calls share the step budget', async () => {
+  const source = `
+    using System;
+    using System.Linq.Expressions;
+    class Probe {
+      Func<int,int> Build(int depth, bool shared) {
+        var x = Expression.Parameter(typeof(int), "x");
+        Expression body = x;
+        for (int i = 0; i < depth; i++)
+          body = Expression.Add(body, shared ? body : x);
+        return Expression.Lambda<Func<int,int>>(body, x).Compile();
+      }
+      int Repeat(int depth) {
+        var f = Build(depth, true);
+        int total = 0;
+        for (int i = 0; i < 60; i++) total += f(1);
+        return total;
+      }
+    }`;
+  const script = await new CSharpInterpreter({maxSteps:100000}).createAsync(source);
+  assert.equal(script.invoke('Build',4,true)(3),48);
+  assert.throws(()=>script.invoke('Build',150,false),/tree depth limit/i);
+  assert.throws(()=>script.invoke('Build',16,true),/tree size limit/i);
+  const limited = await new CSharpInterpreter({maxSteps:3000}).createAsync(source);
+  assert.equal(limited.invoke('Repeat',0),60);
+  assert.equal(limited.invoke('Build',6,true)(2),128);
+  assert.throws(()=>limited.invoke('Repeat',6),/Step limit/);
+});
+
 test('host array Count properties coexist with LINQ calls without probing inherited members', async () => {
   const items = [1,2,3], inherited = [2,3], methods = [1,2];
   let reads = 0;

@@ -4,6 +4,59 @@ import { CSharpInterpreter } from '../src/index.js';
 import {decimal,isDecimal,decimalText} from '../src/decimal.js';
 import {extensionTypes,extensionBlockTypes} from '../src/runtime/extension-types.js';
 
+test('operator factories retain child identities and compile checked arithmetic',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Sample {
+      int Run(int n) {
+        var x = Expression.Parameter(typeof(int), "x");
+        var one = Expression.Constant(1);
+        var add = Expression.MakeBinary(ExpressionType.AddChecked, x, one);
+        if (add.Left != x || add.Right != one || add.Type != typeof(int) || add.IsLifted) return -1;
+        var negative = Expression.MakeUnary(ExpressionType.Negate, x, typeof(int));
+        var choose = Expression.Condition(Expression.LessThan(x, Expression.Constant(0)), negative, add);
+        var compute = Expression.Lambda<Func<int,int>>(choose, x).Compile();
+        try { return compute(n); }
+        catch (OverflowException) { return -2; }
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run',-7),7);
+  assert.equal(script.invoke('Run',3),4);
+  assert.equal(script.invoke('Run',2147483647),-2);
+});
+
+test('nullable operators preserve lifting flags and distinct result types',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Sample {
+      bool Run() {
+        var p = Expression.Parameter(typeof(int?), "x");
+        var zero = Expression.Constant(0);
+        var value = Expression.Coalesce(p, zero);
+        var equal = Expression.Equal(p, p);
+        var lifted = Expression.Equal(p, p, true, null);
+        var test = Expression.TypeIs(value, typeof(int));
+        return value.Type == typeof(int) && !value.IsLifted &&
+          equal.IsLifted && !equal.IsLiftedToNull && equal.Type == typeof(bool) &&
+          lifted.IsLifted && lifted.IsLiftedToNull && lifted.Type == typeof(bool?) &&
+          test.TypeOperand == typeof(int) && test.Expression == value && test.Type == typeof(bool);
+      }
+      bool Invalid() {
+        try { Expression.Add(Expression.Constant(1),Expression.Constant(2L)); }
+        catch (InvalidOperationException) { return true; }
+        return false;
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),true);
+  assert.equal(script.invoke('Invalid'),true);
+});
+
 test('expression node kinds are reflected Int32 enum values with .NET names',async t=>{
   const script = await new CSharpInterpreter().createAsync(`
     using System;
