@@ -2,6 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('Thread.Sleep delegates to an explicit synchronous clock without blocking the interpreter',async()=>{
+  const program = `
+    using System;
+    using System.Threading;
+    class Delay {
+      int Read() {
+        try { Thread.Sleep(20); Thread.Sleep(TimeSpan.FromMilliseconds(5)); }
+        catch (PlatformNotSupportedException) { return -1; }
+        return Clock.Now;
+      }
+    }`;
+  const Clock={Now:0};
+  const instance=await new CSharpInterpreter({globals:{Clock},sleep:ms=>{Clock.Now+=ms;}}).createAsync(program);
+  const isolated=await new CSharpInterpreter().createAsync(program);
+  try {
+    assert.equal(instance.invoke('Read'),25);
+    assert.equal(isolated.invoke('Read'),-1);
+  } finally { instance.dispose(); isolated.dispose(); }
+});
+
 const create = (members, options) => new CSharpInterpreter(options).createAsync(
   'using System; using System.Threading.Tasks; class C {' + members + '}');
 

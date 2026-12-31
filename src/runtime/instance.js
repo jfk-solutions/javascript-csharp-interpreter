@@ -87,6 +87,7 @@ export function instantiate(unit,className,options,extra) {
   isType.hostConversions = options.hostConversions;
   const execution = {tick,run,resume,capture,running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
+    assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,
     tag:(value,...types)=>runtimeTypes.set(value,types),
     defaultValue,staticObject,currentMethod:()=>currentMethod,
     scriptType:value=>objects.get(value)?.chain[0]},extra);

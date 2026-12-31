@@ -30,7 +30,7 @@ function cancellation(tag, token, name = 'TaskCanceledException') {
   return new Thrown(value);
 }
 
-export function threading({tick,tag,signal}) {
+export function threading({tick,tag,signal,sleep}) {
   const timers = new Set();
 
   function token(state) {
@@ -127,8 +127,18 @@ export function threading({tick,tag,signal}) {
     }
   });
 
+  const Thread = Object.freeze({
+    Sleep(delay) {
+      tick();
+      const ms = milliseconds(delay);
+      if (!sleep) throw new Thrown({Name:'PlatformNotSupportedException',
+        Message:'Thread.Sleep requires a synchronous host adapter. Use await Task.Delay for cooperative waiting.'});
+      const result = sleep(ms);
+      if (result !== undefined) throw new TypeError('Thread.Sleep callback must return void');
+    }
+  });
   return {
-    globals:{CancellationToken:Object.freeze({None}),Interlocked},
+    globals:{CancellationToken:Object.freeze({None}),Interlocked,Thread},
     classes:{CancellationTokenSource,AutoResetEvent,CancellationToken:(canceled = false) =>
       canceled ? token({canCancel:true,canceled:true}) : None},
     dispose() {

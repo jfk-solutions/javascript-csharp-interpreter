@@ -82,7 +82,7 @@ export const catalog = [
       type('BitConverter', 'IsLittleEndian ToBoolean ToInt16 ToUInt16 ToInt32 ToUInt32 ToInt64 ToUInt64 ToDouble ToSingle',
         'Reads little-endian values from a byte array at an optional offset.'),
       type('Object', 'GetType', 'GetType returns a description of a script or runtime type.'),
-      type('Type', 'GetTypeCode Name FullName Namespace BaseType DeclaringType IsArray IsEnum IsPrimitive IsValueType IsInterface IsClass IsGenericType IsConstructedGenericType IsGenericTypeDefinition IsGenericParameter ContainsGenericParameters GenericParameterPosition GenericTypeArguments GenericTypeParameters GetGenericArguments GetGenericTypeDefinition MakeGenericType GetTypeInfo AsType GetElementType GetArrayRank GetField GetFields GetProperty GetProperties GetEnumNames GetEnumValues GetEnumName IsEnumDefined ToString Equals',
+      type('Type', 'GetTypeCode Name FullName Namespace Assembly BaseType DeclaringType IsArray IsEnum IsPrimitive IsValueType IsInterface IsClass IsGenericType IsConstructedGenericType IsGenericTypeDefinition IsGenericParameter ContainsGenericParameters GenericParameterPosition GenericTypeArguments GenericTypeParameters GetGenericArguments GetGenericTypeDefinition MakeGenericType GetTypeInfo AsType GetElementType GetArrayRank GetField GetFields GetProperty GetProperties GetEnumNames GetEnumValues GetEnumName IsEnumDefined ToString Equals',
         'Use typeof(T) or GetType() to inspect a type. Host object members are outside the metadata model.'),
       type('Enum', 'IsDefined GetName GetNames GetValues GetUnderlyingType Parse TryParse HasFlag ToString',
         'Script enums support numeric values, named values and comma-separated flags.'),
@@ -218,6 +218,7 @@ export const catalog = [
       type('AutoResetEvent', 'Set Reset WaitOne Dispose',
         'WaitOne consumes a pending signal. Use WaitOne(0) to poll without blocking.'),
       type('Interlocked', 'Increment', 'Accepts a writable integer reference.'),
+      type('Thread', 'Sleep', 'Requires an explicit synchronous sleep callback, for example to advance a virtual clock.'),
     ],
   },
   {
@@ -277,6 +278,8 @@ export const catalog = [
       type('FieldInfo', 'Name DeclaringType FieldType IsStatic IsPublic IsInitOnly GetValue', 'Obtained from GetField or GetFields on a script type.'),
       type('PropertyInfo', 'Name DeclaringType PropertyType IsStatic IsPublic CanRead CanWrite GetValue', 'Obtained from GetProperty or GetProperties on a script type.'),
       type('MethodBase', 'GetCurrentMethod Name', 'GetCurrentMethod returns a descriptor with the active method name.'),
+      type('Assembly', 'GetAssembly GetExecutingAssembly Location GetName', 'In-memory metadata only. Location is empty.'),
+      type('AssemblyName', 'Name Version', 'Script versions come from literal AssemblyVersion attributes.'),
     ],
   },
   {

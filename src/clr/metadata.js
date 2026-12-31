@@ -1,5 +1,6 @@
 import { Thrown, exceptionBase, exceptionNames, exceptionTypeName, isException } from '../runtime/errors.js';
 import { isReference } from '../runtime/references.js';
+import { assemblyMetadata } from './assembly.js';
 import { typeArguments } from '../runtime/types.js';
 
 const aliases = new Map(Object.entries({
@@ -73,7 +74,9 @@ export function metadata(context = {}) {
   const MethodBase = Object.freeze({
     GetCurrentMethod: () => Object.freeze({Name:context.currentMethod?.() ?? ''})
   });
-  const Reflection = Object.freeze({BindingFlags,MethodBase});
+  const assemblies = assemblyMetadata(context,codes);
+  const {Assembly} = assemblies;
+  const Reflection = Object.freeze({BindingFlags,MethodBase,Assembly});
 
   function invalid(message) {
     throw new Thrown({Name:'ArgumentException',Message:message});
@@ -265,6 +268,7 @@ export function metadata(context = {}) {
     })) : [];
     const descriptor = Object.freeze({
       Name:name, FullName:fullname, Namespace:namespace,
+      Assembly:item?.Assembly ?? (cls ? assemblies.script : assemblies.core),
       IsArray:!!array, IsEnum:isEnum, IsPrimitive:isPrimitive, IsValueType:isValue,
       IsInterface:isInterface, IsClass:!isValue && !isInterface,
       IsGenericType:generic, IsConstructedGenericType:generic && !open, IsGenericTypeDefinition:open,
@@ -351,5 +355,5 @@ export function metadata(context = {}) {
     }
   }
 
-  return {globals:{Type,TypeCode,Enum,Reflection,BindingFlags,MethodBase},member,describe};
+  return {globals:{Type,TypeCode,Enum,Reflection,BindingFlags,MethodBase,Assembly},member,describe};
 }

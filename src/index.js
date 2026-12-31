@@ -15,12 +15,14 @@ function limit(n, fallback) {
 }
 
 export class CSharpInterpreter {
-  constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment,
+  constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep,
     hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap() } = {}) {
     this.hostScalarTypes = hostScalarTypes;
     this.hostTypes = hostTypes;
     this.hostConversions = hostConversions;
     this.onError = onError;
+    if (sleep !== undefined && typeof sleep !== 'function') throw new TypeError('Expected a sleep callback');
+    this.sleep = sleep;
     this.environment = captureEnvironment(environment);
     this.symbols = [...symbols];
     this.globals = globals;

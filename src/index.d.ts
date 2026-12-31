@@ -82,6 +82,8 @@ export interface InterpreterOptions {
   classes?: Record<string, (...args: any[]) => object>;
   write?: (text: string) => void;
   writeError?: (text: string) => void;
+  /** Synchronous Thread.Sleep adapter, e.g. to advance a virtual clock. */
+  sleep?: (milliseconds: number) => void;
   maxSteps?: number;
   maxDepth?: number;
 }

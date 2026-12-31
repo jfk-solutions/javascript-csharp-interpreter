@@ -2,6 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('assembly metadata is local to one script and reads literal versions without loading an assembly',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System.Reflection;
+    [assembly: AssemblyVersion("2.7.12")]
+    class Fixture {
+      string Read() {
+        var a = Assembly.GetExecutingAssembly();
+        return $"{a.Location.Length} {a.GetName().Version} {a == Assembly.GetAssembly(typeof(Fixture))} " +
+          $"{a == typeof(Fixture[]).Assembly} {a != typeof(int).Assembly}";
+      }
+    }`,'Fixture');
+  try { assert.equal(instance.invoke('Read'),'0 2.7.12.0 True True True'); }
+  finally { instance.dispose(); }
+  assert.equal(run('return System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString();'),'0.0.0.0');
+});
+
 function run(body,types = '',options) {
   const instance = new CSharpInterpreter(options).create(`
     using System;
@@ -82,7 +98,10 @@ test('synthetic reflection cannot inspect host members or call matching getters'
   assert.equal(run('return External.GetType().GetFields().Length;', '', options),0);
   assert.throws(()=>run('return typeof(Example).GetProperty("Count").GetValue(External);',
     'class Example { public int Count { get; set; } }', options),/declaring script type/);
-  assert.throws(()=>run('return typeof(string).Assembly;', '', options),/Unavailable/);
+  assert.equal(run('return typeof(string).Assembly.Location;', '', options),'');
+  assert.throws(()=>run('return typeof(string).Assembly.GetTypes();', '', options),/Unavailable/);
+  assert.throws(()=>run('return Assembly.Load("External");', '', options),/Unavailable/);
+  assert.throws(()=>run('return Assembly.GetAssembly(External);', '', options),/Expected a type descriptor/);
   assert.equal(touched,false);
 });
 

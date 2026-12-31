@@ -212,6 +212,10 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Diagnostics` | `Stopwatch` and `Debug.WriteLine` |
 | `System.ComponentModel`, `System.Drawing` | Property change arguments, invalid enum exceptions and selected named colors |
 
+`Assembly.GetExecutingAssembly()` and `Assembly.GetAssembly(typeof(Example))` describe virtual assemblies. The script version comes from a literal `[assembly: AssemblyVersion("2.7.12.0")]` or defaults to `0.0.0.0`. The location is always an empty string. Scripts cannot load assemblies or discover host paths.
+
+Use `await Task.Delay(ms)` for cooperative waiting. To run synchronous code against a simulated clock, pass a callback such as `sleep: ms => { clock.elapsed += ms; }`. With `System.Threading` loaded, `Thread.Sleep(ms)` calls the adapter for finite nonnegative delays. It raises `PlatformNotSupportedException` when no adapter is supplied. The callback must return synchronously without a value. The interpreter never blocks the event loop to simulate elapsed time.
+
 Core types also include `Version` and `Uri`. URI parsing uses the JavaScript URL implementation and performs no network requests. Unusual schemes and file paths may differ from .NET. Pass `writeError` to capture `Console.Error` separately. It falls back to `write` and then the JavaScript error console. Exception stack traces contain script frames only.
 
 ### Compatibility limits
