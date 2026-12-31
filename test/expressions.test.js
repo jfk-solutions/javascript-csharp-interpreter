@@ -331,3 +331,74 @@ test('date and duration operators compare values and preserve tick precision',()
            delay + delay == TimeSpan.FromTicks(6);
   `),true);
 });
+
+test('type patterns distinguish compact boxed integer types and preserve var bindings',()=>{
+  assert.equal(run(`
+    object value = 7L;
+    if (value is int || value is not (uint or long)) return false;
+    if (value is not long) return false;
+    var same = value switch { int i => false, long l when l == 7 => true, _ => false };
+    value = 7UL;
+    if (!same || !(value is ulong u && u.GetType() == typeof(ulong))) return false;
+    value = (short)7;
+    return value is var s && s.GetType() == typeof(short) && value is not int;
+  `),true);
+});
+
+test('switch statements inspect the governing type once and apply arm guards',()=>{
+  assert.equal(run(`
+    int calls = 0;
+    object sample = 42UL;
+    switch (sample) {
+      case long signed: return -1;
+      case ulong unsigned when unsigned == 42: calls++; break;
+      default: return -2;
+    }
+    double measured = 42.0;
+    object boxed = measured;
+    switch (boxed) {
+      case int integer: return -3;
+      case float single: return -4;
+      case double exact when exact > 0: return ++calls;
+      default: return -5;
+    }
+  `),2);
+});
+
+test('switch statements infer numeric host scalars and evaluate the source once',()=>{
+  const values = [1,1.5,Number.MAX_SAFE_INTEGER,1n << 63n];
+  let calls = 0;
+  const instance = new CSharpInterpreter({globals:{Next:()=>values[calls++]}})
+    .create(`class Demo {
+      string Run() {
+        switch (Next()) {
+          case byte b: return "byte";
+          case ulong u: return "ulong";
+          case long l: return "long";
+          case double d: return "double";
+          case int i: return "int";
+          default: return "other";
+        }
+      }
+    }`);
+  assert.deepEqual(Array.from({length:4},()=>instance.invoke('Run')),['int','double','long','ulong']);
+  assert.equal(calls,4);
+});
+
+test('nested property and list patterns preserve element and member types',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class Sample {
+      public long Number { get; set; }
+      public ulong[] Items { get; set; }
+    }
+    class Demo {
+      bool Run() {
+        var s = new Sample { Number = 1L, Items = [2UL, 3UL] };
+        if (!(s is { Number: var n, Items: [var first, ..var rest] })) return false;
+        foreach (var item in rest) if (item.GetType() != typeof(ulong)) return false;
+        return n.GetType() == typeof(long) && first.GetType() == typeof(ulong);
+      }
+    }
+  `,'Demo');
+  assert.equal(instance.invoke('Run'),true);
+});

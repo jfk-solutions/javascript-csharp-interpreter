@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Compile only the synthetic fixtures listed here. -->
+    <Compile Include="../../test/parity/IntegerArithmetic.cs" Link="IntegerArithmetic.cs" />
+    <Compile Include="../../test/parity/IntegerConversions.cs" Link="IntegerConversions.cs" />
+    <Compile Include="../../test/parity/IntegerLiterals.cs" Link="IntegerLiterals.cs" />
+  </ItemGroup>
+</Project>

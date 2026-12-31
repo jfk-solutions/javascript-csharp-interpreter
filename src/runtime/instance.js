@@ -64,7 +64,7 @@ export function instantiate(unit,className,options,extra) {
     }
     return chain;
   }
-  function isType(value,name) {
+  function isType(value,name,sourceType) {
     const info = objects.get(value);
     if (info && simple(name) !== 'object') {
       const desired = lookupType(name);
@@ -78,7 +78,7 @@ export function instantiate(unit,className,options,extra) {
     if (matchesException(value,simple(name))) return true;
     const allowed = hostTypes.get(value);
     if (allowed?.includes(name.replace(/\?$/,''))) return true;
-    return primitiveMatch(value,name) ?? false;
+    return primitiveMatch(value,name,sourceType) ?? false;
   }
   const lifetime = new AbortController();
   const runtimeTypes = new WeakMap();
@@ -127,7 +127,7 @@ export function instantiate(unit,className,options,extra) {
   function invoke(receiver,methods,args,names,context = {}) {
     return run(()=>{
       if (context.types?.length) methods = methods.filter(m=>m.generic?.length === context.types.length);
-      methods = methods.map(m=>generic.method(m,context.types,args,names,p.scriptType));
+      methods = methods.map(m=>generic.method(m,context.types,args,names,p.scriptType)).filter(Boolean);
       const selection = select(methods,args,names,isType,p.scriptType);
       const {method} = selection;
       context.type = method.result;

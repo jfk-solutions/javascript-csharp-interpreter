@@ -185,3 +185,62 @@ test('exception metadata uses the runtime exception type and direct base',()=>{
       && ex.GetType().BaseType.BaseType == typeof(SystemException);
   `),true);
 });
+
+test('integer aliases retain their type regardless of magnitude or JavaScript storage',()=>{
+  assert.equal(run(`
+    Int64 signed = 7;
+    System.UInt64 unsigned = 7;
+    var upper = 18446744073709551615UL;
+    var lower = -9223372036854775808L;
+    nint native = 7;
+    nuint address = 7;
+    return signed.GetType() == typeof(long) && unsigned.GetType() == typeof(ulong)
+      && upper.GetType() == typeof(ulong) && lower.GetType() == typeof(long)
+      && (1UL).GetType() == typeof(System.UInt64) && (1L).GetType() == typeof(Int64)
+      && ((ulong)42).GetType() == typeof(ulong)
+      && Type.GetTypeCode(signed.GetType()) == TypeCode.Int64
+      && Type.GetTypeCode(unsigned.GetType()) == TypeCode.UInt64
+      && native.GetType() == typeof(System.IntPtr) && address.GetType() == typeof(UIntPtr)
+      && typeof(Int16) == typeof(short) && typeof(UInt16) == typeof(ushort)
+      && typeof(SByte) == typeof(sbyte) && typeof(Byte) == typeof(byte)
+      && typeof(Int32) == typeof(int) && typeof(UInt32) == typeof(uint);
+  `),true);
+});
+
+test('untyped host numbers outside Int32 and wide bigint values expose lossless metadata',()=>{
+  const options = {globals:{
+    Signed:-(1n << 63n), Positive:(1n << 63n)-1n, Unsigned:(1n << 64n)-1n,
+    Safe:Number.MAX_SAFE_INTEGER, Small:42, Fraction:0.125
+  }};
+  assert.equal(run(`
+    return Signed.GetType() == typeof(long) && Positive.GetType() == typeof(long)
+      && Unsigned.GetType() == typeof(ulong) && Safe.GetType() == typeof(long)
+      && Small.GetType() == typeof(int) && Fraction.GetType() == typeof(double);
+  `,'',options),true);
+});
+
+test('namespace aliases and methods returning small 64-bit values retain declared integer types',()=>{
+  assert.equal(run(`
+    Identifier id = 1;
+    return id.GetType() == typeof(long)
+      && long.Parse("1").GetType() == typeof(Int64)
+      && ulong.Parse("1").GetType() == typeof(UInt64)
+      && Convert.ToUInt64(1).GetType() == typeof(ulong);
+  `,'using Identifier = System.Int64;'),true);
+});
+
+test('wide enums parse the full signed and unsigned ranges and preserve exact flag combinations',()=>{
+  const sample = '[Flags] enum Access : ulong { Low = 1, High = 9223372036854775808UL } enum Code : long { Zero = 0 }';
+  assert.equal(run('return Enum.Parse<Access>("High, Low");',sample),(1n << 63n)+1n);
+  assert.equal(run('return Enum.Parse<Code>("-9223372036854775808");',sample),-(1n << 63n));
+  assert.equal(run('return Enum.Parse<Access>("18446744073709551615");',sample),(1n << 64n)-1n);
+  assert.equal(run('return Enum.Parse<Access>("000001");',sample),1);
+  assert.equal(run('return Enum.GetName(typeof(Access), Small);',sample,{globals:{Small:1n}}),'Low');
+  assert.equal(run(`
+    Access flags = Enum.Parse<Access>("High, Low");
+    return flags.HasFlag(Access.High) && flags.HasFlag(Access.Low)
+      && flags.ToString() == "Low, High" && Enum.GetNames<Access>()[0] == "Low"
+      && !Enum.TryParse<Code>("9223372036854775808", out var signed)
+      && !Enum.TryParse<Access>("18446744073709551616", out var unsigned);
+  `,sample),true);
+});

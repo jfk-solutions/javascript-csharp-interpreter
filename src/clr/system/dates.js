@@ -1,15 +1,25 @@
 import { Thrown } from '../../runtime/errors.js';
 import { isReference } from '../../runtime/references.js';
+import { compact, fit64 } from '../../integer.js';
 // Keep native Date values interoperable with host getters and setters.
 // Date doesn't retain the original time zone, so mark UTC values separately.
 const utc = new WeakSet();
 const unspecified = new WeakSet();
 const fractions = new WeakMap();
+// A local Date normalizes nonexistent wall-clock times across a DST gap.
+// DateTime accepts those fields, so preserve the original calendar separately.
+const skippedWallTimes = new WeakMap();
 const spans = new WeakSet();
 export const isTimeSpan = value => spans.has(value);
 const pad = (n, width = 2) => String(n).padStart(width, '0');
 const months = 'January February March April May June July August September October November December'.split(' ');
 const epochMs = 62135596800000;
+const ticksPerMs = 10000n;
+const maxDateTicks = 3155378975999999999n;
+function ticksOf(value) {
+  if (typeof value !== 'bigint' && !Number.isInteger(value)) throw new TypeError('Expected integer ticks');
+  return BigInt(value);
+}
 const fraction = date => fractions.get(date) ?? 0;
 function withFraction(date, ticks) {
   if (ticks) fractions.set(date, ticks);
@@ -42,6 +52,7 @@ export const DateTime = {
   get UnixEpoch() { return asUtc(new Date(0)); },
   get Today() { return dateParts(new Date()).Date; },
   get MinValue() { return newDate(0); },
+  get MaxValue() { return newDate(maxDateTicks); },
   DaysInMonth(year, month) {
     if (!Number.isInteger(year) || !Number.isInteger(month) || year < 1 || year > 9999 || month < 1 || month > 12)
       throw new RangeError('Invalid month or year');
@@ -65,11 +76,13 @@ export const DateTime = {
 export function newDate(year = 1, month = 1, day = 1, hour = 0, minute = 0, second = 0, ms = 0, kind = 0) {
   // The one-argument overload takes 100 ns ticks since 0001-01-01.
   if (arguments.length === 1 || arguments.length === 2) {
-    if (!Number.isInteger(year) || year < 0) throw new RangeError('Invalid DateTime ticks');
-    const instant = new Date(Math.trunc(year / 10000) - epochMs);
+    const ticks = ticksOf(year);
+    if (ticks < 0n || ticks > maxDateTicks) throw new RangeError('Invalid DateTime ticks');
+    // Both pieces are safe integers, even when the original tick count is not.
+    const instant = new Date(Number(ticks / ticksPerMs) - epochMs);
     return withFraction(newDate(instant.getUTCFullYear(), instant.getUTCMonth() + 1, instant.getUTCDate(),
       instant.getUTCHours(), instant.getUTCMinutes(), instant.getUTCSeconds(), instant.getUTCMilliseconds(),
-      arguments.length === 2 ? month : DateTimeKind.Unspecified), year % 10000);
+      arguments.length === 2 ? month : DateTimeKind.Unspecified), Number(ticks % ticksPerMs));
   }
   const values = [year, month, day, hour, minute, second, ms];
   if (!values.every(Number.isInteger) || year < 1 || year > 9999) throw new RangeError('Invalid DateTime');
@@ -84,23 +97,37 @@ export function newDate(year = 1, month = 1, day = 1, hour = 0, minute = 0, seco
     if (kind === DateTimeKind.Unspecified) unspecified.add(date);
   }
   const p = dateParts(date);
-  if ([p.Year,p.Month,p.Day,p.Hour,p.Minute,p.Second,p.Millisecond].some((v,i) => v !== values[i]))
-    throw new RangeError('Invalid DateTime');
+  if ([p.Year,p.Month,p.Day,p.Hour,p.Minute,p.Second,p.Millisecond].some((v,i) => v !== values[i])) {
+    if (kind === DateTimeKind.Utc) throw new RangeError('Invalid DateTime');
+    // Validate the calendar in UTC to distinguish a gap from e.g. February 30.
+    skippedWallTimes.set(date, newDate(...values, DateTimeKind.Utc));
+  }
   return date;
 }
 
 const units = { Days: 86400000, Hours: 3600000, Minutes: 60000, Seconds: 1000, Milliseconds: 1 };
-export function duration(ms) {
-  return fromTicks(Math.trunc(ms * 10000));
+const divisors = { Hours:24n, Minutes:60n, Seconds:60n, Milliseconds:1000n };
+function scaledTicks(value, scale) {
+  const multiplier = BigInt(scale) * ticksPerMs;
+  if (typeof value === 'bigint') return value * multiplier;
+  if (!Number.isFinite(value)) throw new RangeError('Invalid time interval');
+  if (Number.isInteger(value)) return BigInt(value) * multiplier;
+  return BigInt(Math.trunc(value * Number(multiplier)));
 }
-function fromTicks(ticks) {
-  if (!Number.isInteger(ticks) || Math.abs(ticks) > 9223372036854775807) throw new RangeError('Invalid TimeSpan');
-  const ms = ticks / 10000;
-  const result = { Ticks: ticks };
+
+export function duration(ms) {
+  return fromTicks(scaledTicks(ms, 1));
+}
+
+function fromTicks(value) {
+  const ticks = ticksOf(value);
+  const result = { Ticks: fit64(ticks, 'long', true) };
   for (const [label, scale] of Object.entries(units)) {
-    const total = ms / scale;
-    result['Total' + label] = total;
-    result[label] = Math.trunc(total) % ({Days: Infinity, Hours: 24, Milliseconds: 1000}[label] ?? 60) || 0;
+    const unit = BigInt(scale) * ticksPerMs;
+    const whole = ticks / unit;
+    result[label] = Number(label === 'Days' ? whole : whole % divisors[label]);
+    // Total* properties, unlike the individual components, are .NET doubles.
+    result['Total' + label] = Number(ticks) / Number(unit);
   }
   spans.add(result);
   result.ToString = spec => formatTimeSpan(result, spec);
@@ -108,16 +135,19 @@ function fromTicks(ticks) {
 }
 export const TimeSpan = {
   get Zero() { return duration(0); },
+  get MinValue() { return fromTicks(-(1n << 63n)); },
+  get MaxValue() { return fromTicks((1n << 63n) - 1n); },
   FromTicks: fromTicks,
   Parse: value => parseSpan(value),
   TryParse(value, ...args) { return attempt(() => parseSpan(value), duration(0), args.at(-1)); },
 };
 for (const [label, scale] of Object.entries(units))
-  TimeSpan['From' + label] = n => duration(n * scale);
+  TimeSpan['From' + label] = n => fromTicks(scaledTicks(n, scale));
 
 function dateParts(date) {
   const isUtc = utc.has(date);
-  const get = name => Date.prototype[(isUtc ? 'getUTC' : 'get') + name].call(date);
+  const original = skippedWallTimes.get(date);
+  const get = name => Date.prototype[(isUtc || original ? 'getUTC' : 'get') + name].call(original ?? date);
   return {
     Year: get('FullYear'), Month: get('Month') + 1, Day: get('Date'), DayOfWeek: get('Day'),
     Hour: get('Hours'), Minute: get('Minutes'), Second: get('Seconds'), Millisecond: get('Milliseconds'),
@@ -127,7 +157,7 @@ function dateParts(date) {
 }
 
 export function dateMember(date, key) {
-  if (key === 'Ticks') return (wallMs(date) + epochMs) * 10000 + fraction(date);
+  if (key === 'Ticks') return compact(dateTicks(date));
   if (key === 'ToUniversalTime') return () => withFraction(asUtc(new Date(Date.prototype.getTime.call(date))), fraction(date));
   if (key === 'ToLocalTime') return () => withFraction(new Date(unspecified.has(date) ? wallMs(date) : Date.prototype.getTime.call(date)), fraction(date));
   if (key === 'AddTicks') return ticks => shift(date, ticks);
@@ -146,7 +176,7 @@ export function dateMember(date, key) {
       if (typeof n !== 'number') throw new TypeError('Expected numeric date offset');
       // AddDays(-1) and AddHours(-24) act on wall-clock fields in .NET,
       // including when the local UTC offset changed within that day.
-      return shift(date, n * scale * 10000);
+      return shift(date, scaledTicks(n, scale));
     };
   }
   const parts = dateParts(date);
@@ -182,34 +212,34 @@ export function formatDate(date, spec, provider) {
 
 function wallMs(date) {
   if (utc.has(date)) return Date.prototype.getTime.call(date);
+  if (skippedWallTimes.has(date)) return skippedWallTimes.get(date).getTime();
   return DateTime.SpecifyKind(date, DateTimeKind.Utc).getTime();
 }
 
+function dateTicks(date) {
+  return BigInt(wallMs(date) + epochMs) * ticksPerMs + BigInt(fraction(date));
+}
+
 function shift(date, ticks) {
-  if (!Number.isFinite(ticks)) throw new RangeError('Invalid date offset');
-  const total = fraction(date) + Math.trunc(ticks);
-  const whole = Math.floor(total / 10000);
-  const result = asUtc(new Date(wallMs(date) + whole));
-  if (!(result.getUTCFullYear() >= 1 && result.getUTCFullYear() <= 9999)) throw new RangeError('Invalid DateTime');
-  return withFraction(DateTime.SpecifyKind(result, dateParts(date).Kind), total - whole * 10000);
+  return newDate(dateTicks(date) + ticksOf(ticks), dateParts(date).Kind);
 }
 
 export function temporalBinary(op, a, b) {
   let delta;
   if (a instanceof Date && b instanceof Date) {
-    delta = (wallMs(a) - wallMs(b)) * 10000 + fraction(a) - fraction(b);
+    delta = dateTicks(a) - dateTicks(b);
     if (op === '-') return fromTicks(delta);
   } else if (isTimeSpan(a) && isTimeSpan(b)) {
-    delta = a.Ticks - b.Ticks;
-    if (op === '+') return fromTicks(a.Ticks + b.Ticks);
+    delta = BigInt(a.Ticks) - BigInt(b.Ticks);
+    if (op === '+') return fromTicks(BigInt(a.Ticks) + BigInt(b.Ticks));
     if (op === '-') return fromTicks(delta);
-    if (op === '/') return a.Ticks / b.Ticks;
+    if (op === '/') return Number(a.Ticks) / Number(b.Ticks);
   } else if (a instanceof Date && isTimeSpan(b) && (op === '+' || op === '-')) {
     return shift(a, op === '+' ? b.Ticks : -b.Ticks);
   } else return;
   switch (op) {
-    case '==': return delta === 0;
-    case '!=': return delta !== 0;
+    case '==': return delta === 0n;
+    case '!=': return delta !== 0n;
     case '<': return delta < 0;
     case '<=': return delta <= 0;
     case '>': return delta > 0;
@@ -220,18 +250,25 @@ export function temporalBinary(op, a, b) {
 function parseSpan(value) {
   if (typeof value !== 'string') invalid();
   const s = value.trim();
-  if (/^-?\d+$/.test(s)) return TimeSpan.FromDays(Number(s));
+  if (/^-?\d+$/.test(s)) return TimeSpan.FromDays(parseDays(s));
   const match = /^(-)?(?:(\d+)(?:\.|:(?=\d\d?:\d\d?:)))?(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,7}))?)?$/.exec(s);
   if (!match) invalid();
   const [,sign,days='0',hours,minutes,seconds='0',decimal=''] = match;
   if (+hours > 23 || +minutes > 59 || +seconds > 59) invalid();
-  const total = ((+days * 24 + +hours) * 60 + +minutes) * 60 + +seconds;
-  return fromTicks((sign ? -1 : 1) * (total * 1e7 + Number(decimal.padEnd(7,'0'))));
+  const total = ((parseDays(days) * 24n + BigInt(hours)) * 60n + BigInt(minutes)) * 60n + BigInt(seconds);
+  return fromTicks((sign ? -1n : 1n) * (total * 10000000n + BigInt(decimal.padEnd(7,'0'))));
+}
+
+function parseDays(text) {
+  // Avoid allocating an unbounded BigInt while still accepting leading zeros.
+  const days = text.replace(/^(-?)0+/, '$1');
+  if (days.length > 9) throw new Thrown({Name:'OverflowException', Message:'Invalid TimeSpan'});
+  return days === '-' ? 0n : BigInt(days);
 }
 
 export function formatTimeSpan(value, spec) {
   const d = Math.abs(value.Days), h = Math.abs(value.Hours), m = Math.abs(value.Minutes), s = Math.abs(value.Seconds);
-  const fraction = pad(Math.abs(value.Ticks % 1e7), 7);
+  const fraction = pad(Math.abs(Number(BigInt(value.Ticks) % 10000000n)), 7);
   const fields = { d, dd:pad(d), h, hh:pad(h), m, mm:pad(m), s, ss:pad(s) };
   if (!spec || spec === 'c')
     return (value.Ticks < 0 ? '-' : '') + (d ? d + '.' : '') + pad(h) + ':' + pad(m) + ':' + pad(s) +

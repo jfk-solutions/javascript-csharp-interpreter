@@ -275,3 +275,62 @@ test('wrong generic arities cannot select a different script type by short name'
     class Test { object Run() => new A.Outer<int,string>.Child(); }
   `), /Unavailable class/);
 });
+
+test('generic inference picks a supplied numeric bound independently of argument order', () => {
+  assert.equal(run(`
+    class Test {
+      string Common<T>(T a,T b)=>typeof(T).Name;
+      string Many<T>(params T[] items)=>typeof(T).Name;
+      string Run() => $"{Common(1UL,2U)} {Common(2U,1UL)} {Common(3M,2)} " +
+        $"{Many(3U,1,2L)} {Many(2L,1,3U)} {Many(new double[]{1,2})}";
+    }`),'UInt64 UInt64 Decimal Int64 Int64 Double');
+  assert.equal(run(`
+    class Test {
+      string Common<T>(T a,T b)=>"generic";
+      string Common(object a,object b)=>"objects";
+      string Run()=>Common(1M,2.0);
+    }`),'objects');
+});
+
+test('host bigint arguments infer signed and unsigned 64-bit types without Number conversion', () => {
+  const script = new CSharpInterpreter().create('class Test { string Name<T>(T value) => typeof(T).Name; }');
+  try {
+    assert.equal(script.invoke('Name',-9223372036854775808n),'Int64');
+    assert.equal(script.invoke('Name',9007199254740993n),'Int64');
+    assert.equal(script.invoke('Name',9223372036854775808n),'UInt64');
+    assert.equal(script.invoke('Name',18446744073709551615n),'UInt64');
+  } finally { script.dispose(); }
+});
+
+test('inference projects nested collection interfaces, dictionaries and rectangular arrays', async t => {
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Test {
+      string Pair<K,V>(IEnumerable<KeyValuePair<K,V>> map) => typeof(K).Name + typeof(V).Name;
+      string Inner<T>(IEnumerable<IReadOnlyList<T>> rows) => typeof(T).Name;
+      string Matrix<T>(T[,] data) => typeof(T).Name;
+      string Run() {
+        var map = new Dictionary<string, int>();
+        var rows = new List<List<bool>>();
+        return $"{Pair(map)} {Inner(rows)} {Inner(new int[][] { new int[] {1} })} {Matrix(new uint[2,3])}";
+      }
+    }`);
+  t.after(() => script.dispose());
+  assert.equal(script.invoke('Run'),'StringInt32 Boolean Int32 UInt32');
+});
+
+test('lambda inference uses explicit input types and deferred output bounds without executing callbacks', () => {
+  assert.equal(run(`
+    class Test {
+      int calls;
+      string Project<T,R>(Func<T,R> transform,T input)=>typeof(R).Name;
+      string Inspect<T,R>(Func<T,R> transform)=>typeof(T).Name + typeof(R).Name;
+      string Run() {
+        var a = Project(x => x.ToString(), 1);
+        var b = Project(x => x + 1, 2L);
+        var c = Inspect((string s) => { calls++; return s.Length; });
+        var d = Inspect(bool (int n) => n > 0);
+        return $"{a} {b} {c} {d} {calls}";
+      }
+    }`),'String Int64 StringInt32 Int32Boolean 0');
+});

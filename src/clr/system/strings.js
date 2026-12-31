@@ -2,6 +2,7 @@ import { formatDate, isTimeSpan, formatTimeSpan } from './dates.js';
 import { isException } from '../../runtime/errors.js';
 import { formatVersion } from '../version.js';
 import { isArray, isDeferred, iterate } from '../sequence.js';
+import { withArgumentTypes } from '../../runtime/host.js';
 
 const limit = 1048576;
 function size(value, max = limit) {
@@ -11,6 +12,75 @@ function size(value, max = limit) {
 function checked(value) {
   size(value.length);
   return value;
+}
+
+const integerWidths = new Map([
+  ['sbyte',8],['byte',8],['SByte',8],['Byte',8],
+  ['short',16],['ushort',16],['Int16',16],['UInt16',16],
+  ['int',32],['uint',32],['Int32',32],['UInt32',32],
+  ['long',64],['ulong',64],['Int64',64],['UInt64',64],
+]);
+function integerWidth(type) {
+  if (typeof type !== 'string') return;
+  return integerWidths.get(type.replace(/^System\./,'').replace(/\?$/,''));
+}
+const groupDigits = text => text.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+// Keep all input digits until rounding. Converting even just the mantissa to
+// Number loses the last few digits of Int64 and UInt64 near their limits.
+function scientificInteger(text, code, digits) {
+  const fixed = code.toUpperCase() === 'E';
+  if (!fixed && (!digits || text.length <= digits)) return text;
+  const significant = fixed ? digits + 1 : digits;
+  let exponent = text.length - 1;
+  let rounded = text.slice(0, significant);
+  if (text[significant] >= '5') {
+    rounded = String(BigInt(rounded) + 1n);
+    if (rounded.length > significant) {
+      exponent++;
+      rounded = rounded.slice(0, significant);
+    }
+  }
+  const fraction = fixed ? rounded.slice(1).padEnd(digits,'0') : rounded.slice(1).replace(/0+$/, '');
+  const letter = code === code.toLowerCase() ? 'e' : 'E';
+  return rounded[0] + (fraction ? '.' + fraction : '') +
+    letter + '+' + String(exponent).padStart(fixed ? 3 : 2,'0');
+}
+
+function formatInteger(value, spec, width) {
+  if (value < -0x8000000000000000n || value > 0xffffffffffffffffn)
+    throw new RangeError('Outside Int64 and UInt64 range');
+  if (!spec) return String(value);
+  const sign = value < 0n ? '-' : '';
+  const whole = (value < 0n ? -value : value).toString();
+  const custom = /^(#,##)?(0+)(?:\.(0*)(#*))?$/.exec(spec);
+  if (custom) {
+    const fraction = custom[3] ?? '';
+    if (fraction.length + (custom[4]?.length ?? 0) > 100) throw new RangeError('Format precision limit');
+    const padded = whole.padStart(custom[2].length,'0');
+    return sign + (custom[1] ? groupDigits(padded) : padded) + (fraction ? '.' + fraction : '');
+  }
+  const match = /^([XxBbDdGgRrEeNnFfPpCc])(\d{0,3})$/.exec(spec);
+  if (!match) throw new TypeError('Unsupported number format ' + spec);
+  const [,code,precision] = match;
+  const kind = code.toUpperCase();
+  const digits = Number(precision);
+  if (kind === 'X' || kind === 'B') {
+    const unsigned = value < 0n ? BigInt.asUintN(width,value) : value;
+    const text = unsigned.toString(kind === 'X' ? 16 : 2).padStart(digits,'0');
+    return code === 'X' ? text.toUpperCase() : text;
+  }
+  if (kind === 'D') return sign + whole.padStart(digits,'0');
+  if (digits > 100) throw new RangeError('Format precision limit');
+  if (kind === 'G' || kind === 'R' || kind === 'E')
+    return sign + scientificInteger(whole,code,kind === 'E' && !precision ? 6 : digits);
+  const places = precision ? digits : 2;
+  const fraction = places ? '.' + '0'.repeat(places) : '';
+  if (kind === 'F') return sign + whole + fraction;
+  const scaled = kind === 'P' && whole !== '0' ? whole + '00' : whole;
+  const grouped = groupDigits(scaled) + fraction;
+  if (kind === 'C') return sign ? '(¤' + grouped + ')' : '¤' + grouped;
+  return sign + grouped + (kind === 'P' ? ' %' : '');
 }
 
 // Convert the rounded significand back to plain notation for exponents
@@ -82,16 +152,22 @@ function formatNumber(number, spec) {
     fixed = fixed.slice(0, -1) + (Number(fixed.at(-1)) - 1);
   if (code === 'f' || code === 'F') return fixed;
   const [whole, fraction] = fixed.split('.');
-  return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (fraction ? '.' + fraction : '');
+  return groupDigits(whole) + (fraction ? '.' + fraction : '');
 }
 
 // Never coerce an arbitrary host object via its JS toString/valueOf.
-export function format(value, spec) {
+export function format(value, spec, receiverType) {
   if (typeof spec !== 'string') spec = '';
   if (spec.length > 1024) throw new RangeError('Format string limit');
   if (value == null) return '';
   if (typeof value === 'string') return checked(value);
   if (typeof value === 'boolean') return value ? 'True' : 'False';
+  if (typeof value === 'bigint') return formatInteger(value,spec,integerWidth(receiverType) ?? 64);
+  if (spec && Number.isSafeInteger(value) && !Object.is(value,-0)) {
+    const width = integerWidth(receiverType);
+    if (width || /^[xb]/i.test(spec))
+      return formatInteger(BigInt(value),spec,width ?? (value < -2147483648 ? 64 : 32));
+  }
   if (typeof value === 'number') return formatNumber(value, spec);
   if (isException(value)) return checked(value.ToString());
   if (value instanceof Date) return checked(formatDate(value, spec));
@@ -101,9 +177,13 @@ export function format(value, spec) {
   throw new TypeError('Expected a scalar value');
 }
 
-export function composite(pattern, ...values) {
+export function typedComposite(types, pattern, ...values) {
   // The provider overload is used with CultureInfo.InvariantCulture.
-  if (typeof pattern === 'object' && typeof values[0] === 'string') pattern = values.shift();
+  let first = 1;
+  if (typeof pattern === 'object' && typeof values[0] === 'string') {
+    pattern = values.shift();
+    first++;
+  }
   if (typeof pattern !== 'string') throw new TypeError('Expected a format string');
   checked(pattern);
   if (values.length === 1 && Array.isArray(values[0])) values = values[0];
@@ -111,13 +191,14 @@ export function composite(pattern, ...values) {
   return pattern.replace(/\{\{|\}\}|\{(\d+)(?:,(-?\d+))?(?::([^{}]*))?\}/g, (part, index, width, spec) => {
     if (part === '{{' || part === '}}') return part[0];
     if (Number(index) >= values.length) throw new RangeError('Invalid format argument');
-    const text = format(values[Number(index)], spec);
+    const text = format(values[Number(index)], spec, types[first + Number(index)]);
     const pad = Math.abs(Number(width ?? 0));
     length += Math.max(text.length, pad) - part.length;
     size(length);
     return Number(width) < 0 ? text.padEnd(pad) : text.padStart(pad);
   });
 }
+export const composite = withArgumentTypes((...args) => typedComposite([], ...args), typedComposite);
 
 export const StringComparison = {
   CurrentCulture: 0, CurrentCultureIgnoreCase: 1, InvariantCulture: 2,

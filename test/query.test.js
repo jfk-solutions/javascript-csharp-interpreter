@@ -310,3 +310,63 @@ test('indexed projection groups records, filters by type and short-circuits pred
   try { assert.deepEqual(instance.invoke('Run',[10,'x',-2,null,5,4,8]),[1,3,4,1]); }
   finally { instance.dispose(); }
 });
+
+test('Int64 and UInt64 totals widen before the unsafe addition and compact exact small results', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      object[] Measure(long[] a, ulong[] b, long?[] c) => new object[] {
+        a.Sum(), b.Sum(), c.Sum(), c.Average(), a.Average(), a.Max(), b.Min()
+      };
+      long Total(long[] a) => a.Sum();
+      object[] Project(long[] a) => new object[] {
+        a.Sum(x => x), a.Select(x => (long)x).Sum(), a.GroupBy(x => 1).First().Sum()
+      };
+    }`);
+  try {
+    const edge = Number.MAX_SAFE_INTEGER;
+    const x = 9007199254740993n;
+    assert.deepEqual(instance.invoke('Measure',[edge,2],[x,2],[x,null,-edge]),
+      [x,x+2n,2,1,Number(x)/2,edge,2]);
+    assert.equal(instance.invoke('Total',[x,-edge]),2);
+    assert.equal(instance.invoke('Total',[edge,2,-edge]),2);
+    assert.deepEqual(instance.invoke('Project',[edge,2]),[x,x,x]);
+  } finally { instance.dispose(); }
+});
+
+test('Int64 and UInt64 ordering retains adjacent values, stable ties and exact extrema', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      object[] Ordered(long[] a, ulong[] b) => new object[] {
+        a.OrderBy(n => n).ToArray(), b.OrderByDescending(n => n).ToArray(),
+        a.Min(), b.Max(), a.Distinct().Count(), b.GroupBy(x => x).Count()
+      };
+    }`);
+  try {
+    const min = -(1n << 63n), max = (1n << 64n)-1n;
+    assert.deepEqual(instance.invoke('Ordered',[1,min+1n,min,1n],[max-1n,3,max,max-1n]),
+      [[min,min+1n,1,1],[max,max-1n,max-1n,3],min,max,3,3]);
+  } finally { instance.dispose(); }
+});
+
+test('64-bit aggregations throw on intermediate overflow, including Average and projected values', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      int Check(long[] a, ulong[] b) {
+        int failures = 0;
+        try { a.Sum(); } catch (OverflowException) { failures++; }
+        try { a.Average(); } catch (OverflowException) { failures++; }
+        try { b.Select(x => x).Sum(); } catch (OverflowException) { failures++; }
+        try { b.Sum(x => x); } catch (OverflowException) { failures++; }
+        return failures;
+      }
+    }`);
+  try {
+    const high = (1n << 63n)-1n;
+    assert.equal(instance.invoke('Check',[high,1,-1],[high+1n,high,1]),4);
+    assert.equal(instance.invoke('Check',[-high-1n,-1,1],[high+1n,high+1n]),4);
+  } finally { instance.dispose(); }
+});

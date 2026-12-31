@@ -8,6 +8,64 @@ test('invariant provider for numeric conversions',async () => {
   assert.equal(script.invoke('Run','123.50'),'123.5');
 });
 
+test('JSON document reads exact signed and unsigned 64-bit tokens and rejects overflow',async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Text.Json;
+    class Test {
+      long Signed(string input) => JsonDocument.Parse(input).RootElement.GetInt64();
+      ulong Unsigned(string input) => JsonDocument.Parse(input).RootElement.GetUInt64();
+      string Try(string input) {
+        var element = JsonDocument.Parse(input).RootElement;
+        bool signed = element.TryGetInt64(out long a);
+        bool unsigned = element.TryGetUInt64(out ulong b);
+        return JsonSerializer.Serialize(new { signed, a, unsigned, b });
+      }
+    }`);
+  assert.equal(instance.invoke('Signed','-9223372036854775808'),-9223372036854775808n);
+  assert.equal(instance.invoke('Signed','9223372036854775807'),9223372036854775807n);
+  assert.equal(instance.invoke('Unsigned','18446744073709551615'),18446744073709551615n);
+  assert.equal(instance.invoke('Unsigned','123'),123);
+  assert.equal(instance.invoke('Try','-0'),'{"signed":true,"a":0,"unsigned":false,"b":0}');
+  assert.equal(instance.invoke('Try','9007199254740993'),
+    '{"signed":true,"a":9007199254740993,"unsigned":true,"b":9007199254740993}');
+  assert.equal(instance.invoke('Try','18446744073709551615'),
+    '{"signed":false,"a":0,"unsigned":true,"b":18446744073709551615}');
+  for (const token of ['-9223372036854775809','18446744073709551616','1.0','1e2','9'.repeat(200)]) {
+    assert.equal(instance.invoke('Try',token),'{"signed":false,"a":0,"unsigned":false,"b":0}');
+    assert.throws(()=>instance.invoke('Signed',token),/outside long range/);
+    assert.throws(()=>instance.invoke('Unsigned',token),/outside ulong range/);
+  }
+});
+
+test('JSON typed binding retains 64-bit tokens in nested arrays, properties and JSON elements',async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Text.Json;
+    class Entry {
+      public long[] Values {get;set;}
+      public ulong Key {get;set;}
+      public JsonElement Metadata {get;set;}
+    }
+    class Test {
+      string Run(string input) => JsonSerializer.Serialize(JsonSerializer.Deserialize<Entry>(input));
+      string Unsigned(string input) => JsonSerializer.Serialize(JsonSerializer.Deserialize<System.UInt64>(input));
+      string Signed(string input) => JsonSerializer.Serialize(JsonSerializer.Deserialize<long>(input));
+      byte[] Bytes(string input) => JsonSerializer.SerializeToUtf8Bytes(JsonSerializer.Deserialize<ulong?>(input));
+      ulong RejectObject(object input) => JsonSerializer.Deserialize<ulong>(input);
+    }`,'Test');
+  const text = '{"Values":[-9223372036854775808,0,9007199254740993],"Key":18446744073709551615,"Metadata":{"n":9223372036854775807}}';
+  assert.equal(instance.invoke('Run',text),text);
+  assert.equal(instance.invoke('Unsigned','18446744073709551615'),'18446744073709551615');
+  assert.equal(instance.invoke('Signed','9223372036854775807'),'9223372036854775807');
+  const bytes = instance.invoke('Bytes','18446744073709551615');
+  assert.equal(new TextDecoder().decode(Uint8Array.from(bytes)),'18446744073709551615');
+  let invoked = false;
+  assert.throws(()=>instance.invoke('RejectObject',{toString() { invoked = true; return '1'; }}),/Expected JSON text/);
+  assert.equal(invoked,false);
+  assert.throws(()=>instance.invoke('Unsigned','-1'),/outside/);
+  assert.throws(()=>instance.invoke('Signed','9223372036854775808'),/outside/);
+  assert.throws(()=>instance.invoke('Signed','"9223372036854775807"'),/Unexpected scalar/);
+});
+
 test('JSON document preserves raw values, enumerates objects and supports checked numeric reads',async () => {
   const script = await new CSharpInterpreter().createAsync(`
     using System.Text.Json;

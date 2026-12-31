@@ -3,6 +3,18 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter, parse } from '@jfk-solutions/javascript-csharp-interpreter';
 import { parse as standalone } from '@jfk-solutions/javascript-csharp-interpreter/parser';
 
+test('the ESM package entry initializes the core runtime in a fresh process', async () => {
+  const {execFileSync} = await import('node:child_process');
+  execFileSync(process.execPath,['--input-type=module','-e',`
+    import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+    const engine = new CSharpInterpreter();
+    engine.create('class Logic {}','Logic').dispose();
+    const script = await engine.createAsync('class Logic { string Run()=>System.Convert.ToString(123); }','Logic');
+    if (script.invoke('Run') !== '123') throw new Error('Core conversion not initialized');
+    script.dispose();
+  `],{cwd:new URL('../',import.meta.url)});
+});
+
 test('public parsing never touches the host or invokes initializers', () => {
   const source = `
     using System.Text.Json;

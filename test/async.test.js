@@ -321,3 +321,69 @@ test('auto-reset signals are consumed once, waits never block and Increment upda
   assert.equal(script.invoke('Poll'),12);
   assert.throws(()=>script.invoke('Block'),/Blocking waits/);
 });
+
+test('await preserves long arithmetic and signed promotion without inventing constants', async () => {
+  const script = await create(`
+    async Task<long> Wide() => 2147483647L + await Task.FromResult(1);
+    async Task<long> Shift() => 1L << await Task.FromResult(53);
+    async Task<long> Signed() => 4294967295U + await Task.FromResult(1);
+    async Task<uint> Constant() => await Task.FromResult(4294967295U) + 1;
+    async Task<long> Overflow() => checked(long.MaxValue + await Task.FromResult(1L));
+  `);
+  assert.equal(await script.invoke('Wide'),2147483648);
+  assert.equal(await script.invoke('Shift'),9007199254740992n);
+  assert.equal(await script.invoke('Signed'),4294967296);
+  assert.equal(await script.invoke('Constant'),0);
+  await assert.rejects(script.invoke('Overflow'),error=>error.value?.Name === 'OverflowException');
+});
+
+test('awaited floating operands retain their type through declarations and division', async () => {
+  const script = await create(`
+    async Task<double> Double() {
+      var job = Task.FromResult(5d);
+      var n = await job.ConfigureAwait(false);
+      return n / 2;
+    }
+    async Task<double> Divide() => 5 / await Task.FromResult<double>(2);
+    async Task<double> Lambda() => await Task.Run(async () => 5d) / 2;
+    async Task<int> Integer() => await Task.FromResult(5) / 2;
+    async Task<double> Update() {
+      double n = 5;
+      n /= await Task.FromResult(2);
+      return n;
+    }
+  `);
+  assert.equal(await script.invoke('Double'),2.5);
+  assert.equal(await script.invoke('Divide'),2.5);
+  assert.equal(await script.invoke('Lambda'),2.5);
+  assert.equal(await script.invoke('Integer'),2);
+  assert.equal(await script.invoke('Update'),2.5);
+});
+
+test('suspended calls keep overload, pattern and generic lambda argument hints', async () => {
+  const script = await create(`
+    string Kind(int n) => "int";
+    string Kind(long n) => "long";
+    string Pick(byte n) => "byte";
+    string Pick(object n) => "object";
+    R Apply<T,R>(T n, Func<T,R> fn) => fn(n);
+    Task<R> ApplyAsync<T,R>(T n, Func<T,Task<R>> fn) => fn(n);
+    async Task<string> Wide() => Kind(await Task.FromResult(5L));
+    async Task<string> Variable() => Pick(await Task.FromResult(5));
+    async Task<string> Pattern() {
+      object value = await Task.FromResult(5L);
+      return (await Task.FromResult(5L)) switch {
+        int i => "int",
+        long n when value is long => "long",
+        _ => "other"
+      };
+    }
+    async Task<int> Generic() => Apply(await Task.FromResult(2), n => n + 4);
+    async Task<int> AsyncGeneric() => await ApplyAsync(await Task.FromResult(2), async n => n + 4);
+  `);
+  assert.equal(await script.invoke('Wide'),'long');
+  assert.equal(await script.invoke('Variable'),'object');
+  assert.equal(await script.invoke('Pattern'),'long');
+  assert.equal(await script.invoke('Generic'),6);
+  assert.equal(await script.invoke('AsyncGeneric'),6);
+});

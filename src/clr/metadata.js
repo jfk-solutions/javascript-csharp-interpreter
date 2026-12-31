@@ -19,6 +19,36 @@ const systemNames = new Set([...Object.keys(TypeCode),...aliases.values(),...exc
   'Type','TypeCode','Enum','Array','ValueType','TimeSpan','Guid','Math','Console']);
 const read = value => ({get:()=>value});
 
+const longMin = -(1n << 63n);
+const longMax = (1n << 63n) - 1n;
+const ulongMax = (1n << 64n) - 1n;
+const isInteger = n => Number.isSafeInteger(n) ||
+  (typeof n === 'bigint' && n >= longMin && n <= ulongMax);
+
+function compactInteger(n) {
+  return n >= Number.MIN_SAFE_INTEGER && n <= Number.MAX_SAFE_INTEGER ? Number(n) : n;
+}
+
+function sameInteger(a,b) {
+  return a === b || isInteger(a) && isInteger(b) && BigInt(a) === BigInt(b);
+}
+
+// Host scalars and boxed values sometimes carry no declared type. Prefer
+// Int32, then Int64, using UInt64 only where the signed range is insufficient.
+function inferredType(value) {
+  switch (typeof value) {
+    case 'string': return 'string';
+    case 'boolean': return 'bool';
+    case 'number':
+      if (!Number.isSafeInteger(value)) return 'double';
+      return value >= -2147483648 && value <= 2147483647 ? 'int' : 'long';
+    case 'bigint':
+      if (value < longMin || value > ulongMax) return 'object';
+      return value > longMax ? 'ulong' : 'long';
+    default: return value instanceof Date ? 'DateTime' : Array.isArray(value) ? 'object[]' : 'object';
+  }
+}
+
 const genericCollections = new Set([
   'Dictionary','List','HashSet','KeyValuePair','IEnumerable','IEnumerator','IReadOnlyList',
   'ICollection','IList','IReadOnlyCollection','IDictionary','IReadOnlyDictionary','ISet',
@@ -89,11 +119,11 @@ export function metadata(context = {}) {
     const values = cls.fields.map(field => {
       tick();
       const value = context.member(target,field.name).get();
-      if (!Number.isSafeInteger(value)) invalid('Expected an integer enum value');
-      return [field.name,value];
+      if (!isInteger(value)) invalid('Expected an integer enum value');
+      return [field.name,compactInteger(value)];
     });
     // Enum.GetValues orders by the unsigned magnitude of the underlying value.
-    values.sort((a,b) => (a[1] < 0) - (b[1] < 0) || a[1] - b[1]);
+    values.sort(([,a],[,b]) => (a < 0) - (b < 0) || Number(a > b) - Number(a < b));
     enumValues.set(type,values);
     return values;
   }
@@ -102,13 +132,14 @@ export function metadata(context = {}) {
     if (typeof text !== 'string') return;
     text = text.trim();
     if (/^[+-]?\d+$/.test(text)) {
-      const number = Number(text);
-      if (!Number.isSafeInteger(number)) return;
+      const digits = text.replace(/^([+-]?)0+(?=\d)/,'$1');
+      if (digits.length > 21) return;
+      const number = BigInt(digits);
       const code = Type.GetTypeCode(type);
       const bits = [8,8,16,16,32,32,64,64][code-5];
-      const signed = code % 2 === 1;
-      const range = 2 ** (bits - Number(signed));
-      return number < (signed ? -range : 0) || number >= range ? undefined : number;
+      if (!bits) return;
+      const narrow = code % 2 === 1 ? BigInt.asIntN : BigInt.asUintN;
+      return narrow(bits,number) === number ? compactInteger(number) : undefined;
     }
     let combined = 0n;
     for (const raw of text.split(',')) {
@@ -122,12 +153,12 @@ export function metadata(context = {}) {
       if (!match) return;
       combined |= BigInt(match[1]);
     }
-    return Number(combined);
+    return compactInteger(combined);
   }
   function enumText(type,value,format = 'G') {
     const values = entries(type);
     if (format === 'D' || format === 'd') return String(value);
-    const exact = values.find(([,n])=>{ tick(); return n === value; });
+    const exact = values.find(([,n])=>{ tick(); return sameInteger(n,value); });
     if (exact) return exact[0];
     if (format === 'F' || format === 'f' || declarations.get(type)?.attributes?.some(
       a=> /(^|\.)Flags(Attribute)?$/.test(a.name))) {
@@ -143,8 +174,8 @@ export function metadata(context = {}) {
     return String(value);
   }
   const Enum = Object.freeze({
-    IsDefined:(type,value)=>entries(type).some(([name,n])=>{ tick(); return name === value || n === value; }),
-    GetName:(type,value)=>entries(type).find(([,n])=>{ tick(); return n === value; })?.[0] ?? null,
+    IsDefined:(type,value)=>entries(type).some(([name,n])=>{ tick(); return name === value || sameInteger(n,value); }),
+    GetName:(type,value)=>entries(type).find(([,n])=>{ tick(); return sameInteger(n,value); })?.[0] ?? null,
     GetNames:type=>entries(type).map(([name])=>{ tick(); return name; }),
     GetValues:type=>entries(type).map(([,value])=>{ tick(); return value; }),
     GetUnderlyingType(type) {
@@ -328,16 +359,16 @@ export function metadata(context = {}) {
     return descriptor;
   }
 
-  function member(value,key,{receiverType,types} = {}) {
+  function member(value,key,{receiverType,types,owner} = {}) {
     if (value === Enum && types?.length && Object.hasOwn(Enum,key))
-      return read((...args)=>Enum[key](describe(types[0]),...args));
-    if (typeof value === 'number' && Number.isSafeInteger(value)) {
+      return read((...args)=>Enum[key](describe(types[0],owner),...args));
+    if (isInteger(value)) {
       if (key === 'HasFlag') return read(flag=>{
-        if (!Number.isSafeInteger(flag)) invalid('Expected an enum flag');
+        if (!isInteger(flag)) invalid('Expected an enum flag');
         return (BigInt(value) & BigInt(flag)) === BigInt(flag);
       });
       if (key === 'ToString' && receiverType) {
-        const type = describe(receiverType);
+        const type = describe(receiverType,owner);
         if (type.IsEnum) return read(format=>enumText(type,value,format));
       }
     }
@@ -345,13 +376,10 @@ export function metadata(context = {}) {
       if (isException(value)) return read(()=>describe('System.'+exceptionTypeName(value)));
       if (codes.has(value)) return read(()=>describe('System.Type'));
       const actualArray = Array.isArray(value) && value[Symbol.for('csharp.arrayType')];
-      if (actualArray) return read(()=>describe(actualArray));
-      const inferred = typeof value === 'string' ? 'string' : typeof value === 'boolean' ? 'bool' :
-        typeof value === 'number' ? Number.isInteger(value) ? 'int' : 'double' :
-        value instanceof Date ? 'DateTime' : Array.isArray(value) ? 'object[]' : 'object';
+      if (actualArray) return read(()=>describe(actualArray,owner));
       const hint = /^(?:System\.)?Nullable<(.+)>$/.exec(receiverType)?.[1] ?? receiverType?.replace(/\?$/,'');
       return read(()=>describe(scriptType?.(value) ?? (hint && !['object','Object','System.Object','dynamic','var'].includes(hint)
-        ? hint : inferred)));
+        ? hint : inferredType(value)),owner));
     }
   }
 

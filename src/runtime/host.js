@@ -2,6 +2,14 @@ import { isReference } from './references.js';
 
 const generics = new WeakSet();
 const events = new WeakMap();
+const typedMethods = new WeakMap();
+
+// Internal CLR overloads can request argument types without passing syntax
+// nodes to a host function or changing the ordinary JS calling convention.
+export function withArgumentTypes(fn,typedFn) {
+  typedMethods.set(fn,typedFn);
+  return fn;
+}
 
 export function genericMethod(fn) {
   if (typeof fn !== 'function') throw new TypeError('Expected a generic method');
@@ -26,6 +34,7 @@ export function hostBindings() {
     if (!cache.has(fn)) {
       const wrapped = (...args)=>Reflect.apply(fn,receiver,args);
       if (generics.has(fn)) generics.add(wrapped);
+      if (typedMethods.has(fn)) typedMethods.set(wrapped,typedMethods.get(fn));
       cache.set(fn,wrapped);
     }
     return cache.get(fn);
@@ -65,7 +74,9 @@ export function hostBindings() {
 }
 
 export function hostCall(fn,args,types) {
-  const result = generics.has(fn) ? fn(Object.freeze([...(types ?? [])]),...args) : fn(...args);
+  const typed = typedMethods.get(fn);
+  const result = typed ? typed(args[Symbol.for('csharp.hints')]?.map(h=>h.type) ?? [],...args)
+    : generics.has(fn) ? fn(Object.freeze([...(types ?? [])]),...args) : fn(...args);
   if (isReference(result)) throw new TypeError('References require ref or out parameters');
   return result;
 }

@@ -3,12 +3,34 @@ import { deferred, isSequence, iterate, method, read } from './sequence.js';
 import { makeKeySelector } from './keys.js';
 import { stringComparerKey } from './system/strings.js';
 import { Thrown } from '../runtime/errors.js';
+import { compact, fit64 } from '../integer.js';
 
 const identity = item => item;
 const ordering = new WeakMap();
 const arrayType = Symbol.for('csharp.arrayType');
 const listElementType = Symbol.for('csharp.elementType');
+const resultType = Symbol.for('csharp.result');
 const error = (Name, Message) => new Thrown({ Name, Message });
+const normalized = value => typeof value === 'bigint' ? compact(value) : value;
+
+// Script lambdas may describe a known result without evaluating their body.
+// In particular an identity projection must keep the original integer width.
+function selectorType(selector, element) {
+  if (selector === identity) return element;
+  if (typeof selector !== 'function') return;
+  const result = Object.getOwnPropertyDescriptor(selector,resultType)?.value;
+  if (result === 'identity') return element;
+  if (typeof result === 'string' && (integerWidth(result) || result === 'double')) return result;
+}
+
+function integerWidth(type) {
+  const name = /^(?:System\.)?Nullable<(.+)>$/.exec(type)?.[1] ?? type?.replace(/\?$/,'');
+  switch (name) {
+    case 'long': case 'Int64': case 'System.Int64': return 'long';
+    case 'ulong': case 'UInt64': case 'System.UInt64': return 'ulong';
+    case 'int': case 'Int32': case 'System.Int32': return 'int';
+  }
+}
 
 function sequenceElement(value,declared) {
   if (typeof value === 'string') return 'char';
@@ -38,8 +60,8 @@ function* sorted(order, tick) {
   for (const { selector, compare } of clauses) {
     for (const row of rows) {
       tick();
-      const key = selector(row.item);
-      if (!compare && key != null && !['string','number','boolean'].includes(typeof key))
+      const key = normalized(selector(row.item));
+      if (!compare && key != null && !['string','number','bigint','boolean'].includes(typeof key))
         throw new TypeError('Expected a scalar ordering key');
       row.keys.push(key);
     }
@@ -62,7 +84,7 @@ function* sorted(order, tick) {
 function group(items, selector, canonical, project = identity) {
   const groups = new Map();
   for (const item of items) {
-    const key = canonical(selector(item));
+    const key = canonical(normalized(selector(item)));
     if (!groups.has(key)) {
       const values = [];
       Object.defineProperty(values, 'Key', { value: key });
@@ -76,7 +98,7 @@ function group(items, selector, canonical, project = identity) {
 function* flatten(value, tick, rank) {
   for (const item of iterate(value, tick)) {
     if (rank > 1) yield* flatten(item, tick, rank - 1);
-    else yield item;
+    else yield normalized(item);
   }
 }
 
@@ -165,17 +187,26 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
 
     function aggregate(operation, selector = identity) {
       let result = 0, count = 0;
-      const nullable = element?.endsWith('?') || /^(?:System\.)?Nullable</.test(element);
-      const checkedInt = operation === 'Sum' && selector === identity &&
-        /^(?:int|Int32|System\.Int32)\??$/.test(element);
+      const output = selectorType(selector,element);
+      const nullable = output?.endsWith('?') || /^(?:System\.)?Nullable</.test(output);
+      const width = integerWidth(output);
+      let wide = width === 'long' || width === 'ulong' ? width : undefined;
+      const checkedInt = operation === 'Sum' && width === 'int';
       for (const item of items()) {
-        const number = selector(item);
+        const number = normalized(selector(item));
         if (number == null && nullable) continue;
-        if (typeof number !== 'number') throw new TypeError('Expected numeric sequence');
+        if (typeof number !== 'number' && typeof number !== 'bigint') throw new TypeError('Expected numeric sequence');
         if (operation === 'Min' || operation === 'Max') {
           // Double.CompareTo orders NaN before all numeric values.
           const direction = operation === 'Min' ? -1 : 1;
           if (!count || compareScalar(number,result) === direction) result = number;
+        } else if (wide || typeof number === 'bigint') {
+          // Widen *before* addition, check each partial sum, and divide only
+          // after the exact integral accumulation for Average.
+          wide ??= number > 9223372036854775807n ? 'ulong' : 'long';
+          if (typeof number === 'number' && !Number.isSafeInteger(number))
+            throw new TypeError('Expected exact 64-bit integer');
+          result = fit64(BigInt(result) + BigInt(number),wide,true);
         } else {
           result += number;
           if (checkedInt && (result < -2147483648 || result > 2147483647))
@@ -185,13 +216,13 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
       }
       if (!count && nullable && operation !== 'Sum') return null;
       if (!count && operation !== 'Sum') throw error('InvalidOperationException','Sequence contains no elements');
-      return operation === 'Average' ? result / count : result;
+      return operation === 'Average' ? Number(result) / count : result;
     }
 
     function except(other) {
       return typed(query(function* () {
         const canonical = makeKeySelector(tick), seen = new Set();
-        for (const item of iterate(other,tick)) seen.add(canonical(item));
+        for (const item of iterate(other,tick)) seen.add(canonical(normalized(item)));
         for (const item of items()) {
           const key = canonical(item);
           if (seen.has(key)) continue;
@@ -207,7 +238,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
         const canonical = makeKeySelector(tick);
         for (const item of items()) {
           groups ??= group(iterate(inner, tick), innerKey,canonical);
-          const key = canonical(outerKey(item),false);
+          const key = canonical(normalized(outerKey(item)),false);
           const matches = key == null ? [] : groups.get(key) ?? [];
           if (grouped) yield project(item, matches);
           else for (const match of iterate(matches, tick)) yield project(item, match);
@@ -231,6 +262,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
       },
       Contains(other) {
         const canonical = makeKeySelector(tick);
+        other = normalized(other);
         canonical(other);
         for (const item of items()) if (canonical(item,false) === other || Number.isNaN(item) && Number.isNaN(other)) return true;
         return false;
@@ -254,7 +286,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
       LastOrDefault: (predicate, fallback = fallbackValue()) => typeof predicate === 'function' ?
         find(predicate, fallback, false, true) : find(undefined, predicate ?? fallback, false, true),
       Where: predicate => transform(predicate, true),
-      Select: selector => transform(selector, false,context.types?.[1]),
+      Select: selector => transform(selector, false,context.types?.[1] ?? selectorType(selector,element)),
       SelectMany(selector, project = (_, item) => item) {
         return query(function* () {
           let i = 0;
@@ -279,7 +311,11 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
         return item;
       }, false,type),
       GroupBy: (selector, project) => query(function* () {
-        yield* group(items(), selector, makeKeySelector(tick), project).values();
+        const groupType = project ? selectorType(project,element) : element;
+        for (const members of group(items(), selector, makeKeySelector(tick), project).values()) {
+          if (groupType) elementTypes.set(members,groupType);
+          yield members;
+        }
       }),
       Skip(count) {
         if (!Number.isSafeInteger(count)) throw new TypeError('Invalid count');

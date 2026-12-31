@@ -1,5 +1,5 @@
 import {convert, simple} from './types.js';
-import {canonical} from './generics.js';
+import {canonical,scalarType,widening} from './generics.js';
 import {isReference} from './references.js';
 
 export const blocked = new Set(['constructor','prototype','__proto__','caller','callee','arguments']);
@@ -14,7 +14,10 @@ export function cell(value,type,convertValue = convert) {
 export function declare(locals,name,value,type,constant = false,convertValue) {
   if (locals.bindings.has(name)) throw new Error('Duplicate local ' + name);
   const ref = cell(value,type,convertValue);
-  if (constant) delete ref.set;
+  if (constant) {
+    ref.constant = true;
+    delete ref.set;
+  }
   locals.bindings.set(name,ref);
   return ref;
 }
@@ -36,21 +39,19 @@ export function hostReference(target,key,host,readonly = false) {
 }
 
 const hintsTag = Symbol.for('csharp.hints');
-const widening = new Map(Object.entries({
-  sbyte:'short int long nint float double decimal',
-  byte:'short ushort int uint long ulong nint nuint float double decimal',
-  short:'int long nint float double decimal',
-  ushort:'int uint long ulong nint nuint float double decimal',
-  char:'ushort int uint long ulong nint nuint float double decimal',
-  int:'long nint float double decimal', uint:'long ulong nuint float double decimal',
-  nint:'long float double decimal', nuint:'ulong float double decimal',
-  long:'float double decimal', ulong:'float double decimal',
-  float:'double', double:'', decimal:''
-}).map(([name,targets])=>[name,new Set(targets.split(' '))]));
 const constantRanges = new Map(Object.entries({
   sbyte:[-128,127],byte:[0,255],short:[-32768,32767],ushort:[0,65535],
-  uint:[0,4294967295],ulong:[0,Number.MAX_SAFE_INTEGER],nuint:[0,4294967295]
+  uint:[0,4294967295],ulong:[0,0xffffffffffffffffn],nuint:[0,4294967295]
 }));
+const signedPreference = new Map([
+  ['sbyte',['byte','ushort','uint','ulong']], ['short',['ushort','uint','ulong']],
+  ['int',['uint','ulong']], ['long',['ulong']]
+]);
+function betterNumericTarget(a,b) {
+  if (a.nullable && !b.nullable) return false;
+  return a.type === b.type ? !a.nullable && b.nullable
+    : widening.get(a.type)?.has(b.type) || signedPreference.get(a.type)?.includes(b.type);
+}
 
 // simple() deliberately returns the open type name for CLR dispatch. Binding
 // also needs the arguments, including those of nested constructed types.
@@ -63,11 +64,8 @@ function bindingType(name) {
 function argumentType(value,hint,scriptType,isType) {
   const declared = hint?.type ?? (isReference(value) ? value.type : undefined);
   if (declared && declared !== 'var' && declared !== 'dynamic') return bindingType(declared);
-  if (typeof value === 'string') return 'string';
-  if (typeof value === 'boolean') return 'bool';
-  if (typeof value === 'number') return !Number.isInteger(value) ? 'double'
-    : value >= -2147483648 && value <= 2147483647 ? 'int' : 'long';
-  if (value instanceof Date) return 'DateTime';
+  const scalar = scalarType(value);
+  if (scalar) return scalar;
   const type = scriptType?.(value);
   if (type?.closedTypes?.length) return bindingType(type.name+'<'+type.closedTypes.join(',')+'>');
   if (type) return type.name;
@@ -77,7 +75,8 @@ function argumentType(value,hint,scriptType,isType) {
 
 // Lower ranks are better. Unknown wrapper types are opaque, so a host can
 // keep passing untyped objects to methods declared against its interfaces.
-function conversion(value,source,target,isType,declared) {
+function conversion(value,source,target,isType,hint) {
+  const declared = hint?.type;
   const type = bindingType(target);
   const allowed = isType.hostTypes?.get(value);
   if (allowed?.includes(target.replace(/\?$/,'')))
@@ -104,9 +103,13 @@ function conversion(value,source,target,isType,declared) {
     if (widening.get(source)?.has(type)) return 1;
     // Host values and discriminated union payloads can arrive boxed.
     // A declared object overload still wins over this runtime fallback.
-    if (source === 'object' && isType(value,target)) return 2;
+    if (source === 'object' && isType(value,target)) {
+      if (typeof value === 'bigint' && scalarType(value) === 'object') return;
+      return 2;
+    }
     const range = constantRanges.get(type);
-    if (range && source === 'int' && value >= range[0] && value <= range[1]) return 1;
+    if (range && (!hint || hint.constant) && (source === 'int' || source === 'long' && type === 'ulong')
+        && value >= range[0] && value <= range[1]) return 1;
     return;
   }
   if (type === 'string' && source === 'char') return;
@@ -149,11 +152,17 @@ function candidate(method,args,names,isType,scriptType) {
     const source = argumentType(value,hint,scriptType,isType);
     if (method.generic?.includes(target) && source) target = source;
     if (byRef && source && source !== bindingType(target)) return;
-    const rank = byRef ? 0 : conversion(value,source,target,isType,hint?.type);
+    const rank = byRef ? 0 : conversion(value,source,target,isType,hint);
     if (rank == null) return;
-    conversions.push({rank,type:bindingType(target),implicitIn:readOnly && !mode});
-    if (expanded) values[last].push(value);
-    else values[index] = value;
+    const type = bindingType(target);
+    conversions.push({rank,type,nullable:target.endsWith('?') && widening.has(type),implicitIn:readOnly && !mode});
+    let bound = value;
+    if (typeof value === 'bigint' && widening.has(type)) bound = convert(value,type);
+    else if (source === 'char' && typeof value === 'string' && widening.get('char').has(type)) {
+      bound = value.charCodeAt(0);
+    }
+    if (expanded) values[last].push(bound);
+    else values[index] = bound;
     supplied.add(index);
   }
   if (rest && !supplied.has(last)) {
@@ -171,12 +180,13 @@ function better(a,b) {
   let wins = false, equivalent = true, betterMode = false, worseMode = false;
   for (let i=0;i<a.conversions.length;i++) {
     const x = a.conversions[i], y = b.conversions[i];
-    if (x.type !== y.type) equivalent = false;
+    const distinct = x.type !== y.type || x.nullable !== y.nullable;
+    if (distinct) equivalent = false;
     if (x.rank > y.rank) return false;
     if (x.rank < y.rank) wins = true;
-    else if (x.type !== y.type) {
-      if (widening.get(y.type)?.has(x.type)) return false;
-      if (widening.get(x.type)?.has(y.type)) wins = true;
+    else if (distinct) {
+      if (betterNumericTarget(y,x)) return false;
+      if (betterNumericTarget(x,y)) wins = true;
     }
     if (x.implicitIn && !y.implicitIn) worseMode = true;
     if (y.implicitIn && !x.implicitIn) betterMode = true;
@@ -207,6 +217,9 @@ export function bind(locals,selection,evaluate,define = declare) {
     const value = supplied.has(i) ? values[i] : evaluate(init,locals,type);
     if (isReference(value)) {
       locals.bindings.set(name,{type,get:value.get,set:readonly || modifier === 'in' ? undefined : value.set});
-    } else define(locals,name,value,type,readonly || modifier === 'in');
+    } else {
+      const ref = define(locals,name,value,type);
+      if (readonly || modifier === 'in') delete ref.set;
+    }
   });
 }

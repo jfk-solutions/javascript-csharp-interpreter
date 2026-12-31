@@ -259,18 +259,35 @@ export function tasks({ tick, capture, tag }) {
       return all;
     }
   });
+  const ValueTask = Object.freeze({CompletedTask:Task.CompletedTask,FromResult});
   return {
-    globals: {Task,TaskStatus,ValueTask:Object.freeze({CompletedTask:Task.CompletedTask,FromResult})},
+    globals: {Task,TaskStatus,ValueTask},
     classes: {ValueTask:FromResult},
     convert(value) {
       if (value instanceof Promise) track(value);
     },
-    member(value,key) {
+    member(value,key,{receiverType} = {}) {
+      if (value === Task && key === 'Run') {
+        return {get:()=>Task.Run,result(hints,types) {
+          const lambda = hints[0]?.lambda;
+          const body = lambda?.body;
+          const expr = body?.kind === 'return' ? body.expr : undefined;
+          const item = types?.[0] ?? lambda?.result ??
+            (expr?.kind === 'cast' ? expr.name : expr?.numericType);
+          if (item) return /^(?:System\.Threading\.Tasks\.)?Task</.test(item) ? item : 'Task<' + item + '>';
+        }};
+      }
+      if ((value === Task || value === ValueTask) && key === 'FromResult') {
+        return {get:()=>FromResult,result(hints,types) {
+          const item = types?.[0] ?? hints[0]?.type;
+          if (item) return (value === Task ? 'Task<' : 'ValueTask<') + item + '>';
+        }};
+      }
       if (!(value instanceof Promise)) return;
       const state = track(value);
       switch (key) {
-        case 'ConfigureAwait': return {get:()=>()=>value};
-        case 'Result': return {get:()=>result(state)};
+        case 'ConfigureAwait': return {get:()=>()=>value,result:receiverType};
+        case 'Result': return {get:()=>result(state),type:/Task<(.+)>$/.exec(receiverType)?.[1]};
         case 'Status': return {get:()=>state.status};
         case 'IsCompleted': return {get:()=>state.status >= TaskStatus.RanToCompletion};
         case 'IsCompletedSuccessfully': return {get:()=>state.status === TaskStatus.RanToCompletion};

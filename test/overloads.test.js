@@ -6,6 +6,41 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('host bigint selects signed and unsigned 64-bit overloads by range', () => {
+  const script = create(`
+    string Kind(ulong n) => "ulong";
+    string Kind(long n) => "long";
+    string Kind(double n) => "double";
+    string Kind(int n) => "int";
+  `);
+  assert.equal(script.invoke('Kind',42),'int');
+  assert.equal(script.invoke('Kind',42n),'long');
+  assert.equal(script.invoke('Kind',9223372036854775807n),'long');
+  assert.equal(script.invoke('Kind',9223372036854775808n),'ulong');
+  assert.equal(script.invoke('Kind',Number.MAX_SAFE_INTEGER + 1),'double');
+});
+
+test('numeric overloads prefer signed targets and restrict narrowing to constants', () => {
+  const script = create(`
+    string Wide(ulong n) => "U";
+    string Wide(long n) => "L";
+    string Narrow(byte n) => "B";
+    string Narrow(sbyte n) => "S";
+    string Narrow(object n) => "O";
+    string Unsigned(ulong n) => "U";
+    string Unsigned(object n) => "O";
+    int Code(int n) => n;
+    string Run() {
+      int number = 1;
+      long large = 1L;
+      const int small = 1;
+      return Wide(1U) + Narrow(1) + Narrow(200) + Narrow(number) + Narrow(small)
+        + Unsigned(1L) + Unsigned(large) + Code('A');
+    }
+  `);
+  assert.equal(script.invoke('Run'),'LSBOSUO65');
+});
+
 test('typed overloads beat object, including optional and widening conversions', () => {
   const script = create(`
     string F(object n) => "object";

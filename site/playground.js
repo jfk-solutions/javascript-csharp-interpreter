@@ -93,6 +93,24 @@ for (int i = 0; i < stations.Length; i++)
 }
 
 Console.WriteLine($"Shift total: {total} parts");`
+  },
+  {
+    title: '64-bit counters',
+    file: 'Counters.cs',
+    source: `using System;
+
+ulong count = 9_007_199_254_740_992UL;
+Console.WriteLine($"Before: {count}");
+count++;
+Console.WriteLine($"After:  {count}");
+Console.WriteLine($"Hex:    {count:X16}");
+
+ulong limit = ulong.MaxValue;
+try { checked { limit++; } }
+catch (OverflowException)
+{
+    Console.WriteLine("Counter overflow detected");
+}`
   }
 ];
 

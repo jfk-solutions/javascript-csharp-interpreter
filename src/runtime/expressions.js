@@ -3,7 +3,9 @@ import { isReference, referenceArgument } from './references.js';
 import { composite } from './composites.js';
 import { Thrown } from './errors.js';
 import { scalar, bounded } from './operators.js';
-import {checked,narrow,arithmeticResult,promotion} from './integral.js';
+import {checked,narrow,arithmetic,arithmeticResult,promotion} from './integral.js';
+import {simple} from './types.js';
+import {fit64} from '../integer.js';
 
 const skipped = Symbol('null chain');
 const fromEnd = Symbol('from end');
@@ -11,7 +13,12 @@ const range = Symbol('range');
 const dimensions = Symbol.for('csharp.dimensions');
 const arrayType = Symbol.for('csharp.arrayType');
 const integralType = /^(?:s?byte|u?short|u?int|u?long|n?u?int|(?:System\.)?U?Int(?:16|32|64))$/;
-const arithmetic = new Set(['+','-','*','/','%','<<','>>','>>>','^','|','&']);
+function integerType(value,type,other) {
+  if ((!type || type === 'dynamic' || type === 'var') && typeof other === 'bigint' && Number.isSafeInteger(value))
+    return value < -2147483648 || value > 2147483647 ? 'long' : 'int';
+  if (typeof value !== 'bigint' || integralType.test(type)) return type;
+  return value > 9223372036854775807n ? 'ulong' : 'long';
+}
 
 function commonType(left,right,node) {
   if (!integralType.test(left) || !integralType.test(right)) return;
@@ -202,7 +209,8 @@ export function expressions(p) {
       tick();
       if (typeof part === 'string') text = bounded(text + part);
       else {
-        let value = format(evaluate(part.expr,locals),part.format);
+        const info = {};
+        let value = format(evaluate(part.expr,locals,undefined,info),part.format,info.type);
         if (part.alignment != null) {
           const n = typeof part.alignment === 'number' ? part.alignment : evaluate(part.alignment,locals);
           if (!Number.isInteger(n) || Math.abs(n) > 1048576) throw new RangeError('Alignment limit');
@@ -222,10 +230,15 @@ export function expressions(p) {
     const skip = () => context.chain ? skipped : null;
     const read = ref => {
       context.type = ref.type;
+      context.boxedType = ref.boxedType;
+      context.result = ref.result;
+      context.constant = !!ref.constant;
       return ref.get();
     };
     switch (node.kind) {
       case 'literal':
+        context.constant = node.constant ?? true;
+        if (node.lambda) context.lambda = node.lambda;
         context.type = node.numericType ?? (Number.isInteger(node.value) ? 'int' : undefined);
         return node.value;
       case 'name': return read(reference(node,locals));
@@ -243,7 +256,8 @@ export function expressions(p) {
           if (type) return nullableMember(target,type,node.name,context);
         }
         if (typeof target === 'function' && node.name === 'Invoke') return target;
-        return read(member(target,node.name,{call:context.call,types:node.typeArgs ?? [],receiverType:receiver.type}));
+        return read(member(target,node.name,{call:context.call,types:node.typeArgs ?? [],
+          receiverType:receiver.boxedType ?? receiver.type,owner:p.scriptType(locals.receiver)}));
       }
       case 'new': {
         const type = node.name || expectedType;
@@ -299,11 +313,14 @@ export function expressions(p) {
         const fn = evaluate(node.callee,locals,undefined,callee);
         if (fn === skipped) return skip();
         if (typeof fn !== 'function') throw new TypeError('Expected callable');
-        context.type = callee.result;
+        const args = argumentsList(node.args,locals);
+        context.type = typeof callee.result === 'function'
+          ? callee.result(args[Symbol.for('csharp.hints')],node.types) : callee.result;
         context.types = node.types;
-        return p.call(fn,argumentsList(node.args,locals),node.args.map(arg=>arg.argName),context);
+        return p.call(fn,args,node.args.map(arg=>arg.argName),context);
       }
       case 'lambda': {
+        context.lambda = node;
         const fn = (...args) => {
           const inner = scope(locals);
           inner.result = node.result;
@@ -318,13 +335,21 @@ export function expressions(p) {
           });
           return invokeBody(node.body,inner);
         };
+        const expr = node.body.kind === 'return' ? node.body.expr : undefined;
+        const result = node.result ?? (expr?.kind === 'cast' ? expr.name :
+          expr?.kind === 'name' && expr.name === node.params[0] ? 'identity' : expr?.numericType);
+        if (result) Object.defineProperty(fn,Symbol.for('csharp.result'),{value:result});
         return Object.defineProperty(fn,'length',{value:node.params.length});
       }
       case 'cast': {
         if (node.name.includes('*')) throw new Error('Unsafe memory access is unavailable');
-        const value = run(node.arg,node.name);
+        const source = {};
+        const value = evaluate(node.arg,locals,node.name,source);
         context.type = node.name;
-        return node.soft ? (isType(value,node.name) ? value : null) : convert(checked(value,node.name,locals),node.name,'explicit');
+        context.constant = source.constant;
+        if (simple(node.name) === 'object') context.boxedType = source.boxedType ?? source.type;
+        return node.soft ? (isType(value,node.name,source.boxedType ?? source.type) ? value : null) :
+          convert(checked(value,node.name,locals),node.name,'explicit');
       }
       case 'default':
         context.type = node.name || expectedType;
@@ -340,13 +365,18 @@ export function expressions(p) {
         if (!Object.hasOwn(sizes,node.name)) throw new Error('Unsupported sizeof type');
         return sizes[node.name];
       }
-      case 'is': return match(node.pattern,run(node.arg),locals);
+      case 'is': {
+        const source = {};
+        const value = evaluate(node.arg,locals,undefined,source);
+        return match(node.pattern,value,locals,source.boxedType ?? source.type);
+      }
       case 'switch': {
-        const value = run(node.arg);
+        const source = {};
+        const value = evaluate(node.arg,locals,undefined,source);
         for (const arm of node.arms) {
           const inner = scope(locals);
-          if (match(arm.pattern,value,inner) && (!arm.guard || evaluate(arm.guard,inner)))
-            return evaluate(arm.expr,inner,expectedType);
+          if (match(arm.pattern,value,inner,source.boxedType ?? source.type) && (!arm.guard || evaluate(arm.guard,inner)))
+            return evaluate(arm.expr,inner,expectedType,context);
         }
         throw new Thrown({Message:'No matching switch arm',Name:'SwitchExpressionException'});
       }
@@ -369,7 +399,14 @@ export function expressions(p) {
         } else ref = reference(node.left,locals);
         if (ref.event && (node.op === '+=' || node.op === '-='))
           return ref.event(node.op,run(node.right));
-        if (node.op === '=') return write(ref,run(node.right,ref.type));
+        if (node.op === '=') {
+          const hint = {};
+          const result = write(ref,evaluate(node.right,locals,ref.type,hint));
+          context.type = ref.type ?? hint.type;
+          if (['object','dynamic'].includes(simple(ref.type)))
+            context.boxedType = ref.boxedType = hint.boxedType ?? hint.type;
+          return result;
+        }
         const old = ref.get();
         if (node.op === '??=') return old ?? write(ref,run(node.right,ref.type));
         const right = {};
@@ -382,7 +419,9 @@ export function expressions(p) {
         const left = {type:ref.type};
         const a = p.paired(old,rhs,left,right);
         const b = p.paired(rhs,a,right,left);
-        const value = arithmeticResult(op,a,b,format,commonType(left.type,right.type,node),locals);
+        const type = commonType(integerType(a,left.type,b),integerType(b,right.type,a),node);
+        context.type = left.type ?? type;
+        const value = arithmeticResult(op,a,b,format,type,locals);
         return write(ref,narrow(value,left.type,locals));
       }
       case 'unary': {
@@ -402,7 +441,9 @@ export function expressions(p) {
           const overloaded = p.operator?.(node.op,locals.checked,false,old);
           context.type = ref.type;
           const previous = overloaded ? old : p.operand(old,context,'int');
-          const next = overloaded ? overloaded.value : scalar(previous) + (node.op === '++' ? 1 : -1);
+          context.type = integerType(previous,context.type);
+          const next = overloaded ? overloaded.value : arithmeticResult(node.op[0],scalar(previous),1,
+            format,simple(context.type),locals);
           const value = write(ref,narrow(next,context.type,locals));
           return node.postfix ? previous : value;
         }
@@ -412,14 +453,20 @@ export function expressions(p) {
         const overloaded = p.operator?.(node.op,locals.checked,false,value);
         if (overloaded) return overloaded.value;
         value = p.operand(value,context,node.op === '!' ? 'bool' : 'int');
+        context.type = integerType(value,context.type);
         if (node.op === '!') { context.type = 'bool'; return !value; }
         if (node.op === '-') {
-          if (context.type === 'uint') context.type = node.arg.kind === 'literal' && value === 2147483648 ? 'int' : 'long';
+          if (simple(context.type) === 'ulong') throw new TypeError('Unary minus is unavailable for ulong');
+          if (simple(context.type) === 'uint') context.type = 'long';
           else if (['byte','sbyte','short','ushort'].includes(context.type)) context.type = 'int';
           return narrow(-scalar(value),context.type,locals);
         }
-        if (node.op === '+') return +scalar(value);
-        if (node.op === '~') return context.type === 'uint' ? ~scalar(value) >>> 0 : ~scalar(value);
+        if (node.op === '+') return typeof value === 'bigint' ? value : +scalar(value);
+        if (node.op === '~') {
+          const type = simple(context.type);
+          if (type === 'long' || type === 'ulong') return fit64(~BigInt(scalar(value)),type);
+          return type === 'uint' ? ~scalar(value) >>> 0 : ~scalar(value);
+        }
         if (node.op === '^') return {[fromEnd]:offset(value,Number.MAX_SAFE_INTEGER)};
         throw new Error('Unsupported unary operator ' + node.op);
       }
@@ -437,7 +484,10 @@ export function expressions(p) {
         if (overloaded) return overloaded.value;
         a = p.paired(a,b,left,right);
         b = p.paired(b,a,right,left);
-        if (arithmetic.has(node.op)) context.type = commonType(left.type,right.type,node);
+        if (arithmetic.has(node.op)) {
+          context.type = commonType(integerType(a,left.type,b),integerType(b,right.type,a),node);
+          context.constant = left.constant && right.constant;
+        }
         return arithmeticResult(node.op,a,b,format,context.type,locals);
       }
       default: throw new Error('Unsupported expression ' + node.kind);

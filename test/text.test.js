@@ -75,6 +75,55 @@ test('invariant general and decimal formats retain precision and optional placeh
   assert.equal(format(globals.TimeSpan.FromSeconds(61)), '00:01:01');
 });
 
+test('Int64 and UInt64 formatting never rounds through a floating-point conversion', () => {
+  const min = -9223372036854775808n, max = 18446744073709551615n;
+  assert.equal(format(max), '18446744073709551615');
+  assert.equal(method(min,'ToString')('D20'), '-09223372036854775808');
+  assert.equal(format(max,'x'), 'ffffffffffffffff');
+  assert.equal(format(min,'X20'), '00008000000000000000');
+  assert.equal(format(max,'B'), '1'.repeat(64));
+  assert.equal(format(min,'G'), '-9223372036854775808');
+  assert.equal(format(90071992547409925n,'G16'), '9.007199254740993E+16');
+  assert.equal(format(999999999999999999n,'g3'), '1e+18');
+  assert.equal(format(max,'N0'), '18,446,744,073,709,551,615');
+  assert.equal(format(min,'N'), '-9,223,372,036,854,775,808.00');
+  assert.equal(format(max,'0.00##'), '18446744073709551615.00');
+  assert.equal(format(min,'F1'), '-9223372036854775808.0');
+  assert.equal(format(max,'E2'), '1.84E+019');
+  assert.equal(format(0n,'P'), '0.00 %');
+  assert.equal(format(-5n,'C'), '(¤5.00)');
+  assert.equal(globals.String.Format('{0,22:D} {1:X}', max, min), '  18446744073709551615 8000000000000000');
+  assert.throws(() => format(max,'G101'), RangeError);
+  assert.throws(() => format(max + 1n), RangeError);
+});
+
+test('formatting APIs preserve declared integer widths even for compact values', async () => {
+  const output = [];
+  const app = await new CSharpInterpreter({write: text => output.push(text)}).createAsync(`
+    using System;
+    using System.Globalization;
+    class App {
+      string Render() {
+        long n = -1;
+        Console.Write("{0:X}/{1:X}", n, -1);
+        return $"{n:X}/{n.ToString("x")}/{long.Parse("-1").ToString("X")}/" +
+          string.Format(CultureInfo.InvariantCulture, "{0:X}/{1:X}", n, -1);
+      }
+      string Limits() {
+        var max = ulong.MaxValue;
+        return $"{max:X}/{long.MinValue:D20}/{max:N0}/{max:G}/" + max.ToString();
+      }
+    }
+  `);
+  try {
+    const upper = 'FFFFFFFFFFFFFFFF';
+    assert.equal(app.invoke('Render'), [upper,upper.toLowerCase(),upper,upper,'FFFFFFFF'].join('/'));
+    assert.deepEqual(output,[upper + '/FFFFFFFF']);
+    assert.equal(app.invoke('Limits'),
+      upper + '/-09223372036854775808/18,446,744,073,709,551,615/18446744073709551615/18446744073709551615');
+  } finally { app.dispose(); }
+});
+
 test('StringBuilder edits by UTF-16 position, validates before mutation and returns itself', () => {
   const buffer = StringBuilder('A💡Z', 20);
   assert.equal(buffer.Remove(1, 2).Insert(1, 'xy', 2), buffer);

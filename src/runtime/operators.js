@@ -3,7 +3,7 @@ import { temporalBinary } from '../clr/system/dates.js';
 import { versionBinary } from '../clr/version.js';
 
 export function scalar(value) {
-  if (value !== null && !['number','string','boolean'].includes(typeof value))
+  if (value !== null && !['number','bigint','string','boolean'].includes(typeof value))
     throw new TypeError('Expected a scalar operand');
   return value;
 }
@@ -47,8 +47,12 @@ export function binary(op,a,b,format,integral = false) {
   if (time !== undefined) return time;
   const version = versionBinary(op,a,b);
   if (version !== undefined) return version;
-  if (op === '==') return a === b;
-  if (op === '!=') return a !== b;
+  if (op === '==' || op === '!=') {
+    const equal = typeof a === 'bigint' && typeof b === 'number' ? Number.isInteger(b) && a === BigInt(b)
+      : typeof b === 'bigint' && typeof a === 'number' ? Number.isInteger(a) && b === BigInt(a)
+      : a === b;
+    return op === '==' ? equal : !equal;
+  }
   if (op === '+' && (typeof a === 'string' || typeof b === 'string'))
     return bounded(format(a) + format(b));
   if ((op === '+' || op === '-') && (typeof a === 'function' || typeof b === 'function') &&

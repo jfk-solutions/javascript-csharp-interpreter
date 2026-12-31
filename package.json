@@ -22,7 +22,8 @@
     "site:dev": "vite --config vite.config.js",
     "site:build": "vite build --config vite.config.js",
     "audit:demos": "node scripts/audit.mjs",
-    "test:syntax": "node --test test/syntax.test.js && dotnet run --project tools/SyntaxCoverage"
+    "test:syntax": "node --test test/syntax.test.js && dotnet run --project tools/SyntaxCoverage",
+    "test:parity": "dotnet run --project tools/RuntimeParity && node --test test/parity.test.js"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^6.0.2",

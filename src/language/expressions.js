@@ -197,18 +197,43 @@ export function expressions(p) {
     return items.length === 1 ? items[0] : {kind:'tuple', items};
   }
   function number(text) {
-    const raw = text.replaceAll('_','');
-    const integer = /^0[xb]/i.test(raw);
-    const value = Number(raw.replace(integer ? /[ul]+$/i : /(?:[fdm]|[ul]+)$/i, ''));
-    if (!Number.isFinite(value)) fail('Numeric literal out of range');
-    const result = literal(value);
-    if (!integer && /[.efdm]/i.test(raw))
-      result.numericType = /f$/i.test(raw) ? 'float' : /m$/i.test(raw) ? 'decimal' : 'double';
-    else if (/(ul|lu)$/i.test(raw)) result.numericType = 'ulong';
-    else if (/u$/i.test(raw)) result.numericType = value > 0xffffffff ? 'ulong' : 'uint';
-    else if (/l$/i.test(raw)) result.numericType = 'long';
-    else if (value > 0x7fffffff) result.numericType = value > 0xffffffff ? 'long' : 'uint';
+    const raw = text.replaceAll('_','').toLowerCase();
+    const prefix = /^0[xb]/.exec(raw)?.[0] ?? '';
+    if (!prefix && /[.efdm]/.test(raw)) {
+      const value = Number(raw.replace(/[fdm]$/, ''));
+      if (!Number.isFinite(value)) fail('Numeric literal out of range');
+      const numericType = raw.endsWith('f') ? 'float' : raw.endsWith('m') ? 'decimal' : 'double';
+      return {...literal(value), numericType};
+    }
+
+    // Bound the conversion before constructing a BigInt, even for an
+    // unusually long token. Leading zeroes never affect the inferred type.
+    const suffix = /[ul]+$/.exec(raw)?.[0] ?? '';
+    const digits = raw.slice(prefix.length, raw.length - suffix.length).replace(/^0+/, '') || '0';
+    const maxDigits = prefix === '0x' ? 16 : prefix === '0b' ? 64 : 20;
+    if (digits.length > maxDigits) fail('Integer literal out of range');
+    const exact = BigInt(prefix + digits);
+    if (exact > 0xffff_ffff_ffff_ffffn) fail('Integer literal out of range');
+    const result = literal(exact <= Number.MAX_SAFE_INTEGER ? Number(exact) : exact);
+    if (suffix === 'u') result.numericType = exact <= 0xffff_ffffn ? 'uint' : 'ulong';
+    else if (suffix.length === 2 || exact > 0x7fff_ffff_ffff_ffffn) result.numericType = 'ulong';
+    else if (suffix === 'l' || exact > 0xffff_ffffn) result.numericType = 'long';
+    else if (exact > 0x7fff_ffffn) result.numericType = 'uint';
     return result;
+  }
+
+  function negate() {
+    const start = mark().i, token = peek();
+    const arg = expression(16);
+    // C# gives the two signed minima a special type only when the immediate
+    // operand is the literal itself. Parentheses and postfix operators matter.
+    if (mark().i === start + 1 && arg.kind === 'literal' && !/[uU]/.test(token)) {
+      if (arg.numericType === 'uint' && arg.value === 0x8000_0000)
+        return {...literal(-0x8000_0000), numericType:'int'};
+      if (arg.numericType === 'ulong' && arg.value === 0x8000_0000_0000_0000n)
+        return {...literal(-0x8000_0000_0000_0000n), numericType:'long'};
+    }
+    return {kind:'unary', op:'-', arg};
   }
 
   function primary(min) {
@@ -229,7 +254,11 @@ export function expressions(p) {
     if (take('new')) return construct();
     if (take('stackalloc')) return stackAllocation();
     if (take('true') || take('false') || take('null')) return literal(t === 'null' ? null : t === 'true');
-    if (/^(?:\d|\.\d)/.test(t)) return number(next());
+    if (/^(?:\d|\.\d)/.test(t)) {
+      const result = number(t);
+      next();
+      return result;
+    }
     if (/^(?:[$@]*"|')/.test(t)) {
       const parts = stringParts(next());
       if (t.startsWith("'")) return {...literal(parts[0]), numericType:'char'};
@@ -289,7 +318,8 @@ export function expressions(p) {
     }
     if (t === 'await' && !p.isAsync())
       return {kind:'name',name:id()};
-    if (['!', '~', '+', '-', '++', '--', '^', 'await', 'ref', '&', '*'].includes(t))
+    if (take('-')) return negate();
+    if (['!', '~', '+', '++', '--', '^', 'await', 'ref', '&', '*'].includes(t))
       return {kind:'unary', op:next(), arg:expression(16)};
     if (t === '..') return range(null);
     if (identifier() && peek(1) === '::') {

@@ -1,4 +1,5 @@
 import { isSequence } from '../clr/sequence.js';
+import {fit64} from '../integer.js';
 import { newDate, duration, isTimeSpan } from '../clr/system/dates.js';
 
 const aliases = new Map(Object.entries({
@@ -58,6 +59,17 @@ export function convert(value,type) {
   if (value == null || typeof value === 'object' || typeof value === 'function') return value;
   const name = simple(type);
   if (integers.has(name)) {
+    if (name === 'long' || name === 'ulong') {
+      if (typeof value !== 'number' && typeof value !== 'bigint') {
+        value = typeof value === 'string' && value.length === 1 ? value.charCodeAt(0) : Number(value);
+      }
+      return fit64(value,name);
+    }
+    if (typeof value === 'bigint') {
+      const bits = {byte:8,sbyte:8,short:16,ushort:16,int:32,uint:32}[name];
+      if (bits) return Number(name === 'byte' || name.startsWith('u') ?
+        BigInt.asUintN(bits,value) : BigInt.asIntN(bits,value));
+    }
     const n = Math.trunc(typeof value === 'string' && value.length === 1 ? value.charCodeAt(0) : Number(value));
     switch (name) {
       case 'int': return n | 0;
@@ -69,6 +81,7 @@ export function convert(value,type) {
       default: return n;
     }
   }
+  if (name === 'char' && typeof value === 'bigint') return String.fromCharCode(Number(BigInt.asUintN(16,value)));
   if (name === 'char' && typeof value === 'number') return String.fromCharCode(value);
   if (name === 'float') return Math.fround(Number(value));
   if (floating.has(name)) return Number(value);
@@ -79,7 +92,7 @@ function arrayElementName(name) {
   return aliases.get(short) ?? short;
 }
 
-export function primitiveMatch(value,type) {
+export function primitiveMatch(value,type,sourceType) {
   const name = simple(type);
   if (value == null) return false;
   const array = /^(.*)\[(,*)\]\??$/.exec(type);
@@ -96,7 +109,14 @@ export function primitiveMatch(value,type) {
     return expected === 'object' && !integers.has(element) && !floating.has(element)
       && !['bool','char','Guid','TimeSpan','DateTime'].includes(element) && !element.endsWith('?');
   }
-  if (integers.has(name)) return Number.isInteger(value);
+  const source = simple(sourceType);
+  if ((typeof value === 'number' || typeof value === 'bigint') &&
+      (integers.has(source) || floating.has(source)) && (integers.has(name) || floating.has(name)))
+    return source === name;
+  if (integers.has(name)) {
+    if (typeof value === 'bigint') return name === (value > 9223372036854775807n ? 'ulong' : 'long');
+    return Number.isInteger(value);
+  }
   if (floating.has(name)) return typeof value === 'number';
   switch (name) {
     case 'object': case 'dynamic': return true;

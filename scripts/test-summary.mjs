@@ -4,7 +4,7 @@ import { basename } from 'node:path';
 // Run the self-contained suites for the chart. Publish only aggregate counts.
 const groups = {
   'Language syntax': ['lexer','parser','declarations','syntax'],
-  'Script execution': ['expressions','objects','statements','overloads','binding'],
+  'Script execution': ['expressions','objects','statements','overloads','binding','parity'],
   'Core runtime': ['system','extras','regex','modules','globalization','metadata','text','uri','components','exceptions'],
   'Collections & LINQ': ['arrays','collections','collections-runtime','collections-namespaces','query'],
   'Async & host APIs': ['api','async','interpreter','host','host-types','references','timers']
@@ -13,7 +13,7 @@ const files = Object.values(groups).flat().map(name=>'test/'+name+'.test.js');
 const counts = Object.fromEntries(Object.keys(groups).map(label=>[label,0]));
 for await (const event of run({files})) {
   if (event.type === 'test:fail') throw event.data.details.error;
-  if (event.type !== 'test:pass' || event.data.skip || event.data.todo) continue;
+  if (event.type !== 'test:pass' || event.data.skip || event.data.todo || event.data.details.type === 'suite') continue;
   const file = basename(event.data.file,'.test.js');
   const label = Object.keys(groups).find(key=>groups[key].includes(file));
   if (label) counts[label]++;

@@ -1,33 +1,18 @@
 import { format, isWhiteSpace } from './strings.js';
 import { Thrown } from '../../runtime/errors.js';
 import { isReference } from '../../runtime/references.js';
+import { compact, fit64 } from '../../integer.js';
+import { withArgumentTypes } from '../../runtime/host.js';
+import { simple } from '../../runtime/types.js';
 
-function round(value, digits = 0) {
-  if (!Number.isInteger(digits) || digits < 0 || digits > 15) throw new RangeError('Invalid decimal places');
-  const factor = 10 ** digits;
-  const n = value * factor;
-  const low = Math.floor(n);
-  return (n - low === 0.5 && low % 2 === 0 ? low : Math.round(n)) / factor;
-}
-
-export const math = {
-  PI: Math.PI, E: Math.E, Tau: Math.PI * 2, Round: round,
-  Clamp: (n, min, max) => Math.min(max, Math.max(min, n)),
-  Log: (n, base) => base === undefined ? Math.log(n) : Math.log(n) / Math.log(base),
-};
-for (const name of ['Abs','Min','Max','Pow','Sqrt','Floor','Ceiling','Truncate','Sign','Log10','Exp',
-  'Sin','Cos','Tan','Asin','Acos','Atan','Atan2']) {
-  const fn = Math[({ Ceiling: 'ceil', Truncate: 'trunc' })[name] ?? name.toLowerCase()];
-  math[name] = (...args) => {
-    if (!args.every(v => typeof v === 'number')) throw new TypeError('Expected numeric arguments');
-    return fn(...args);
-  };
-}
+import {math,mathResult,round} from './math.js';
+export {math};
 
 function parser(parse, fallback) {
   return {
     Parse: parse,
-    TryParse(input, out) {
+    TryParse(input, ...args) {
+      const out = args.at(-1);
       if (!isReference(out) || out.modifier !== 'out') throw new TypeError('Expected an out argument');
       let value;
       try { value = parse(input); }
@@ -42,11 +27,11 @@ function parser(parse, fallback) {
   };
 }
 
-function parseNumber(value, integer) {
+function parseNumber(value) {
   const text = typeof value === 'string' ? value.trim() : '';
-  if (!integer && /^[+-]?(?:nan|infinity)$/i.test(text))
+  if (/^[+-]?(?:nan|infinity)$/i.test(text))
     return /nan/i.test(text) ? NaN : text.startsWith('-') ? -Infinity : Infinity;
-  const pattern = integer ? /^[+-]?\d+$/ : /^[+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+  const pattern = /^[+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
   if (!pattern.test(text)) throw new Thrown({ Name: 'FormatException', Message: 'Invalid number' });
   return Number(text.replaceAll(',', ''));
 }
@@ -64,7 +49,7 @@ function parseChar(value) {
 
 function numeric(value) {
   if (value == null) return 0;
-  if (typeof value !== 'number' && typeof value !== 'boolean') throw new TypeError('Invalid number');
+  if (!['number','bigint','boolean'].includes(typeof value)) throw new TypeError('Invalid number');
   return Number(value);
 }
 
@@ -77,46 +62,62 @@ export const numbers = {
 numbers.Boolean = numbers.bool;
 numbers.Char = numbers.char;
 export const Convert = {
-  ToString: value => format(value),
+  ToString: withArgumentTypes((v, radix) => convertString([], v, radix), convertString),
   ToBoolean: v => typeof v === 'string' ? parseBool(v) : numeric(v) !== 0,
   ToChar: v => typeof v === 'string' ? parseChar(v) : String.fromCharCode(Convert.ToUInt16(v)),
 };
 
 const numericTypes = new WeakMap();
+numericTypes.set(numbers.bool, 'bool');
+numericTypes.set(numbers.char, 'char');
+const conversionObjects = new WeakSet([Convert]);
+const resultTypes = new Map(Object.entries({
+  ToByte:'byte', ToSByte:'sbyte', ToInt16:'short', ToUInt16:'ushort', ToInt32:'int', ToUInt32:'uint',
+  ToInt64:'long', ToUInt64:'ulong', ToSingle:'float', ToDouble:'double', ToDecimal:'decimal',
+  ToBoolean:'bool', ToChar:'char', ToString:'string', GetBytes:'byte[]',
+}));
+export function numericResult(target, key) {
+  if (target === math) return mathResult(key);
+  if (key === 'Parse') return numericTypes.get(target);
+  if ((target === BitConverter || conversionObjects.has(target)) && Object.hasOwn(target,key))
+    return resultTypes.get(key);
+}
 export function numericConstant(target,key) {
   const type = numericTypes.get(target);
-  if (type && Object.hasOwn(target,key) && typeof target[key] === 'number')
+  if (type && Object.hasOwn(target,key) && ['number','bigint'].includes(typeof target[key]))
     return {type,get:()=>target[key]};
 }
 
-for (const [alias, name, min, max] of [
-  ['byte','Byte',0,255], ['sbyte','SByte',-128,127],
-  ['short','Int16',-32768,32767], ['ushort','UInt16',0,65535],
-  ['int','Int32',-2147483648,2147483647], ['uint','UInt32',0,4294967295],
-  ['long','Int64',Number.MIN_SAFE_INTEGER,Number.MAX_SAFE_INTEGER],
-  ['ulong','UInt64',0,Number.MAX_SAFE_INTEGER],
+for (const [alias, name, bits, signed] of [
+  ['byte','Byte',8,false], ['sbyte','SByte',8,true],
+  ['short','Int16',16,true], ['ushort','UInt16',16,false],
+  ['int','Int32',32,true], ['uint','UInt32',32,false],
+  ['long','Int64',64,true], ['ulong','UInt64',64,false],
 ]) {
+  const limit = 1n << BigInt(signed ? bits - 1 : bits);
+  const min = signed ? compact(-limit) : 0;
+  const max = compact(limit - 1n);
   const checked = n => {
-    if (!Number.isInteger(n) || n < min || n > max)
-      throw new Thrown({ Name: 'OverflowException', Message: 'Value outside ' + name + ' range' });
-    return n || 0;
+    if (typeof n !== 'bigint' && !Number.isInteger(n)) overflow(name);
+    if (bits === 64) return fit64(n, alias, true);
+    if (n < min || n > max) overflow(name);
+    return Number(n) || 0;
   };
-  const parse = v => checked(parseNumber(v, true));
+  const parse = v => checked(parseInteger(v, undefined, bits, signed, name));
   numbers[alias] = numbers[name] = { MinValue:min, MaxValue:max, ...parser(parse, 0) };
   numericTypes.set(numbers[alias],alias);
-  Convert['To' + name] = (v, radix) => {
-    if (typeof v !== 'string') return checked(round(numeric(v)));
-    if (typeof radix !== 'number' || radix === 10) return parse(v);
-    const digits = radix === 16 ? v.replace(/^0x/i, '') : v;
-    const valid = {2:/^[01]+$/, 8:/^[0-7]+$/, 16:/^[0-9a-f]+$/i}[radix];
-    if (!valid?.test(digits)) throw new Thrown({Name:'FormatException', Message:'Invalid digits'});
-    return checked(parseInt(digits, radix));
+  const convert = (v, radix) => {
+    if (typeof v === 'string') return checked(parseInteger(v, radix, bits, signed, name));
+    if (v == null && typeof radix === 'number') checkRadix(radix);
+    return checked(typeof v === 'bigint' ? v : round(numeric(v)));
   };
+  Convert['To' + name] = withArgumentTypes(convert, ([hint], v, radix) =>
+    simple(hint) === 'char' ? checked(parseChar(v).charCodeAt(0)) : convert(v, radix));
 }
 
 for (const [alias, name] of [['float','Single'], ['double','Double'], ['decimal','Decimal']]) {
   const narrow = alias === 'float' ? Math.fround : v => v;
-  const parse = v => narrow(parseNumber(v, false));
+  const parse = v => narrow(parseNumber(v));
   numbers[alias] = numbers[name] = {
     ...parser(parse, 0), NaN, PositiveInfinity: Infinity, NegativeInfinity: -Infinity,
     IsFinite: v => Number.isFinite(v), IsNaN: v => Number.isNaN(v), IsInfinity: v => Math.abs(v) === Infinity,
@@ -139,11 +140,12 @@ function read(bytes, start, count) {
 }
 export const BitConverter = {
   IsLittleEndian: true,
+  GetBytes: withArgumentTypes(value => getBytes([], value), getBytes),
   ToBoolean: (bytes, start = 0) => read(bytes, start, 1) !== 0,
   ToSingle: (bytes, start = 0) => view(bytes, start, 4).getFloat32(0, true),
   ToDouble: (bytes, start = 0) => view(bytes, start, 8).getFloat64(0, true),
-  ToInt64: (bytes, start = 0) => safeInteger(view(bytes, start, 8).getBigInt64(0, true)),
-  ToUInt64: (bytes, start = 0) => safeInteger(view(bytes, start, 8).getBigUint64(0, true)),
+  ToInt64: (bytes, start = 0) => compact(view(bytes, start, 8).getBigInt64(0, true)),
+  ToUInt64: (bytes, start = 0) => compact(view(bytes, start, 8).getBigUint64(0, true)),
   ToUInt16: (bytes, start = 0) => read(bytes, start, 2),
   ToUInt32: (bytes, start = 0) => read(bytes, start, 4),
   ToInt16: (bytes, start = 0) => read(bytes, start, 2) << 16 >> 16,
@@ -156,14 +158,8 @@ function view(bytes, start, size) {
   return result;
 }
 
-function safeInteger(n) {
-  const value = Number(n);
-  if (!Number.isSafeInteger(value)) throw new RangeError('Outside safe integer range');
-  return value;
-}
-
 export function conversions(tick) {
-  return Object.freeze({
+  const methods = Object.freeze({
     ...Convert,
     ToBase64String(bytes) {
       if (!(Array.isArray(bytes) || bytes instanceof Uint8Array)) throw new TypeError('Expected byte array');
@@ -190,4 +186,90 @@ export function conversions(tick) {
       return Convert[key](value);
     },
   });
+  conversionObjects.add(methods);
+  return methods;
+}
+
+function checkRadix(radix) {
+  if (![2,8,10,16].includes(radix))
+    throw new Thrown({ Name:'ArgumentException', Message:'Base must be 2, 8, 10 or 16' });
+}
+
+function overflow(name) {
+  throw new Thrown({ Name:'OverflowException', Message:'Value outside ' + name + ' range' });
+}
+
+// Bound significant digits before calling BigInt and keep the full magnitude
+// until signedness and width are known. Convert uses two's complement for
+// non-decimal strings, unlike Parse which reads signed decimal input.
+function parseInteger(text, radix, bits, signed, name) {
+  if (text == null) throw new Thrown({Name:'ArgumentNullException', Message:'Expected an integer string'});
+  if (typeof text !== 'string') throw new Thrown({Name:'FormatException', Message:'Invalid integer'});
+  const explicit = typeof radix === 'number';
+  if (!explicit) {
+    text = text.trim();
+    radix = 10;
+  } else {
+    checkRadix(radix);
+    if (!text) throw new Thrown({Name:'ArgumentOutOfRangeException', Message:'Empty digits'});
+  }
+  const negative = text.startsWith('-');
+  if (negative && radix !== 10)
+    throw new Thrown({Name:'ArgumentException', Message:'Non-decimal input must be unsigned'});
+  if (negative && explicit && !signed) overflow(name);
+  if (negative || text.startsWith('+')) text = text.slice(1);
+  if (radix === 16) text = text.replace(/^0x/i, '');
+  const valid = {2:/^[01]+$/, 8:/^[0-7]+$/, 10:/^\d+$/, 16:/^[0-9a-f]+$/i}[radix];
+  if (!valid.test(text)) throw new Thrown({Name:'FormatException', Message:'Invalid digits'});
+  text = text.replace(/^0+/, '') || '0';
+  if (text.length > 64) overflow(name);
+  if (radix === 10) return BigInt((negative ? '-' : '') + text);
+  const n = BigInt(({2:'0b',8:'0o',16:'0x'})[radix] + text);
+  if (n >= (1n << BigInt(bits))) overflow(name);
+  return signed ? BigInt.asIntN(bits, n) : n;
+}
+
+function convertString([hint], value, radix) {
+  if (typeof radix !== 'number') return format(value, undefined, hint);
+  checkRadix(radix);
+  if (typeof value !== 'bigint' && !Number.isInteger(value)) throw new TypeError('Expected an integer');
+  let n = BigInt(value);
+  if (radix !== 10 && n < 0n) {
+    const type = simple(hint);
+    const wide = type === 'long' || typeof value === 'bigint' || n < -2147483648n;
+    n = BigInt.asUintN(wide ? 64 : type === 'short' ? 16 : 32, n);
+  }
+  return n.toString(radix);
+}
+
+function getBytes([hint], value) {
+  if (typeof value === 'boolean') return [Number(value)];
+  const type = simple(hint);
+  const bytes = new ArrayBuffer(8);
+  const data = new DataView(bytes);
+  const result = size => Array.from(new Uint8Array(bytes, 0, size));
+  if (type === 'char') {
+    data.setUint16(0, parseChar(value).charCodeAt(0), true);
+    return result(2);
+  }
+  if (typeof value !== 'bigint' && typeof value !== 'number') throw new TypeError('Expected numeric value');
+  if (type === 'float') {
+    data.setFloat32(0, Number(value), true);
+    return result(4);
+  }
+  if (type === 'double' || (typeof value === 'number' && !Number.isInteger(value))) {
+    data.setFloat64(0, Number(value), true);
+    return result(8);
+  }
+  if (type === 'long' || type === 'ulong' || typeof value === 'bigint' ||
+      value < -2147483648 || value > 4294967295) {
+    data.setBigUint64(0, BigInt(value), true);
+    return result(8);
+  }
+  if (['short','ushort','sbyte','byte'].includes(type)) {
+    data.setUint16(0, value, true);
+    return result(2);
+  }
+  data.setUint32(0, value, true);
+  return result(4);
 }

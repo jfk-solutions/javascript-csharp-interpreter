@@ -46,7 +46,7 @@
     <section class="wrap block" id="coverage">
       <div class="label">01 / Coverage</div>
       <h2>What the tests cover<span>.</span></h2>
-      <p>Each site build runs the interpreter’s test suites. They check how C# is parsed, how scripts execute and how the runtime interacts with JavaScript.</p>
+      <p>Each site build tests parsing, execution and JavaScript integration. For integer arithmetic, the suite compares interpreter results with output from the same C# code compiled under .NET 11.</p>
       <div class="charts">
         <div class="chart">
           <h3>Tests passed</h3>
@@ -59,7 +59,7 @@
           <div id="groups"></div>
         </div>
       </div>
-      <p class="note">Counts reflect the built-in tests. They do not measure the percentage of C# or .NET supported. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/tree/main/test">Browse tests ↗</a></p>
+      <p class="note">Counts reflect the built-in tests. They do not measure the percentage of C# or .NET supported. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/tree/main/test">Browse tests ↗</a> · <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/tree/main/test/parity">Compare .NET results ↗</a></p>
     </section>
     <section class="wrap block" id="runtime">
       <div class="label">02 / CLR support</div>

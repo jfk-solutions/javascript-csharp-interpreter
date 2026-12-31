@@ -1,4 +1,5 @@
 import { Thrown } from './errors.js';
+import { simple } from './types.js';
 
 // Only branches that can suspend require a continuation. Ordinary subtrees
 // still use the synchronous evaluator (including its access checks).
@@ -13,7 +14,8 @@ function asynchronous(node) {
   return suspends.get(node);
 }
 
-const literal = (value, numericType) => ({kind:'literal',value,numericType});
+const literal = (value,numericType,constant = false) => ({kind:'literal',value,numericType,constant});
+const taskResult = name => /^(?:System\.Threading\.Tasks\.)?(?:Value)?Task<(.+)>$/.exec(name)?.[1];
 
 // A host promise or custom awaiter may never complete. One listener per
 // instance releases all outstanding waits when the host disposes the script.
@@ -41,7 +43,7 @@ export function asyncBody(p, body, locals) {
   const {evaluate,statement,scope,tick,capture} = p;
   const caught = [];
 
-  function* awaitValue(value) {
+  function* awaitValue(value,context = {}) {
     if (value instanceof Promise) return yield value;
     const getAwaiter = p.member(value,'GetAwaiter',{call:true,optional:true})?.get();
     if (typeof getAwaiter !== 'function') throw new TypeError('Expected task or awaitable');
@@ -58,7 +60,7 @@ export function asyncBody(p, body, locals) {
         if (registration instanceof Promise) Promise.prototype.then.call(registration,undefined,reject);
       });
     }
-    return p.member(awaiter,'GetResult',{call:true}).get()();
+    return p.call(p.member(awaiter,'GetResult',{call:true}).get(),[],[],context);
   }
 
   function* expression(node, frame, type, context = {}) {
@@ -66,42 +68,67 @@ export function asyncBody(p, body, locals) {
     tick();
     const run = child => expression(child,frame);
     const reduced = {...node};
+    // Keep the C# type even when the value fits in a narrower JS number.
+    // A snapshot need not represent a constant expression.
+    function* snapshot(child,expected) {
+      const hint = {};
+      const value = yield* expression(child,frame,expected,hint);
+      return {...literal(value,hint.type,!!hint.constant && !asynchronous(child)),boxedType:hint.boxedType};
+    }
     function* sequence(nodes) {
       const result = [];
       for (const arg of nodes) {
         if (arg.modifier) throw new Error('By-reference argument across await');
-        result.push({...literal(yield* run(arg)),argName:arg.argName});
+        if (arg.kind === 'lambda') result.push(arg);
+        else result.push({...yield* snapshot(arg),argName:arg.argName});
       }
       return result;
     }
     switch (node.kind) {
       case 'unary':
         if (node.op === 'await') {
-          return yield* awaitValue(yield* run(node.arg));
+          const hint = {};
+          const task = yield* expression(node.arg,frame,undefined,hint);
+          context.constant = false;
+          context.type = taskResult(hint.type);
+          return yield* awaitValue(task,context);
         }
-        reduced.arg = literal(yield* run(node.arg));
+        if (node.op === 'checked' || node.op === 'unchecked') {
+          const inner = scope(frame);
+          inner.checked = node.op === 'checked';
+          return yield* expression(node.arg,inner,type,context);
+        }
+        reduced.arg = yield* snapshot(node.arg,type);
         break;
-      case 'cast': case 'is':
-        reduced.arg = literal(yield* run(node.arg));
+      case 'is': {
+        const operand = yield* snapshot(node.arg);
+        context.type = 'bool';
+        return p.match(node.pattern,operand.value,frame,operand.boxedType ?? operand.numericType);
+      }
+      case 'cast':
+        reduced.arg = yield* snapshot(node.arg,node.name);
         break;
       case 'binary': {
-        const left = yield* run(node.left);
-        if ((node.op === '&&' && !left) || (node.op === '||' && left) || (node.op === '??' && left != null))
+        reduced.left = yield* snapshot(node.left);
+        const left = reduced.left.value;
+        if ((node.op === '&&' && !left) || (node.op === '||' && left) || (node.op === '??' && left != null)) {
+          context.type = node.op === '??' ? reduced.left.numericType?.replace(/\?$/,'') : 'bool';
           return left;
-        reduced.left = literal(left);
-        reduced.right = literal(yield* run(node.right));
+        }
+        if (node.op === '??') return yield* expression(node.right,frame,type,context);
+        reduced.right = yield* snapshot(node.right);
         break;
       }
       case 'conditional':
-        return yield* expression((yield* run(node.test)) ? node.yes : node.no,frame,type);
+        return yield* expression((yield* run(node.test)) ? node.yes : node.no,frame,type,context);
       case 'assign': {
         if (node.left.kind === 'tuple') {
-          reduced.right = literal(yield* run(node.right));
+          reduced.right = yield* snapshot(node.right);
           break;
         }
         let left = node.left;
         if (asynchronous(left)) {
-          left = {...left,target:literal(yield* run(left.target))};
+          left = {...left,target:yield* snapshot(left.target)};
           if (left.args) left.args = yield* sequence(left.args);
         }
         const ref = p.reference(left,frame);
@@ -109,28 +136,44 @@ export function asyncBody(p, body, locals) {
         let value;
         if (node.op !== '=') value = ref.get();
         if (node.op === '??=' && value != null) return value;
-        const rhs = yield* expression(node.right,frame,ref.type);
-        if (node.op === '=' || node.op === '??=') value = rhs;
+        const rhs = yield* snapshot(node.right,ref.type);
+        context.type = ref.type;
+        if (node.op === '=' || node.op === '??=') {
+          value = rhs.value;
+          if (['object','dynamic'].includes(simple(ref.type)))
+            context.boxedType = ref.boxedType = rhs.boxedType ?? rhs.numericType;
+        }
         else value = evaluate({kind:'binary',op:node.op.slice(0,-1),
-          left:literal(value,ref.type),right:literal(rhs)},frame);
+          left:literal(value,ref.type),right:rhs},frame);
         ref.set(value);
         return value;
       }
       case 'throw': throw new Thrown(yield* run(node.expr));
       case 'member': case 'index':
-        reduced.target = literal(yield* run(node.target));
+        reduced.target = yield* snapshot(node.target);
         if (node.optional && reduced.target.value == null) return null;
         if (node.args) reduced.args = yield* sequence(node.args);
         break;
       case 'call': {
-        const fn = yield* expression(node.callee,frame,undefined,{call:true});
+        const callee = {call:true};
+        const fn = yield* expression(node.callee,frame,undefined,callee);
         if (fn == null && node.callee.optional) return null;
-        reduced.callee = literal(fn);
-        reduced.args = yield* sequence(node.args);
-        break;
+        if (typeof fn !== 'function') throw new TypeError('Expected callable');
+        const args = [], hints = [];
+        for (const arg of node.args) {
+          if (arg.modifier) throw new Error('By-reference argument across await');
+          const hint = {};
+          args.push(yield* expression(arg,frame,undefined,hint));
+          if (asynchronous(arg)) hint.constant = false;
+          hints.push(hint);
+        }
+        Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints});
+        context.type = typeof callee.result === 'function' ? callee.result(hints,node.types) : callee.result;
+        context.types = node.types;
+        return p.call(fn,args,node.args.map(arg=>arg.argName),context);
       }
       case 'new': case 'with': {
-        if (node.arg) reduced.arg = literal(yield* run(node.arg));
+        if (node.arg) reduced.arg = yield* snapshot(node.arg);
         if (node.args) reduced.args = yield* sequence(node.args);
         if (node.sizes) reduced.sizes = yield* sequence(node.sizes);
         if (!asynchronous(node.init)) break;
@@ -139,7 +182,7 @@ export function asyncBody(p, body, locals) {
             const result = [];
             for (const item of items) {
               if (item.kind === 'array') result.push({...item,items:yield* elements(item.items)});
-              else result.push(literal(yield* run(item)));
+              else result.push(yield* snapshot(item));
             }
             return result;
           }
@@ -152,9 +195,9 @@ export function asyncBody(p, body, locals) {
             if (item.kind === 'assign') {
               let left = item.left;
               if (left.args) left = {...left,args:yield* sequence(left.args)};
-              item = {...item,left,right:literal(yield* run(item.right))};
+              item = {...item,left,right:yield* snapshot(item.right)};
             } else if (item.kind === 'array') item = {...item,items:yield* sequence(item.items)};
-            else item = {...literal(yield* run(item)),name:item.name};
+            else item = {...yield* snapshot(item),name:item.name};
           }
           p.initialize(value,[item],frame,node.anonymous);
         }
@@ -164,18 +207,19 @@ export function asyncBody(p, body, locals) {
         reduced.items = yield* sequence(node.items);
         break;
       case 'switch': {
-        const value = yield* run(node.arg);
+        const hint = {};
+        const value = yield* expression(node.arg,frame,undefined,hint);
         for (const arm of node.arms) {
           const inner = scope(frame);
-          if (p.match(arm.pattern,value,inner) && (!arm.guard || (yield* expression(arm.guard,inner))))
-            return yield* expression(arm.expr,inner,type);
+          if (p.match(arm.pattern,value,inner,hint.boxedType ?? hint.type) && (!arm.guard || (yield* expression(arm.guard,inner))))
+            return yield* expression(arm.expr,inner,type,context);
         }
         throw new Thrown({Message:'No matching switch arm',Name:'SwitchExpressionException'});
       }
       case 'interpolate':
         reduced.parts = [];
         for (const part of node.parts)
-          reduced.parts.push(typeof part === 'string' ? part : {...part,expr:literal(yield* run(part.expr))});
+          reduced.parts.push(typeof part === 'string' ? part : {...part,expr:yield* snapshot(part.expr)});
         break;
       default: throw new Error('Unsupported await in ' + node.kind);
     }
@@ -228,14 +272,16 @@ export function asyncBody(p, body, locals) {
       case 'var': {
         const hint = {};
         const value = yield* expression(node.init,frame,node.type,hint);
-        p.bind(node.type === 'var' && hint.type ? {...node,type:hint.type} : node,value,frame);
+        const type = node.type === 'var' && hint.type ? hint.type : node.type;
+        const cell = p.bind({...node,type},value,frame);
+        if (cell && ['object','dynamic'].includes(simple(type))) cell.boxedType = hint.boxedType ?? hint.type;
         break;
       }
       case 'expr': yield* run(node.expr); break;
       case 'expressions':
         for (const item of node.items) yield* run(item);
         break;
-      case 'return': return {value:yield* run(node.expr)};
+      case 'return': return {value:yield* expression(node.expr,frame,taskResult(frame.result))};
       case 'yield':
         if (!node.expr) return {flow:'stop'};
         yield {[yielded]:true,value:yield* run(node.expr)};
@@ -294,7 +340,8 @@ export function asyncBody(p, body, locals) {
         break;
       }
       case 'switch': {
-        let value = yield* run(node.test), defaultOnly = false;
+        const hint = {};
+        let value = yield* expression(node.test,frame,undefined,hint), defaultOnly = false;
         for (;;) {
           let selected, fallback;
           search: for (const section of node.sections) {
@@ -303,7 +350,7 @@ export function asyncBody(p, body, locals) {
               if (label.fallback) fallback = section;
               else if (!defaultOnly) {
                 const inner = scope(frame);
-                if (p.match(label.pattern,value,inner) && (!label.guard || (yield* expression(label.guard,inner)))) {
+                if (p.match(label.pattern,value,inner,hint.boxedType ?? hint.type) && (!label.guard || (yield* expression(label.guard,inner)))) {
                   selected = {body:section.body,inner};
                   break search;
                 }

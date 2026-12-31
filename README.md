@@ -218,9 +218,11 @@ Use `await Task.Delay(ms)` for cooperative waiting. To run synchronous code agai
 
 Core types also include `Version` and `Uri`. URI parsing uses the JavaScript URL implementation and performs no network requests. Unusual schemes and file paths may differ from .NET. Pass `writeError` to capture `Console.Error` separately. It falls back to `write` and then the JavaScript error console. Exception stack traces contain script frames only.
 
+`DateTime` and `TimeSpan` preserve 100 ns ticks. The interpreter associates sub-millisecond digits with the original JavaScript `Date` object. Copying that object in host code loses these extra digits. Pass the original object or its tick count when you need the full precision.
+
 ### Compatibility limits
 
-- Numbers use JavaScript storage. Integer division, casts and checked operations cover common cases. Large 64-bit integers, decimal precision and overflow behavior can differ from .NET.
+- Signed and unsigned 64-bit integer operations use exact integer arithmetic. Values inside the JavaScript safe integer range use `number`. Wider integers use `bigint`, including in host callbacks and literal syntax nodes. Supply a `bigint` for wide inputs because rounding that has already occurred in a JavaScript number cannot be undone. Native `JSON.stringify` requires a replacer for `bigint`. The interpreter's JSON module can write these values directly. Floating-point and decimal arithmetic use JavaScript numbers.
 - Type checks, generic binding, overload resolution and metadata are incomplete. Attributes do not load assemblies. Unsafe pointer operations are rejected at execution.
 - LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
 - The package supplies no filesystem, `System.IO.Path`, socket or process access. An application must explicitly register any external service it wants to expose.
@@ -232,6 +234,8 @@ The parser limits input to 1,000,000 characters, 100,000 tokens and 128 tracked 
 **The interpreter is not a security sandbox.** It restricts host member access to own properties, blocks prototype traversal and does not expose ambient JavaScript globals. A registered function can have side effects and any object it returns may grant more capabilities. Validate arguments and writes at the host boundary. Avoid exposing raw application objects or native constructors. For untrusted inputs, use an isolated worker with external termination and resource limits. A step budget cannot interrupt a blocking host function.
 
 ## Development
+
+Run `npm run test:parity` with the .NET 11 SDK to compare the [integer fixtures](test/parity) with the compiled C# reference results. The verifier only compiles this repository's test cases. The ordinary `npm test` suite checks the interpreter against the committed reference output without requiring an SDK.
 
 - Add grammar rules under [src/language](src/language) and connect them in [src/parser.js](src/parser.js). Test malformed input alongside valid syntax.
 - Implement evaluation under [src/runtime](src/runtime). Preserve access checks, budgets and disposal when adding execution paths.

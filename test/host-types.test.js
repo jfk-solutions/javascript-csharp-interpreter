@@ -2,6 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter, isReference, createRectangularArray, arrayDimensions } from '../src/index.js';
 
+test('host operands and callbacks preserve integers above the safe Number range',()=>{
+  const box = {value:9007199254740993n};
+  const sensor = {get Value(){return box;},set Value(value){box.value=value;}};
+  const engine = new CSharpInterpreter({
+    globals:{sensor,wide:box.value,step:2,echo:v=>v},
+    hostConversions:new WeakMap([[box,t=>t==='long'?box.value:undefined]]),
+    hostScalarTypes:new WeakMap([[box,'long']])
+  });
+  const app = engine.create(`
+    class App {
+      long Sum()=>echo(wide+step);
+      long Update(){sensor.Value+=2; return sensor.Value++;}
+      long Safe()=>sensor.Value-9007199254740992L;
+    }`);
+  assert.equal(app.invoke('Sum'),9007199254740995n);
+  assert.equal(app.invoke('Update'),9007199254740995n);
+  assert.equal(box.value,9007199254740996n);
+  assert.equal(app.invoke('Safe'),4);
+});
+
 test('scalar operator binding uses only registered conversions and writes through host setters once',()=>{
   const box={Value:7}, writes=[];
   const sensor={get Value(){return box;},set Value(n){writes.push(n);box.Value=n;}};

@@ -1,6 +1,8 @@
 import { isDeferred, iterate } from '../clr/sequence.js';
 import { Thrown } from './errors.js';
 import { bind as bindParameters, select } from './bindings.js';
+import { simple } from './types.js';
+import { itemType } from './patterns.js';
 
 // A statement returns undefined for ordinary fall-through. All other results
 // travel up the statement tree until consumed by their matching construct.
@@ -146,7 +148,12 @@ export function statements(p) {
 
   function* foreach(node, locals) {
     if (node.awaited) throw new Error('Async enumeration is unavailable');
-    const source = evaluate(node.source,locals);
+    const hint = {};
+    const source = evaluate(node.source,locals,undefined,hint);
+    if (node.type === 'var' && !node.names) {
+      const element = itemType(hint.type) ?? itemType(source?.[Symbol.for('csharp.arrayType')]);
+      if (element) node = {...node,type:element};
+    }
     if (node.modifier && (!Array.isArray(source) || source[Symbol.for('csharp.dimensions')]))
       throw new TypeError('Expected single-dimensional array for reference iteration');
     for (let value of node.modifier ? Array.prototype.keys.call(source) : iterable(source)) {
@@ -162,7 +169,8 @@ export function statements(p) {
   }
 
   function* switchBody(node, locals) {
-    let value = evaluate(node.test,locals), defaultOnly = false;
+    const hint = {};
+    let value = evaluate(node.test,locals,undefined,hint), defaultOnly = false;
     for (;;) {
       let selected, fallback;
       search: for (const section of node.sections) {
@@ -171,7 +179,7 @@ export function statements(p) {
           if (label.fallback) fallback = section;
           else if (!defaultOnly) {
             const frame = scope(locals);
-            if (match(label.pattern,value,frame) && (!label.guard || evaluate(label.guard,frame))) {
+            if (match(label.pattern,value,frame,hint.boxedType ?? hint.type) && (!label.guard || evaluate(label.guard,frame))) {
               selected = {body:section.body,frame};
               break search;
             }
@@ -229,7 +237,9 @@ export function statements(p) {
         if (node.modifier) return alias(node,p.reference(node.init.arg,locals),locals);
         const hint = {};
         const value = node.init ? evaluate(node.init,locals,node.type,hint) : defaultValue(node.type);
-        bind(node.type === 'var' && hint.type ? {...node,type:hint.type} : node,value,locals);
+        const type = node.type === 'var' && hint.type ? hint.type : node.type;
+        const cell = bind(type === node.type ? node : {...node,type},value,locals);
+        if (cell && ['object','dynamic'].includes(simple(type))) cell.boxedType = hint.boxedType ?? hint.type;
         break;
       }
       case 'expr': evaluate(node.expr,locals,undefined,{discard:true}); break;

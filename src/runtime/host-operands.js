@@ -14,7 +14,8 @@ export function hostOperands(converters,scalarTypes) {
     if (!expected) return value;
     const result = converter(type,'implicit');
     if (result === undefined) return value;
-    if (typeof result !== expected) throw new TypeError('Expected a ' + type + ' host operand');
+    if (typeof result !== expected && !(typeof result === 'bigint' && ['long','ulong'].includes(type)))
+      throw new TypeError('Expected a ' + type + ' host operand');
     hint.type = type;
     return convert(result,type);
   }
@@ -22,6 +23,7 @@ export function hostOperands(converters,scalarTypes) {
     if (other == null) return value;
     const type = typeof other === 'number'
       ? numeric.has(simple(otherHint.type)) ? simple(otherHint.type) : Number.isInteger(other) ? 'int' : 'double'
+      : typeof other === 'bigint' ? (otherHint.type ?? (other > 9223372036854775807n ? 'ulong' : 'long'))
       : typeof other === 'boolean' ? 'bool' : typeof other === 'string' ? 'string' : undefined;
     return operand(value,hint,type);
   }

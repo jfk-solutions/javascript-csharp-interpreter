@@ -1,10 +1,115 @@
-import {simple,typePath} from './types.js';
+import {simple,typePath,typeArguments} from './types.js';
+import {promotion} from './integral.js';
+import {isReference} from './references.js';
+
+// Overload conversion and inference must agree on implicit numeric widening.
+export const widening = new Map(Object.entries({
+  sbyte:'short int long nint float double decimal',
+  byte:'short ushort int uint long ulong nint nuint float double decimal',
+  short:'int long nint float double decimal',
+  ushort:'int uint long ulong nint nuint float double decimal',
+  char:'ushort int uint long ulong nint nuint float double decimal',
+  int:'long nint float double decimal', uint:'long ulong nuint float double decimal',
+  nint:'long float double decimal', nuint:'ulong float double decimal',
+  long:'float double decimal', ulong:'float double decimal',
+  float:'double', double:'', decimal:''
+}).map(([name,targets])=>[name,new Set(targets.split(' ').filter(Boolean))]));
 
 export function canonical(type) {
   return type.replace(/[\w.]+/g,name=>{
     const short = name.replace(/^System\./,'');
     return !short.includes('.') && simple(short) !== short ? simple(short) : name;
   });
+}
+
+export function scalarType(value) {
+  if (typeof value === 'string') return 'string';
+  if (typeof value === 'boolean') return 'bool';
+  if (typeof value === 'bigint') {
+    if (value < -0x8000000000000000n || value > 0xffffffffffffffffn) return 'object';
+    return value > 0x7fffffffffffffffn ? 'ulong' : 'long';
+  }
+  if (typeof value === 'number') return !Number.isSafeInteger(value) ? 'double'
+    : value >= -2147483648 && value <= 2147483647 ? 'int' : 'long';
+  if (value instanceof Date) return 'DateTime';
+}
+
+// Lower-bound inference chooses one of the supplied types. In particular,
+// int and uint alone do not infer long, but int, uint and long do.
+function bestBound(bounds) {
+  if (!bounds?.size) return;
+  if (bounds.size === 1) return bounds.values().next().value;
+  if (bounds.has('object')) return 'object';
+  const choices = [...bounds];
+  if (choices.every(type=>widening.has(type)))
+    return choices.find(type=>choices.every(other=>other === type || widening.get(other).has(type)));
+}
+
+const dictionaries = new Set(['Dictionary','SortedList','SortedDictionary','ConcurrentDictionary',
+  'ImmutableDictionary','IDictionary','IReadOnlyDictionary']);
+const sequenceInterfaces = new Map(Object.entries({
+  IEnumerable:'List IList IReadOnlyList ICollection IReadOnlyCollection IEnumerable HashSet ISet IReadOnlySet Stack Queue ConcurrentQueue BlockingCollection',
+  ICollection:'List IList HashSet ISet',
+  IReadOnlyCollection:'List IReadOnlyList HashSet IReadOnlySet Stack Queue ConcurrentQueue BlockingCollection',
+  IList:'List', IReadOnlyList:'List', ISet:'HashSet', IReadOnlySet:'HashSet',
+}).map(([name,sources])=>[name,new Set(sources.split(' '))]));
+
+// Return the type arguments as seen through the declared interface.
+function projection(target,source) {
+  const kind = simple(source);
+  if (target === 'IEnumerable' && kind === 'string') return ['char'];
+  if (source.endsWith('[]') && ['IEnumerable','IList','IReadOnlyList','ICollection','IReadOnlyCollection'].includes(target))
+    return [source.slice(0,-2)];
+  const args = typeArguments(source);
+  if (dictionaries.has(kind) && args.length === 2) {
+    if (target === 'IDictionary' && kind !== 'IReadOnlyDictionary' ||
+        target === 'IReadOnlyDictionary' && kind !== 'IDictionary') return args;
+    if (target === 'IEnumerable' || target === 'ICollection' && kind !== 'IReadOnlyDictionary' ||
+        target === 'IReadOnlyCollection' && kind !== 'IDictionary')
+      return ['KeyValuePair<' + args.join(',') + '>'];
+  }
+  if (args.length === 1 && sequenceInterfaces.get(target)?.has(kind)) return args;
+}
+
+// Infer only from syntax and parameter types. Never execute a lambda, a host
+// getter or an arbitrary conversion to decide which overload to invoke.
+function expressionType(node,params,tick) {
+  if (!node) return;
+  tick();
+  const read = child=>expressionType(child,params,tick);
+  switch (node.kind) {
+    case 'literal': return node.numericType ?? scalarType(node.value);
+    case 'interpolate': return 'string';
+    case 'name': return params.get(node.name);
+    case 'new': case 'cast': case 'default': return node.name;
+    case 'is': return 'bool';
+    case 'typeof': return 'Type';
+    case 'unary': return node.op === '!' ? 'bool' : read(node.arg);
+    case 'conditional': {
+      const yes = read(node.yes), no = read(node.no);
+      if (yes && no) return bestBound(new Set([yes,no]));
+      break;
+    }
+    case 'member': {
+      const owner = read(node.target);
+      if (owner && node.name === 'Length' && (owner === 'string' || owner.endsWith(']'))) return 'int';
+      if (owner && node.name === 'Count' && (sequenceInterfaces.get('IEnumerable').has(simple(owner)) ||
+          dictionaries.has(simple(owner)))) return 'int';
+      break;
+    }
+    case 'call':
+      if (node.callee?.kind === 'member' && node.callee.name === 'ToString') return 'string';
+      break;
+    case 'binary': {
+      if (['==','!=','<','>','<=','>=','&&','||'].includes(node.op)) return 'bool';
+      const left = read(node.left), right = read(node.right);
+      if (node.op === '+' && (left === 'string' || right === 'string')) return 'string';
+      if (!widening.has(left) || !widening.has(right)) return;
+      if (['double','float','decimal'].some(t=>t === left || t === right))
+        return bestBound(new Set([left,right]));
+      return promotion(node.op,left,right,node.left,node.right);
+    }
+  }
 }
 
 // Keep specializations local to one script. A generic method or type can
@@ -100,9 +205,10 @@ export function generics(tick,declaring) {
   function method(template,types,values,names,scriptType) {
     if (!template.generic?.length) return template;
     if (types?.length) return specialize(template,types);
-    const inferred = new Map();
+    const bounds = new Map(), lambdas = [];
     const hints = values[Symbol.for('csharp.hints')];
     function infer(formal,actual) {
+      if (!formal || !actual) return;
       while (formal.endsWith(']')) {
         const start = formal.lastIndexOf('[');
         if (start < 0 || !actual.endsWith(formal.slice(start))) return;
@@ -110,12 +216,19 @@ export function generics(tick,declaring) {
         actual = actual.slice(0,start-formal.length);
         formal = formal.slice(0,start);
       }
+      if (formal.endsWith('?')) {
+        formal = formal.slice(0,-1);
+        actual = actual.replace(/\?$/,'');
+      }
       if (template.generic.includes(formal)) {
-        const rank = ['byte','short','int','long','float','double'];
-        const previous = inferred.get(formal);
-        if (rank.includes(actual) && rank.indexOf(previous) > rank.indexOf(actual)) return;
-        inferred.set(formal,actual);
+        if (!bounds.has(formal)) bounds.set(formal,new Set());
+        bounds.get(formal).add(actual);
       } else if (formal.includes('<')) {
+        const projected = projection(simple(formal),actual);
+        if (projected) {
+          typeArguments(formal).forEach((p,i)=>infer(p,projected[i]));
+          return;
+        }
         const expected = typePath(formal), provided = typePath(actual);
         while (expected.length && provided.length) {
           const param = expected.pop(), arg = provided.pop();
@@ -124,19 +237,44 @@ export function generics(tick,declaring) {
         }
       }
     }
+    const last = template.parameters.length - 1;
+    const rest = template.parameters[last]?.modifier === 'params';
     for (let i=0;i<values.length;i++) {
       const arg = values[i];
-      const param = names?.[i] ? template.parameters.find(p=>p.name === names[i]) : template.parameters[i];
+      const param = names?.[i] ? template.parameters.find(p=>p.name === names[i])
+        : template.parameters[rest ? Math.min(i,last) : i];
       if (!param) continue;
-      const hint = hints?.[i]?.type;
+      let formal = param.type;
+      if (param.modifier === 'params' && (values.length > template.parameters.length || !Array.isArray(arg)))
+        formal = formal.endsWith('[]') ? formal.slice(0,-2) : typeArguments(formal)[0];
+      if (!formal) continue;
+      const hint = hints?.[i]?.type ?? (isReference(arg) ? arg.type : undefined);
+      const lambda = hints?.[i]?.lambda;
+      if (lambda) {
+        const args = typeArguments(formal);
+        const result = ['Func','Converter'].includes(simple(formal)) ? args.pop() : null;
+        lambda.types?.forEach((type,index)=>{ if (type) infer(args[index],canonical(type)); });
+        if (result) lambdas.push({lambda,args,result});
+        continue;
+      }
       const cls = scriptType(arg);
       const scriptName = cls?.closedName ?? cls?.name;
-      const actual = (hint && hint !== 'var' ? hint : null) ?? scriptName ?? arg?.[Symbol.for('csharp.arrayType')] ??
-        ({string:'string',boolean:'bool',number:Number.isInteger(arg)?'int':'double'})[typeof arg];
-      if (actual && param.type) infer(param.type,canonical(actual));
+      const actual = (hint && hint !== 'var' ? hint : null) ?? scriptName ??
+        (Array.isArray(arg) ? arg[Symbol.for('csharp.arrayType')] : undefined) ?? scalarType(arg);
+      if (actual) infer(formal,canonical(actual));
+      if (cls && formal.includes('<')) for (const base of cls.bases) infer(formal,canonical(base));
     }
-    if (inferred.size !== template.generic.length) return template;
-    return specialize(template,template.generic.map(name=>inferred.get(name)));
+    // Infer inputs from the whole argument list before considering outputs.
+    for (const {lambda,args,result} of lambdas) {
+      const params = new Map(lambda.params.map((name,i)=>[name,lambda.types?.[i] ??
+        (template.generic.includes(args[i]) ? bestBound(bounds.get(args[i])) : args[i])]));
+      const body = lambda.body.kind === 'block' ? lambda.body.items.at(-1) : lambda.body;
+      const output = lambda.result ?? (body?.kind === 'return' && expressionType(body.expr,params,tick));
+      if (output) infer(result,canonical(lambda.async ? 'Task<'+output+'>' : output));
+    }
+    if (bounds.size !== template.generic.length) return template;
+    const args = template.generic.map(name=>bestBound(bounds.get(name)));
+    if (args.every(Boolean)) return specialize(template,args);
   }
 
   return {method,specialize,close};

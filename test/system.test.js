@@ -233,7 +233,7 @@ test('Conversions preserve binary floating values and validate base64, hex, GUID
   assert.equal(BitConverter.ToSingle([0,0,128,63]), 1);
   assert.equal(BitConverter.ToDouble([0,0,0,0,0,0,240,63]), 1);
   assert.equal(BitConverter.ToInt64(Array(8).fill(255)), -1);
-  assert.throws(() => BitConverter.ToUInt64(Array(8).fill(255)), /safe integer/);
+  assert.equal(BitConverter.ToUInt64(Array(8).fill(255)), 18446744073709551615n);
   assert.equal(double.IsFinite(Infinity), false);
   const c = new CSharpInterpreter().create(`
     using System;
@@ -373,4 +373,140 @@ test('Optional Diagnostics supports Debug output and Stopwatch without process a
   assert.equal(script.invoke('Run'), true);
   assert.deepEqual(lines, ['active\r\n']);
   assert.throws(() => script.invoke('Invalid'), /Unavailable/);
+});
+
+test('Int64 and UInt64 parsing preserves every bit and resets failed out parameters', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Limits {
+      long Signed(string s) => long.Parse(s);
+      ulong Unsigned(string s) => UInt64.Parse(s);
+      long SignedOrZero(string s) { Int64.TryParse(s, out long value); return value; }
+      ulong UnsignedOrZero(string s) { ulong.TryParse(s, out ulong value); return value; }
+      bool Bounds() => long.MinValue < 0 && long.MaxValue == Int64.Parse("9223372036854775807")
+                     && ulong.MinValue == 0 && UInt64.MaxValue == ulong.Parse("18446744073709551615");
+    }`);
+  assert.equal(script.invoke('Bounds'), true);
+  assert.equal(script.invoke('Signed',' -9223372036854775808 '), -9223372036854775808n);
+  assert.equal(script.invoke('Signed','+9007199254740991'), Number.MAX_SAFE_INTEGER);
+  assert.equal(script.invoke('Signed','-9007199254740992'), -9007199254740992n);
+  assert.equal(script.invoke('Unsigned','0009007199254740993'), 9007199254740993n);
+  assert.equal(script.invoke('SignedOrZero','9223372036854775807'), 9223372036854775807n);
+  assert.equal(script.invoke('UnsignedOrZero','18446744073709551615'), 18446744073709551615n);
+  for (const [name,text] of [['Signed','9223372036854775808'], ['Signed','-9223372036854775809'],
+    ['Unsigned','-1'], ['Unsigned','18446744073709551616'], ['Unsigned','9'.repeat(10000)]]) {
+    assert.equal(script.invoke(name+'OrZero',text), 0);
+    assert.throws(() => script.invoke(name,text), error => error.value.Name === 'OverflowException');
+  }
+  assert.equal(script.invoke('UnsignedOrZero',null), 0);
+  assert.equal(script.invoke('SignedOrZero','1.2'), 0);
+});
+
+test('Convert handles signed two’s complement and unsigned bounds in bases 2, 8, 10 and 16', () => {
+  const { Convert } = globals;
+  const max = 18446744073709551615n;
+  for (const radix of [2,8,16]) {
+    assert.equal(Convert.ToInt64(max.toString(radix), radix), -1);
+    assert.equal(Convert.ToInt64((1n << 63n).toString(radix), radix), -9223372036854775808n);
+    assert.equal(Convert.ToUInt64(max.toString(radix), radix), max);
+    assert.throws(() => Convert.ToUInt64((max+1n).toString(radix), radix), e => e.value.Name === 'OverflowException');
+  }
+  assert.equal(Convert.ToUInt64('18446744073709551615',10), max);
+  assert.equal(Convert.ToUInt64('+0xFF',16), 255);
+  assert.equal(Convert.ToInt64(-2.5), -2);
+  assert.equal(Convert.ToInt64(-3.5), -4);
+  assert.equal(Convert.ToUInt64(9007199254740992), 9007199254740992n);
+  assert.equal(Convert.ToString(max), '18446744073709551615');
+  assert.equal(Convert.ToString(-9223372036854775808n,16), '8000000000000000');
+  assert.throws(() => Convert.ToInt64(max), e => e.value.Name === 'OverflowException');
+  assert.throws(() => Convert.ToInt64(Infinity), e => e.value.Name === 'OverflowException');
+  assert.throws(() => Convert.ToUInt64(-1n), e => e.value.Name === 'OverflowException');
+  assert.throws(() => Convert.ToInt64('2',2), e => e.value.Name === 'FormatException');
+  assert.throws(() => Convert.ToInt64('-1',16), e => e.value.Name === 'ArgumentException');
+  assert.throws(() => Convert.ToInt64('1',3), e => e.value.Name === 'ArgumentException');
+});
+
+test('BitConverter preserves signed, unsigned and compact Int64 widths in little-endian arrays', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Bits {
+      byte[] Bytes(long value) => BitConverter.GetBytes(value);
+      byte[] Signed() => BitConverter.GetBytes(long.Parse("-1"));
+      byte[] Unsigned() => BitConverter.GetBytes(Convert.ToUInt64("1"));
+      long Character() => Convert.ToInt64('9');
+      long SignedRead(byte[] bytes) => BitConverter.ToInt64(bytes,1);
+      ulong UnsignedRead(byte[] bytes) => BitConverter.ToUInt64(bytes,1);
+      string Hex(long value) => Convert.ToString(value,16);
+    }`);
+  assert.deepEqual(script.invoke('Bytes', -9223372036854775808n), [0,0,0,0,0,0,0,128]);
+  assert.deepEqual(script.invoke('Bytes', 42), [42,0,0,0,0,0,0,0]);
+  assert.deepEqual(script.invoke('Signed'), Array(8).fill(255));
+  assert.deepEqual(script.invoke('Unsigned'), [1,0,0,0,0,0,0,0]);
+  assert.equal(script.invoke('Character'), 57);
+  assert.equal(script.invoke('Hex', -1), 'ffffffffffffffff');
+  assert.equal(script.invoke('SignedRead', [1,0,0,0,0,0,0,0,128]), -9223372036854775808n);
+  assert.equal(script.invoke('UnsignedRead', Array(9).fill(255)), 18446744073709551615n);
+  assert.equal(script.invoke('SignedRead', Array(9).fill(255)), -1);
+});
+
+test('DateTime tick values remain exact across construction, parsing, arithmetic and formatting', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class ClockTicks {
+      long RoundTrip(long ticks) => new DateTime(ticks).Ticks;
+      long Parsed(string s) {
+        if (!DateTime.TryParse(s, null, 128, out DateTime stamp)) return -1;
+        return stamp.Ticks;
+      }
+      string Format(long ticks) => new DateTime(ticks, DateTimeKind.Utc).ToString("O");
+      long Shift(long n) => DateTime.UnixEpoch.AddTicks(n).Ticks;
+      long LastTick() => DateTime.MaxValue.Ticks;
+      long Delta() => (DateTime.MaxValue - DateTime.MinValue).Ticks;
+      bool Distinct() => DateTime.UnixEpoch != DateTime.UnixEpoch.AddTicks(1);
+    }`);
+  const epoch = 621355968000000000n, last = 3155378975999999999n;
+  assert.equal(script.invoke('RoundTrip', 1), 1);
+  assert.equal(script.invoke('RoundTrip', Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+  for (const ticks of [9007199254740992n, epoch - 1n, epoch, epoch + 1n, last])
+    assert.equal(script.invoke('RoundTrip', ticks), ticks);
+  // These wall-clock times fall into spring-forward gaps in Berlin and New York.
+  for (const day of [10,31]) {
+    const ticks = epoch + BigInt(Date.UTC(2024,2,day,2,30)) * 10000n + 42n;
+    assert.equal(script.invoke('RoundTrip', ticks), ticks);
+  }
+  assert.equal(script.invoke('Parsed', '1970-01-01T00:00:00.1234567Z'), epoch + 1234567n);
+  assert.equal(script.invoke('Format', epoch - 1n), '1969-12-31T23:59:59.9999999Z');
+  assert.equal(script.invoke('Format', last), '9999-12-31T23:59:59.9999999Z');
+  assert.equal(script.invoke('Shift', -epoch), 0);
+  assert.equal(script.invoke('Shift', last - epoch), last);
+  assert.equal(script.invoke('LastTick'), last);
+  assert.equal(script.invoke('Delta'), last);
+  assert.equal(script.invoke('Distinct'), true);
+  assert.throws(() => script.invoke('RoundTrip', last + 1n), /Invalid DateTime ticks/);
+});
+
+test('TimeSpan preserves signed tick limits, addition, components and exact fractional seconds', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Intervals {
+      long Parse(string value) => TimeSpan.Parse(value).Ticks;
+      string Max() => TimeSpan.MaxValue.ToString();
+      string Min() => TimeSpan.MinValue.ToString();
+      long Add(long a, long b) => (TimeSpan.FromTicks(a) + new TimeSpan(b)).Ticks;
+      long Remaining() => (TimeSpan.MaxValue - TimeSpan.FromTicks(1)).Ticks;
+      long WholeSeconds() => TimeSpan.FromSeconds(922337203685L).Ticks;
+      bool Try(string input) => TimeSpan.TryParse(input, out var value);
+    }`);
+  const max = 9223372036854775807n, min = -9223372036854775808n;
+  assert.equal(script.invoke('Max'), '10675199.02:48:05.4775807');
+  assert.equal(script.invoke('Min'), '-10675199.02:48:05.4775808');
+  assert.equal(script.invoke('Parse', '10675199.02:48:05.4775807'), max);
+  assert.equal(script.invoke('Parse', '-10675199.02:48:05.4775808'), min);
+  assert.equal(script.invoke('Try', '10675199.02:48:05.4775808'), false);
+  assert.equal(script.invoke('Add', min, max), -1);
+  assert.equal(script.invoke('Add', min, 1), min + 1n);
+  assert.equal(script.invoke('Remaining'), max - 1n);
+  assert.equal(script.invoke('WholeSeconds'), 9223372036850000000n);
+  assert.throws(() => script.invoke('Add', max, 1), error => error.value.Name === 'OverflowException');
+  assert.throws(() => script.invoke('Add', min, -1), error => error.value.Name === 'OverflowException');
 });

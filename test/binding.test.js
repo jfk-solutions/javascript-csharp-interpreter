@@ -2,6 +2,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('host bigint arguments retain integer precision and use compact values when safe', () => {
+  const instance = new CSharpInterpreter().create(`
+    class Handler {
+      long Echo(long value) => value;
+      ulong Unsigned(System.UInt64 value) => value;
+      double Widen(double value) => value;
+      long Last(params long[] items) => items[items.Length - 1];
+    }`);
+  assert.equal(instance.invoke('Echo',42n),42);
+  assert.equal(instance.invoke('Echo',9007199254740991n),Number.MAX_SAFE_INTEGER);
+  assert.equal(instance.invoke('Echo',9007199254740992n),9007199254740992n);
+  assert.equal(instance.invoke('Echo',-9223372036854775808n),-9223372036854775808n);
+  assert.equal(instance.invoke('Unsigned',42n),42);
+  assert.equal(instance.invoke('Unsigned',18446744073709551615n),18446744073709551615n);
+  assert.equal(instance.invoke('Widen',9007199254740993n),9007199254740992);
+  assert.equal(instance.invoke('Last',42n,9007199254740993n),9007199254740993n);
+  assert.throws(()=>instance.invoke('Echo',9223372036854775808n),/wrong argument/);
+  assert.throws(()=>instance.invoke('Unsigned',-1n),/wrong argument/);
+  assert.throws(()=>instance.invoke('Unsigned',18446744073709551616n),/wrong argument/);
+});
+
 test('constructed types participate in overload selection for temporaries and locals', () => {
   const instance = new CSharpInterpreter().create(`
     class Box<T> {}

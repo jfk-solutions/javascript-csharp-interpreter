@@ -1,9 +1,10 @@
 import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
-  dateMember, newDate, temporalBinary, formatDate } from './system/dates.js';
-import { numbers, numericConstant, math, BitConverter, conversions } from './system/numbers.js';
+  dateMember, newDate, temporalBinary, formatDate, isTimeSpan } from './system/dates.js';
+import { numbers, numericConstant, numericResult, math, BitConverter, conversions } from './system/numbers.js';
 import { Thrown, exceptionNames, isException, makeException } from '../runtime/errors.js';
 import { isReference } from '../runtime/references.js';
-import { format, composite, strings, StringComparison, StringSplitOptions,
+import { withArgumentTypes } from '../runtime/host.js';
+import { format, composite, typedComposite, strings, StringComparison, StringSplitOptions,
   MemoryExtensions, stringMember, newString, StringComparer } from './system/strings.js';
 import { random } from './system/random.js';
 import { captureEnvironment, environmentMembers, PlatformID } from './system/environment.js';
@@ -65,15 +66,20 @@ const Guid = {
   },
 };
 
-function member(value, key, tick) {
+function member(value, key, tick, receiverType) {
   if (typeof key !== 'string') return;
-  if (!['boolean','number','string'].includes(typeof value) && !(value instanceof Date)) return;
+  const numeric = numericResult(value,key);
+  if (key === 'Ticks' && (value instanceof Date || isTimeSpan(value)))
+    return {type:'long',get:()=>value instanceof Date ? dateMember(value,key) : value.Ticks};
+  if (numeric && Object.hasOwn(value,key) && typeof value[key] === 'function')
+    return {get:() => value[key],result:numeric};
+  if (!['boolean','number','bigint','string'].includes(typeof value) && !(value instanceof Date)) return;
   let result;
   if (key === 'ToString') result = (spec, provider) => {
     if (value instanceof Date && provider) return formatDate(value, spec, provider);
     if (typeof value === 'string' && (spec === 'N' || spec === 'n') && guidPattern.test(value))
       return value.replaceAll('-', '');
-    return format(value, spec);
+    return format(value, spec, receiverType);
   };
   else if (typeof value === 'string') result = stringMember(value, key, tick);
   else if (key === 'Equals') result = other => value === other || temporalBinary('==', value, other) === true;
@@ -92,13 +98,16 @@ for (const type of Object.values(types)) Object.freeze(type);
 export function system({ write, writeError, tick = () => {},
   environment = captureEnvironment() } = {}) {
   const Environment = environmentMembers(environment);
-  function output(sink, suffix, value, ...args) {
-    const text = args.length ? composite(value, ...args) : format(value);
-    sink(text + suffix);
+  function output(sink, suffix) {
+    function writeTyped(types, value, ...args) {
+      const text = args.length ? typedComposite(types, value, ...args) : format(value);
+      sink(text + suffix);
+    }
+    return withArgumentTypes((...args) => writeTyped([], ...args), writeTyped);
   }
   const writer = sink => Object.freeze({
-    Write: (...args) => output(sink, '', ...args),
-    WriteLine: (...args) => output(sink, Environment.NewLine, ...args),
+    Write: output(sink, ''),
+    WriteLine: output(sink, Environment.NewLine),
   });
   const Out = writer(write ?? (text => console.log(text.replace(/\r?\n$/, ''))));
   const errorWriter = writer(writeError ?? write ?? (text => console.error(text.replace(/\r?\n$/, ''))));
@@ -108,6 +117,6 @@ export function system({ write, writeError, tick = () => {},
   return {
     globals: { ...types, Convert: conversions(tick), Console, String: string, string, PlatformID, Environment },
     classes: { ...classes, String: makeString, string: makeString },
-    member: (value, key) => numericConstant(value,key) ?? member(value, key, tick),
+    member: (value, key, context) => numericConstant(value,key) ?? member(value, key, tick, context?.receiverType),
   };
 }

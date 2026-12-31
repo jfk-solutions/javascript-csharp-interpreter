@@ -266,6 +266,54 @@ test('character and integral literal types remain available for overload resolut
     ['char',undefined,'uint','long','ulong','ulong','uint','uint']);
 });
 
+test('integer literals retain exact CLR values and suffix rules through UInt64.MaxValue', () => {
+  const [m] = parse('class C { object M() => F(' + [
+    '2147483647', '2_147_483_648', '4294967295', '4_294_967_296', '4294967296u',
+    '0x1f_ffff_ffff_ffffL', '9007199254740992L', '9_007_199_254_740_993',
+    '9223372036854775807', '9223372036854775808', '9223372036854775808l',
+    '18_446_744_073_709_551_615', '18446744073709551615L', '18446744073709551615U',
+    '0X_0000_FFFF_FFFF_FFFF_FFFFlU', '0B_' + '1'.repeat(64) + 'Ul',
+    '0xDEAD_BEEF', '0b_0101uL', '0x00000000000000000000001', '0.5f', '1e18', '5M',
+  ].join(',') + '); }').classes[0].methods;
+  const max = 18446744073709551615n;
+  assert.deepEqual(m.body.expr.args.map(a => [a.numericType, a.value]), [
+    [undefined, 2147483647], ['uint', 2147483648], ['uint', 4294967295],
+    ['long', 4294967296], ['ulong', 4294967296], ['long', Number.MAX_SAFE_INTEGER],
+    ['long', 9007199254740992n], ['long', 9007199254740993n],
+    ['long', 9223372036854775807n], ['ulong', 9223372036854775808n], ['ulong', 9223372036854775808n],
+    ['ulong', max], ['ulong', max], ['ulong', max], ['ulong', max], ['ulong', max],
+    ['uint', 0xdeadbeef], ['ulong', 5], [undefined, 1], ['float', 0.5], ['double', 1e18], ['decimal', 5],
+  ]);
+});
+
+test('the signed minimum rule applies only to immediate literals with eligible suffixes', () => {
+  const [m] = parse('class C { object M() => F(' + [
+    '-2147483648', '-0x8000_0000', '-0b1' + '0'.repeat(31),
+    '-9223372036854775808', '- /* gap */ 9_223_372_036_854_775_808L',
+    '-0x8000_0000_0000_0000l', '-0b1' + '0'.repeat(63),
+    '-2147483648U', '-2147483648L', '-(2147483648)', '-2147483648!',
+    '-9223372036854775808UL', '-(9223372036854775808L)',
+  ].join(',') + '); }').classes[0].methods;
+  const args = m.body.expr.args;
+  for (const arg of args.slice(0, 3))
+    assert.deepEqual(arg, {kind:'literal', numericType:'int', value:-2147483648});
+  for (const arg of args.slice(3, 7))
+    assert.deepEqual(arg, {kind:'literal', numericType:'long', value:-9223372036854775808n});
+  assert.deepEqual(args.slice(7).map(a => [a.op, a.arg.numericType]), [
+    ['-', 'uint'], ['-', 'long'], ['-', 'uint'], ['-', 'uint'], ['-', 'ulong'], ['-', 'ulong'],
+  ]);
+});
+
+test('overflowing integers fail at the literal before any lossy conversion', () => {
+  const start = 'class C { object M() => ';
+  for (const token of ['18446744073709551616', '18_446_744_073_709_551_616uL',
+    '0x1_0000_0000_0000_0000', '0b1' + '0'.repeat(64), '9'.repeat(50000)]) {
+    assert.throws(() => parse(start + token + '; }'), {
+      name:'SyntaxError', message:'Integer literal out of range at offset ' + start.length,
+    });
+  }
+});
+
 test('contextual keywords in lambdas, declarations and constant patterns', () => {
   const methods = parse(`class C {
     int Sum(int nameof, int await) => nameof + await;
