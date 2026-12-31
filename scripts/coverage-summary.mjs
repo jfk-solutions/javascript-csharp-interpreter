@@ -1,4 +1,5 @@
 import { run } from 'node:test';
+import { readdirSync } from 'node:fs';
 import { basename } from 'node:path';
 
 // Run the self-contained suites for the chart. Publish only aggregate counts.
@@ -7,10 +8,17 @@ const groups = {
   'Script execution': ['expressions','objects','dispatch','statements','overloads','binding','parity'],
   'Core runtime': ['system','dates','encoding','json','math','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address'],
   'Collections & LINQ': ['arrays','collections','collections-decimal','collections-runtime','collections-namespaces','query','query-runtime'],
-  'Async & host APIs': ['api','async','http','locations','interpreter','host','host-types','references','timers','network-information','session'],
+  'Async & host APIs': ['api','async','async-exceptions','http','locations','interpreter','host','host-types','references','timers','network-information','session'],
   'Text & I/O': ['io-errors','xml-serializer','virtual-files','memory-stream','stream-text','binary-reader','binary-writer']
 };
 const files = Object.values(groups).flat().map(name=>'test/'+name+'.test.js');
+// The optional external demo suite is deliberately excluded from site builds.
+const suites = new Set(files);
+if (suites.size !== files.length) throw new Error('Duplicate coverage suite');
+for (const name of readdirSync('test')) {
+  if (name.endsWith('.test.js') && name !== 'demo.test.js' && !suites.has('test/'+name))
+    throw new Error('Assign a coverage group to '+name);
+}
 const counts = Object.fromEntries(Object.keys(groups).map(label=>[label,0]));
 for await (const event of run({files})) {
   if (event.type === 'test:fail') throw event.data.details.error;
