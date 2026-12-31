@@ -149,7 +149,7 @@ test('partial extension classes lower instance members to receiver-first methods
   `);
   assert.equal(classes.length,1);
   const [helpers] = classes;
-  assert.equal(helpers.fields[0].extensionType,'string');
+  assert.equal(helpers.methods.find(m=>m.name === 'get_Blank').extensionType,'string');
   const method = helpers.methods.find(m => m.name === 'FirstOr');
   assert.deepEqual(method.params,['values','fallback']);
   assert.ok(method.parameters[0].extension);
@@ -373,6 +373,77 @@ test('extension lowering preserves receiver and method constraints independently
   assert.deepEqual(helpers.methods.find(m=>m.name === 'get_Length').constraints,block);
 });
 
+test('static extension accessors and operators bind to their own extended type', () => {
+  const [helpers] = parse(`
+    static class Helpers {
+      private static int level;
+      extension(Point) {
+        public static int Level { get => level; set => level = value; }
+        public static Point operator +(Point left, Point right) => new(left.X + right.X);
+      }
+      extension(Line line) {
+        public static int Level => 1;
+        public int Length => line.End - line.Start;
+      }
+    }
+    readonly record struct Point(int X);
+    readonly record struct Line(int Start, int End);
+  `).classes;
+  assert.deepEqual(helpers.fields.map(f=>f.name),['level']);
+  const getters = helpers.methods.filter(m=>m.name === 'get_Level');
+  assert.deepEqual(getters.map(m=>m.extensionType),['Point','Line']);
+  assert.ok(getters.every(m=>m.extensionStatic && m.static && !m.params.length));
+  assert.equal(getters[0].body,helpers.extensions[0].fields[0].get);
+  assert.equal(getters[1].body,helpers.extensions[1].fields[0].get);
+  const setter = helpers.methods.find(m=>m.name === 'set_Level');
+  assert.deepEqual(setter.params,['value']);
+  assert.equal(setter.extensionType,'Point');
+  assert.ok(setter.extensionStatic);
+  const operator = helpers.methods.find(m=>m.name === 'operator +');
+  assert.deepEqual(operator.params,['left','right']);
+  assert.ok(operator.extensionStatic);
+  assert.equal(operator.extensionType,'Point');
+  assert.deepEqual(operator.extensionGeneric,[]);
+  const length = helpers.methods.find(m=>m.name === 'get_Length');
+  assert.equal(length.extensionStatic,false);
+  assert.deepEqual(length.params,['line']);
+});
+
+test('extension block generic parameters stay separate from method parameters and ref receivers', () => {
+  const [helpers] = parse(`
+    static class Helpers {
+      extension<T>(Box<T>) where T : class, new() {
+        public static T Empty => new T();
+        public static T Create<U>(U seed) where U : struct => new T();
+      }
+      extension<T>(ref Slot<T> slot) where T : struct {
+        public T Value { get => slot.Item; set => slot.Item = value; }
+        public void Clear() => slot.Item = default;
+      }
+    }
+    class Box<T>;
+    struct Slot<T> { public T Item; }
+  `).classes;
+  for (const method of helpers.methods) assert.deepEqual(method.extensionGeneric,['T']);
+  const create = helpers.methods.find(m=>m.name === 'Create');
+  assert.deepEqual(create.generic,['T','U']);
+  assert.deepEqual(create.params,['seed']);
+  assert.equal(create.extensionType,'Box<T>');
+  assert.ok(create.extensionStatic);
+  const empty = helpers.methods.find(m=>m.name === 'get_Empty');
+  assert.deepEqual(empty.params,[]);
+  assert.deepEqual(empty.constraints,[{parameter:'T',types:['class','new()']}]);
+  assert.deepEqual(create.constraints,[...empty.constraints,{parameter:'U',types:['struct']}]);
+  const slot = helpers.methods.filter(m=>m.extensionType === 'Slot<T>');
+  assert.deepEqual(slot.map(m=>m.name).sort(),['Clear','get_Value','set_Value']);
+  for (const method of slot) {
+    assert.equal(method.extensionStatic,false);
+    assert.equal(method.parameters[0].modifier,'ref');
+    assert.equal(method.parameters[0].extension,true);
+    assert.deepEqual(method.constraints,[{parameter:'T',types:['struct']}]);
+  }
+});
+
 test('merged partial declarations retain constraints without duplicate clauses', () => {
   const [cache] = parse(`
     partial class Cache<T> {
@@ -386,4 +457,50 @@ test('merged partial declarations retain constraints without duplicate clauses',
   assert.deepEqual(cache.constraints,[{parameter:'T',types:['notnull']}]);
   assert.equal(cache.methods.length,1);
   assert.deepEqual(cache.methods[0].constraints,[{parameter:'U',types:['class','new()']}]);
+});
+
+test('contextual keywords and verbatim identifiers work as constructor names', () => {
+  for (const token of ['partial','async','record','union','scoped','safe','@file','@class','@event',
+    '@required','@closed','@extension','@partial','@async','@record','@union']) {
+    const [type] = parse(`class ${token} {
+      public ${token}() : this("ok") {}
+      public ${token}(string s) {}
+    }`).classes;
+    assert.deepEqual(type.methods.map(m=>m.name),[type.name,type.name],token);
+    assert.equal(type.methods[0].initializer.target,'this');
+    assert.deepEqual(type.methods[1].params,['s']);
+    assert.deepEqual(type.methods[1].modifiers,['public']);
+  }
+});
+
+test('partial constructors distinguish the modifier, owner and tuple result', () => {
+  const [type] = parse(`
+    partial class async {
+      public partial async();
+      public partial async() {}
+      public async([Marker(nameof(async))] int x, int y = default(int)) : this() {}
+      public async (int X, int Y) Read() => (0, 0);
+    }
+  `).classes;
+  assert.equal(type.methods.length,3);
+  const [empty,pair,read] = type.methods;
+  assert.ok(empty.partial && empty.body);
+  assert.equal(empty.name,'async');
+  assert.equal(pair.name,'async');
+  assert.deepEqual(pair.params,['x','y']);
+  assert.equal(read.name,'Read');
+  assert.equal(read.result,'(int,int)');
+  assert.ok(read.body.async);
+});
+
+test('constructors and destructors reject invalid signatures and initializers', () => {
+  for (const source of [
+    'class C { public C(int value) where T : class {} }',
+    'class C { ~C; }',
+    'class C { ~C(int value) {} }',
+    'class partial { public partial(string value) : other() {} }',
+    'class async { public async(int value) : base {} }',
+    'class @file { public @file() => ; }',
+    'class record { public record(int value {} }'
+  ]) assert.throws(()=>parse(source),SyntaxError,source);
 });

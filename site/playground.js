@@ -161,6 +161,41 @@ class Program
         Console.WriteLine($"Live reading: {current.Value} °C");
     }
 }`
+  },
+  {
+    title: 'Extension blocks',
+    file: 'Lengths.cs',
+    source: `using System;
+
+record struct Length(int Millimeters);
+
+static class LengthExtensions
+{
+    extension(Length length)
+    {
+        public static Length FromMeters(int m) => new(m * 1000);
+        public decimal Meters => length.Millimeters / 1000m;
+        public static Length operator +(Length a, Length b)
+            => new(a.Millimeters + b.Millimeters);
+    }
+
+    extension(ref Length piece)
+    {
+        public void Trim(int mm) => piece.Millimeters -= mm;
+    }
+}
+
+class Program
+{
+    static void Main()
+    {
+        var pieces = new Length[] { Length.FromMeters(2), new Length(750) };
+        pieces[0].Trim(25);
+        var total = pieces[0] + pieces[1];
+        Console.WriteLine($"First piece: {pieces[0].Millimeters} mm");
+        Console.WriteLine($"Combined length: {total.Meters:F3} m");
+    }
+}`
   }
 ];
 

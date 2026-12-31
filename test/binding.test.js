@@ -2,6 +2,64 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import {decimal,isDecimal,decimalText} from '../src/decimal.js';
+import {extensionTypes,extensionBlockTypes} from '../src/runtime/extension-types.js';
+
+test('extension receiver matching preserves rank, namespace and repeated type parameters', ()=>{
+  const method = {extensionStatic:true,extensionGeneric:['T'],generic:['T','U'],
+    extensionType:'Data.Pair<T[,],T[]>'};
+  const bind = (type,args)=>extensionTypes(method,type,args);
+  const type = 'Data.Pair<System.Int32[,],int[]>';
+  assert.deepEqual(bind(type,['string']),['int','string']);
+  assert.deepEqual(extensionBlockTypes(method,type),['int']);
+  assert.equal(bind(type),undefined);
+  assert.equal(bind(type,['string','bool']),false);
+  assert.equal(bind('Other.Pair<int[,],int[]>',['bool']),false);
+  assert.equal(bind('Data.Pair<int[],int[]>',['bool']),false);
+  assert.equal(bind('Data.Pair<int[,],long[]>',['bool']),false);
+});
+
+test('generic extension blocks combine receiver arguments with explicit method arguments', t=>{
+  const script = new CSharpInterpreter().create(`
+    namespace Data { public class Box<T> {} }
+    static class Extensions {
+      extension<T>(Data.Box<T> box) {
+        public string Convert<U>(U value) => typeof(T).Name + typeof(U).Name;
+        public static string Describe<U>(U value) => typeof(T).Name + typeof(U).Name;
+      }
+      extension<T>(T[] items) {
+        public string Pair<U>(U value) => typeof(T).Name + typeof(U).Name;
+      }
+    }
+    class Handler {
+      string Instance() => new Data.Box<int>().Convert<long>(1);
+      string Array() => new int[0].Pair<string>("abc");
+      string Static() => Data.Box<string>.Describe<ulong>(1UL);
+      string Inferred() => Data.Box<int>.Describe("abc");
+    }`,'Handler');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Instance'),'Int32Int64');
+  assert.equal(script.invoke('Array'),'Int32String');
+  assert.equal(script.invoke('Static'),'StringUInt64');
+  assert.equal(script.invoke('Inferred'),'Int32String');
+});
+
+test('static extension receivers reject unrelated namespaces without initializing their owners', t=>{
+  const script = new CSharpInterpreter({globals:{unexpected:()=>assert.fail('Ran a losing initializer')}}).create(`
+    namespace First { public class Box<T> {} }
+    namespace Second { public class Box<T> {} }
+    static class Rejected {
+      static int Field = unexpected();
+      extension<T>(Second.Box<T>) { public static string Label() => "wrong"; }
+    }
+    static class Selected {
+      extension<T>(First.Box<T>) { public static string Label() => typeof(T).Name; }
+    }
+    class Handler {
+      string Run() => First.Box<bool>.Label();
+    }`,'Handler');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Boolean');
+});
 
 test('invalid type arguments fail before a static initializer or constructor runs',()=>{
   const script = new CSharpInterpreter({globals:{Host:{Fail(){assert.fail('unexpected initialization');}}}}).create(`

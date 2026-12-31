@@ -158,41 +158,44 @@ export function instantiate(unit,className,options,extra) {
   function invokeBody(body,locals) {
     return run(()=>bodyValue(body,locals));
   }
-  function resolveMethod(method,args,names,types,owner) {
+  function resolveMethod(method,args,names,types,owner,receiverArgs) {
     if (types?.length && method.generic?.length!==types.length) return;
-    const closed = generic.method(method,types,args,names,p.scriptType,lookupType);
+    const closed = generic.method(method,types,args,names,p.scriptType,lookupType,receiverArgs);
     if (closed && satisfiesConstraints(closed,owner,lookupType,tick)) return closed;
   }
   p.resolveMethod = resolveMethod;
-  function invoke(receiver,methods,args,names,context = {},owners) {
+  const extension = extensions(unit.classes,p,callback,(selection,result)=>
+    run(()=>execute(staticObject(selection.owner),selection,result)),fullName,imports);
+  p.binaryOperator = (op,checked,a,b,left,right,scope)=>
+    declaredOperator(op,checked,false,[a,b],[left,right]) ?? extension.operator(op,checked,[a,b],[left,right],scope);
+  p.unaryOperator = (op,checked,value,type,scope)=>
+    declaredOperator(op,checked,false,[value],[type]) ?? extension.operator(op,checked,[value],[type],scope);
+  function invoke(receiver,methods,args,names,context = {}) {
     return run(()=>{
       const owner = p.scriptType(receiver);
-      methods = methods.map(m=>{
-        const closed = resolveMethod(m,args,names,context.types,owners?.get(m) ?? owner);
-        if (!closed || !owners) return closed;
-        const type = closed.parameters[0].type;
-        if (!isType(args[0],type,args[Symbol.for('csharp.hints')]?.[0]?.type)) return;
-        owners.set(closed,owners.get(m));
-        return closed;
-      }).filter(Boolean);
-      const selection = select(methods,args,names,isType,p.scriptType);
-      const {method} = selection;
-      if (owners) receiver = staticObject(owners.get(method));
-      context.type = method.result;
-      const frame = scope(null,receiver);
-      frame.result = method.result;
-      bind(frame,selection,evaluate,local);
-      const previous = currentMethod;
-      currentMethod = method.name;
-      try { return withExceptionFrame(lifetime,method.name,()=>bodyValue(method.body,frame)); }
-      finally { currentMethod = previous; }
+      methods = methods.map(m=>resolveMethod(m,args,names,context.types,owner)).filter(Boolean);
+      return execute(receiver,select(methods,args,names,isType,p.scriptType),context);
     });
+  }
+  function execute(receiver,selection,context) {
+    const {method} = selection;
+    context.type = method.result;
+    const frame = scope(null,receiver);
+    frame.result = method.result;
+    bind(frame,selection,evaluate,local);
+    const previous = currentMethod;
+    currentMethod = method.name;
+    try { return withExceptionFrame(lifetime,method.name,()=>bodyValue(method.body,frame)); }
+    finally { currentMethod = previous; }
   }
   function call(fn,args,names,context) {
     const dispatch = callbacks.get(fn);
     return dispatch ? dispatch(args,names,context) : hostCall(fn,args,context?.types);
   }
   function operator(op,checked,instance,...args) {
+    return declaredOperator(op,checked,instance,args) ?? (!instance ? extension.operator(op,checked,args) : undefined);
+  }
+  function declaredOperator(op,checked,instance,args,types) {
     for (const arg of instance ? [args[0]] : args) {
       const type = objects.get(arg)?.chain[0];
       if (!type) continue;
@@ -201,7 +204,11 @@ export function instantiate(unit,className,options,extra) {
       const useChecked = !!checked && candidates.some(c=>c.checked);
       const methods = candidates.filter(m=>!!m.checked === useChecked);
       if (methods.length) {
-        if (!instance) return {value:invoke(staticObject(type),methods,args)};
+        if (!instance) {
+          if (types) Object.defineProperty(args,Symbol.for('csharp.hints'),{value:types.map(type=>({type}))});
+          const result = {};
+          return {value:invoke(staticObject(type),methods,args,undefined,result),type:result.type};
+        }
         invoke(arg,methods,args.slice(1));
         return {value:arg};
       }
@@ -221,10 +228,10 @@ export function instantiate(unit,className,options,extra) {
     }
     return read(info.methods.get(key));
   }
-  function scriptMember(info,key,index) {
+  function scriptMember(info,key,indices) {
     for (const type of info.chain) {
       if (info.static && type !== info.chain[0])
-        return scriptMember(objects.get(staticObject(type)),key,index);
+        return scriptMember(objects.get(staticObject(type)),key,indices);
       const field = type.fields.find(f=>f.name === key && !!f.static === info.static);
       if (field) {
         const storage = info.fields.get(field);
@@ -232,7 +239,7 @@ export function instantiate(unit,className,options,extra) {
           ? {get:()=>copyValue(storage.get(),field.type),type:field.type} : storage;
         function accessor(body,value) {
           const frame = scope(null,info.receiver);
-          if (field.params) declare(frame,field.params[0],index);
+          field.params?.forEach((param,i)=>local(frame,param,indices?.[i],field.parameters?.[i]?.type));
           if (body === field.set || body === field.add || body === field.remove)
             local(frame,'value',value,field.type);
           frame.result = field.type;
@@ -243,14 +250,14 @@ export function instantiate(unit,className,options,extra) {
           get() { throw new Error('Events only support += and -='); },
           event:(op,fn)=>accessor(op === '+=' ? field.add : field.remove,fn)
         };
-        return {type:field.type,
+        return {type:field.type,property:!field.refReturn,
           get:field.get ? ()=>accessor(field.get) : ()=>copyValue(storage.get(),field.type),
           set:field.set ? v=>accessor(field.set,v) : field.readonly && !info.initializing ? undefined : storage.set};
       }
       const methods = type.methods.filter(m=>m.name === key && !!m.static === info.static && m.body);
       if (methods.length) return methodGroup(info,key,methods);
     }
-    if (!info.static) return scriptMember(objects.get(staticObject(info.chain[0])),key,index);
+    if (!info.static) return scriptMember(objects.get(staticObject(info.chain[0])),key,indices);
   }
 
   function member(target,key,context = {}) {
@@ -269,7 +276,7 @@ export function instantiate(unit,className,options,extra) {
       if (typeof target === 'string') return read(target[key]);
     }
     if (info) {
-      const ref = context.index ? scriptMember(info,'this',key) : scriptMember(info,key);
+      const ref = context.index ? scriptMember(info,'this',context.indices ?? [key]) : scriptMember(info,key);
       if (ref) return ref;
       if (info.static) {
         const child = nested(info.chain[0],key,context.types);
@@ -281,18 +288,24 @@ export function instantiate(unit,className,options,extra) {
       if (key === 'GetType' && target != null && own(target,key)) return hostReference(target,key,host);
       const ref = clr.member(target,key,context) ?? hostReference(target,key,host);
       if (ref) return ref;
+      if (extension.hasStatic) {
+        const symbol = clr.classSymbol(target,key,context.types);
+        if (symbol) return read(symbol);
+      }
     }
     if (typeof target === 'function' && key === 'Invoke') return read(target);
-    const extension = extensionMember(target,key,context);
-    if (extension) return extension;
+    const extraMember = extension.member(target,key,context,info?.static ? fullName(info.chain[0]) : clr.staticName(target));
+    if (extraMember) return extraMember;
     if (context.optional) return;
     throw new Error('Unavailable member: ' + key);
   }
-  const extensionMember = extensions(unit.classes,callback,invoke);
   function reference(node,locals) {
     if (node.kind === 'index') return indexReference(node,locals);
     const key = node.name;
-    if (node.kind === 'member') return member(evaluate(node.target,locals),key,{types:node.typeArgs});
+    if (node.kind === 'member') {
+      const {target,context} = p.receiver(node.target,locals);
+      return member(target,key,{...context,types:node.typeArgs});
+    }
     if (node.kind !== 'name' || blocked.has(key)) throw new Error('Unavailable member: ' + key);
     if (key === 'this') return read(locals.receiver);
     for (let frame=locals;frame;frame=frame.parent)
@@ -318,6 +331,10 @@ export function instantiate(unit,className,options,extra) {
     if (type) return read(staticObject(type));
     const alias = path.split('.').pop();
     if (own(clr.globals,alias)) return read(clr.globals[alias]);
+    if (extension.hasStatic) {
+      const symbol = clr.classSymbol(clr.globals,alias,node.typeArgs);
+      if (symbol) return read(symbol);
+    }
     for (const u of imports(context)) if (u.static) {
       const script = lookupType(u.name,context);
       if (script) {

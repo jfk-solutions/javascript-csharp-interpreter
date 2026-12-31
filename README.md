@@ -211,7 +211,9 @@ Structs and record structs copy their fields on assignment, by-value calls and r
 
 The parser keeps `where` clauses on declarations. Method selection checks constraints such as `class`, `struct`, `unmanaged`, `new()`, base types and interfaces before running the selected body. This applies to local functions and generic extensions too. Interface matching follows inherited script declarations. Built-in interface matching covers common collections and scalar types. Nullable reference annotations are advisory.
 
-The same syntax command checks a separate [contextual keyword matrix](test/syntax/contextual.json) with both parsers. It places 49 identifiers in 14 positions, including pattern variables, method calls and local declarations. The matrix uses the `@` prefix where the surrounding grammar requires an escaped identifier.
+The same syntax command checks a separate [contextual keyword matrix](test/syntax/contextual.json) with both parsers. It places 49 identifiers in 19 positions, including constructors, conditional lambdas, extension receivers, indexers and local functions. The matrix uses the `@` prefix where the surrounding grammar requires an escaped identifier.
+
+Extension blocks support instance and static methods, properties, indexers and operators. Generic receiver arguments are bound separately from method arguments. A `ref` receiver must refer to writable storage. For example, `items[i++].Increase(2)` updates the array element and advances `i` once. Extension resolution across competing scopes and overloads remains partial.
 
 Set `environment: { machineName: 'demo', platform: 'Unix' }` in the interpreter options to supply virtual values for `Environment.MachineName` and `Environment.OSVersion.Platform`. Reading either value without its corresponding option throws. The interpreter never queries the operating system. Windows platform names select CRLF for `Environment.NewLine`, `Console.WriteLine` and `StringBuilder.AppendLine`. The default is LF.
 

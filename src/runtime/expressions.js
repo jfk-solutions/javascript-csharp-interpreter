@@ -77,8 +77,24 @@ export function expressions(p) {
     };
   }
 
-  function indexReference(node,locals,target) {
-    if (arguments.length < 3) target = evaluate(node.target,locals);
+  // Capture storage during the ordinary read. Evaluating a receiver again to
+  // obtain its reference would repeat calls and index argument side effects.
+  function receiver(node,locals) {
+    const hint = {chain:true,receiverNode:node};
+    const target = evaluate(node,locals,undefined,hint);
+    return {target,type:hint.type,context:{
+      receiverType:hint.boxedType ?? hint.type,
+      receiverRef:hint.receiverRef,
+      owner:p.scriptType(locals.receiver)
+    }};
+  }
+
+  function indexReference(node,locals,target,context = {}) {
+    if (arguments.length < 3) ({target,context} = receiver(node.target,locals));
+    if (node.args.length > 1 && !Array.isArray(target) && typeof target !== 'string') {
+      const indices = argumentsList(node.args,locals);
+      return member(target,indices[0],{...context,index:true,indices});
+    }
     const type = Array.isArray(target) ? target[arrayType] : undefined;
     let ref;
     for (const arg of node.args) {
@@ -102,7 +118,7 @@ export function expressions(p) {
         }};
       } else {
         const pos = key?.[fromEnd] !== undefined ? offset(key,member(target,'Length').get()) : key;
-        ref = member(target,pos,{index:true});
+        ref = member(target,pos,{...context,index:true});
       }
     }
     // Keep the receiver live for a[i].Field and a[i].Mutate(). Only writes
@@ -244,14 +260,16 @@ export function expressions(p) {
   function evaluate(node,locals,expectedType,context = {}) {
     tick();
     const run = (n,type) => evaluate(n,locals,type);
-    const child = (n,extra) => evaluate(n,locals,undefined,{chain:true,...extra});
     const skip = () => context.chain ? skipped : null;
     const read = ref => {
+      if (context.receiverNode === node && ref.set && !ref.property && !ref.constant)
+        context.receiverRef = ref;
+      const value = ref.get();
       context.type = ref.type;
       context.boxedType = ref.boxedType;
       context.result = ref.result;
       context.constant = !!ref.constant;
-      return ref.get();
+      return value;
     };
     switch (node.kind) {
       case 'literal':
@@ -261,21 +279,19 @@ export function expressions(p) {
         return node.decimalText !== undefined ? decimal(node.decimalText) : node.value;
       case 'name': return read(reference(node,locals));
       case 'member': case 'index': {
-        const receiver = {chain:true};
-        const target = evaluate(node.target,locals,undefined,receiver);
+        const {target,type,context:access} = receiver(node.target,locals);
         if (target === skipped || node.optional && target == null) return skip();
         if (node.kind === 'index') {
-          const value = read(indexReference(node,locals,target));
-          context.type ??= /^(.*)\[,*\]$/.exec(receiver.type)?.[1];
+          const value = read(indexReference(node,locals,target,access));
+          context.type ??= /^(.*)\[,*\]$/.exec(type)?.[1];
           return value;
         }
         if (['HasValue','Value','GetValueOrDefault'].includes(node.name)) {
-          const type = nullableType(receiver.type);
-          if (type) return nullableMember(target,type,node.name,context);
+          const inner = nullableType(type);
+          if (inner) return nullableMember(target,inner,node.name,context);
         }
         if (typeof target === 'function' && node.name === 'Invoke') return target;
-        return read(member(target,node.name,{call:context.call,types:node.typeArgs ?? [],
-          receiverType:receiver.boxedType ?? receiver.type,owner:p.scriptType(locals.receiver)}));
+        return read(member(target,node.name,{...access,call:context.call,types:node.typeArgs ?? []}));
       }
       case 'new': {
         const type = node.name || expectedType;
@@ -433,9 +449,10 @@ export function expressions(p) {
         }
         let ref;
         if (node.left.kind === 'member' || node.left.kind === 'index') {
-          const target = child(node.left.target);
+          const {target,context:access} = receiver(node.left.target,locals);
           if (target === skipped || node.left.optional && target == null) return null;
-          ref = node.left.kind === 'index' ? indexReference(node.left,locals,target) : member(target,node.left.name);
+          ref = node.left.kind === 'index' ? indexReference(node.left,locals,target,access)
+            : member(target,node.left.name,access);
         } else ref = reference(node.left,locals);
         if (ref.event && (node.op === '+=' || node.op === '-='))
           return ref.event(node.op,run(node.right));
@@ -461,7 +478,7 @@ export function expressions(p) {
         const op = node.op.slice(0,-1);
         const mutation = p.operator?.(node.op,locals.checked,true,old,rhs);
         if (mutation) return mutation.value;
-        const overloaded = p.operator?.(op,locals.checked,false,old,rhs);
+        const overloaded = p.binaryOperator(op,locals.checked,old,rhs,ref.type,right.type,p.scriptType(locals.receiver));
         if (overloaded) return write(ref,overloaded.value);
         const left = {type:ref.type};
         const a = p.paired(old,rhs,left,right);
@@ -485,7 +502,7 @@ export function expressions(p) {
             const mutation = p.operator?.(node.op,locals.checked,true,old);
             if (mutation) return mutation.value;
           }
-          const overloaded = p.operator?.(node.op,locals.checked,false,old);
+          const overloaded = p.unaryOperator(node.op,locals.checked,old,ref.type,p.scriptType(locals.receiver));
           context.type = ref.type;
           const previous = overloaded ? old : p.operand(old,context,'int');
           context.type = integerType(previous,context.type);
@@ -497,8 +514,8 @@ export function expressions(p) {
         let value = evaluate(node.arg,locals,expectedType,context);
         if (node.op === 'ref') return value;
         if (node.postfix && node.op === '!') return value;
-        const overloaded = p.operator?.(node.op,locals.checked,false,value);
-        if (overloaded) return overloaded.value;
+        const overloaded = p.unaryOperator(node.op,locals.checked,value,context.type,p.scriptType(locals.receiver));
+        if (overloaded) { context.type = overloaded.type; return overloaded.value; }
         value = p.operand(value,context,node.op === '!' ? 'bool' : 'int');
         if (isDecimal(value)) {
           if (node.op === '+') return value;
@@ -546,8 +563,8 @@ export function expressions(p) {
           return value;
         }
         let b = evaluate(node.right,locals,undefined,right);
-        const overloaded = p.operator?.(node.op,locals.checked,false,a,b);
-        if (overloaded) return overloaded.value;
+        const overloaded = p.binaryOperator(node.op,locals.checked,a,b,left.type,right.type,p.scriptType(locals.receiver));
+        if (overloaded) { context.type = overloaded.type; return overloaded.value; }
         if ((node.op==='==' || node.op==='!=') && simple(left.type)!=='object' && simple(right.type)!=='object' &&
             (p.scriptType(a)?.kind==='record' || p.scriptType(b)?.kind==='record'))
           return p.valueEquals(a,b)===(node.op==='==');
@@ -565,5 +582,5 @@ export function expressions(p) {
     }
   }
 
-  return {evaluate,match,indexReference,initialize};
+  return {evaluate,match,indexReference,initialize,receiver};
 }

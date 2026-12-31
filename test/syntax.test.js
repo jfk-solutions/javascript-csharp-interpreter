@@ -10,10 +10,15 @@ test('contextual words in declarations, patterns and expressions', async ()=>{
   const {words,groups} = JSON.parse(await readFile(new URL('contextual.json',directory),'utf8'));
   for (const {contexts,escape} of groups) for (const context of contexts) for (const word of words.split(' ')) {
     const source = context.replaceAll('$',escape.includes(word) ? '@'+word : word);
-    const app = parse(source).classes.find(c=>c.name === 'App');
+    const {classes} = parse(source);
+    const app = classes.find(c=>c.name === 'App');
+    if (source.includes('(int number) {}'))
+      assert.equal(classes.at(-1).methods[0]?.name,word,source);
     assert.ok(app?.methods.some(m=>m.name === 'Read'),source);
     if (source.startsWith('class App { int '+word+'('))
       assert.equal(app.methods[1].body.expr.kind,'call',source);
+    if (source.includes('class App { System.Func<int>? Read(bool'))
+      assert.equal(app.methods[0].body.expr.kind,'conditional',source);
   }
 });
 

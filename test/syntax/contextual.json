@@ -14,7 +14,17 @@
         "class App { object Read() { System.Func<int,int> f = $ => $ + 1; return f; } }",
         "class App { object Read() { int $ = 0; return new { $ }; } }",
         "class App { object Read() { foreach(var $ in new int[1]) return $; return null; } }",
-        "class App { object Read() { int $ = 0; return ($, $); } }"
+        "class App { object Read() { int $ = 0; return ($, $); } }",
+        "class App { System.Func<int>? Read(bool $) => $ ? () => 1 : null; }",
+        "class App { int Read() => this[1]; int this[int $] => $; }",
+        "static class App { extension(int $) { public int Read() => $; } }",
+        "class App { int Read() { int Local(int $) => $; return Local(1); } }"
+      ]
+    },
+    {
+      "escape": ["extension", "file", "required", "closed"],
+      "contexts": [
+        "class App { int Read() => 0; } class $ { public $(int number) {} }"
       ]
     },
     {

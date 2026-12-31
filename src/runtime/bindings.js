@@ -132,7 +132,7 @@ function elementType(type) {
   return type.endsWith('[]') ? type.slice(0,-2) : type.match(/<(.+)>$/)?.[1] ?? 'object';
 }
 
-function candidate(method,args,names,isType,scriptType) {
+export function candidate(method,args,names,isType,scriptType) {
   const params = method.parameters;
   const last = params.length - 1;
   const rest = params[last]?.modifier === 'params';
@@ -234,6 +234,9 @@ function better(a,b) {
 export function select(methods,args,names,isType,scriptType) {
   const candidates = methods.map(method=>candidate(method,args,names,isType,scriptType)).filter(Boolean);
   const name = methods[0]?.name ?? 'constructor';
+  return choose(candidates,name);
+}
+export function choose(candidates,name) {
   if (!candidates.length) throw new Error('Unknown method or wrong argument count: ' + name);
   const best = candidates.reduce((x,y)=>better(y,x) ? y : x);
   if (candidates.some(other=>other !== best && !better(best,other)))

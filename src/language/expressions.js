@@ -127,14 +127,22 @@ export function expressions(p) {
       }
     }
   }
+  function scopedParameter() {
+    // "scoped" can name a type or an untyped parameter as well as being
+    // a modifier on either side of "params".
+    return peek() === 'scoped' && (
+      ['ref','in','out','params','delegate','('].includes(peek(1)) ||
+      (identifier(peek(1)) && ![')',',','='].includes(peek(2)))
+    ) && take('scoped');
+  }
   function lambdaHead() {
     attributes();
     let isStatic = take('static');
     const async = peek(1) !== '=>' && take('async');
     if (async && !isStatic) isStatic = take('static');
-    const anonymous = take('delegate');
+    const anonymous = peek(1) !== '*' && take('delegate');
     let result, variadic = false;
-    const defaults = [], modifiers = [], types = [];
+    const defaults = [], modifiers = [], types = [], scoped = [];
     if (!anonymous && peek(1) !== '=>') {
       // Explicit return type, including tuple and ref readonly returns.
       result = attempt(() => {
@@ -160,9 +168,10 @@ export function expressions(p) {
       params = list(')', () => {
         if (variadic) fail('Expected params parameter last');
         attributes();
-        if (peek() === 'scoped' && (identifier(peek(1)) || ['in','ref','out'].includes(peek(1)))) next();
+        const scopedFirst = scopedParameter();
         const modifier = ['ref', 'in', 'out', 'params'].includes(peek()) ? next() : null;
         if (modifier === 'ref') take('readonly');
+        scoped.push(scopedFirst || scopedParameter());
         modifiers.push(modifier);
         variadic = modifier === 'params';
         types.push(![',',')','='].includes(peek(1)) ? type({pointer:true}) : null);
@@ -172,7 +181,7 @@ export function expressions(p) {
       });
     } else if (!anonymous) params = [id()];
     if (!anonymous && !take('=>')) return null;
-    return {kind:'lambda', params, async, static:isStatic, result, defaults, variadic, types, modifiers};
+    return {kind:'lambda', params, async, static:isStatic, result, defaults, variadic, types, modifiers, scoped};
   }
   function castType(inPattern = false) {
     const name = type();
@@ -269,18 +278,33 @@ export function expressions(p) {
     return {kind:'unary', op:'-', arg};
   }
 
-  function primary(min) {
+  function primary(min, beforeColon) {
     const t = peek();
     if (t === 'from') {
       const result = query(p);
       if (result) return result;
     }
     if (min === 1 && (['(', '[', 'ref', 'async', 'static', 'delegate'].includes(t) ||
-        peek(1) === '=>' || identifier() && ['(', '<', '[', '.', '?', '::'].includes(peek(1)))) {
+        peek(1) === '=>' || identifier() && ['(', '<', '[', '.', '?', '::', '*'].includes(peek(1)))) {
+      const start = mark();
       const head = attempt(lambdaHead);
       if (head) {
         head.body = p.withAsync(head.async,()=>peek() === '{' ? p.statement() : {kind:'return', expr:expression()});
         if (head.async) head.body.async = true;
+        // "ok ? () => value : null" initially looks like a lambda returning
+        // "ok?". Only the colon after its body resolves the ambiguity. Reuse
+        // the parsed lambda so nested conditionals do not reparse their bodies.
+        if (head.result?.endsWith('?') && peek() === ':' && !head.static && !head.async &&
+            !enclosingColon(0,beforeColon)) {
+          const end = mark();
+          reset(start);
+          const test = expression(3);
+          expect('?');
+          head.result = null;
+          reset(end);
+          expect(':');
+          return {kind:'conditional',test,yes:head,no:expression(1,beforeColon)};
+        }
         return head;
       }
     }
@@ -392,8 +416,10 @@ export function expressions(p) {
 
   function optionalIndex(colons) {
     if (peek() !== '?' || peek(1) !== '[') return false;
-    let n = bracketEnd(1);
-    if (peek(n) !== ':') return true;
+    const n = bracketEnd(1);
+    return peek(n) !== ':' || enclosingColon(n,colons);
+  }
+  function enclosingColon(n,colons) {
     // a ? b?[0] : c  vs.  a ? b ? [0] : [1] : [2]
     // The true branch may itself start another collection conditional.
     if (!colons) return false;
@@ -427,7 +453,7 @@ export function expressions(p) {
 
   function expression(min = 1, beforeColon = 0) {
     enter();
-    let left = primary(min);
+    let left = primary(min,beforeColon);
     for (let chain = 0; ; chain++) {
       if (chain > 256) fail('Expression length limit exceeded');
       const spaced = peek() === '?' && peek(1) === '.';

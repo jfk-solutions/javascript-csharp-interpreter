@@ -1,31 +1,122 @@
-import {read} from './bindings.js';
+import {read,candidate,choose} from './bindings.js';
+import {referenceArgument} from './references.js';
+import {scalarType} from './generics.js';
+import {extensionTypes,extensionBlockTypes} from './extension-types.js';
 
 const hints = Symbol.for('csharp.hints');
+function argumentsWithHints(values,types) {
+  Object.defineProperty(values,hints,{value:types});
+  return values;
+}
 
-// Keep declarations separate from static storage. Resolving competing
-// extensions must not initialize every class with a matching member.
-export function extensions(classes,callback,invoke) {
-  const index = new Map(), owners = new WeakMap();
-  for (const type of classes) for (const method of type.methods) {
-    if (!method.parameters[0]?.extension) continue;
+// Index once per compilation unit. All probing is metadata-only. Static
+// initialization is deferred until the winning candidate is invoked.
+export function extensions(classes,p,callback,execute,fullName,imports) {
+  const index = new Map();
+  for (const owner of classes) for (const method of owner.methods) {
+    if (!method.extensionStatic && !method.parameters[0]?.extension) continue;
     if (!index.has(method.name)) index.set(method.name,[]);
-    index.get(method.name).push(method);
-    owners.set(method,type);
+    index.get(method.name).push({method,owner});
   }
-  return function extensionMember(target,key,context) {
+
+  function visible(owner,scope) {
+    if (!owner.namespace || !scope || scope.namespace===owner.namespace ||
+        scope.namespace?.startsWith(owner.namespace+'.')) return true;
+    return imports(scope).some(u=>!u.alias && u.name===(u.static ? fullName(owner) : owner.namespace));
+  }
+  function actual(value,hint) {
+    if (hint && hint!=='var' && hint!=='dynamic') return hint;
+    const cls = p.scriptType(value);
+    return cls ? fullName(cls) : (Array.isArray(value) ? value[Symbol.for('csharp.arrayType')] : scalarType(value));
+  }
+
+  function selectCandidate(entry,type,args,names,explicit) {
+    const {method,owner} = entry;
+    const types = extensionTypes(method,type,explicit,p.lookupType,owner);
+    if (types===false) return;
+    const seed = !types && method.extensionGeneric?.length
+      ? extensionBlockTypes(method,type,p.lookupType,owner) : undefined;
+    if (seed===false) return;
+    const closed = p.resolveMethod(method,args,names,types,owner,seed);
+    if (!closed || closed.generic?.length && !closed.closedTypes) return;
+    const match = candidate(closed,args,names,p.isType,p.scriptType);
+    if (match) match.owner = owner;
+    return match;
+  }
+
+  function member(target,key,context,staticType) {
     const name = context.index ? 'this' : key;
     const methods = index.get(name), getters = index.get('get_'+name), setters = index.get('set_'+name);
     if (!methods && !getters && !setters) return;
-    function dispatch(group,args,names,result) {
-      const values = [target,...args];
-      Object.defineProperty(values,hints,{value:[{type:context.receiverType},...(args[hints] ?? [])]});
-      return invoke(null,group,values,names && [undefined,...names],result,owners);
+    const type = staticType ?? actual(target,context.receiverType);
+    function applicable(group) {
+      return group?.filter(({owner,method})=>!!method.extensionStatic===!!staticType &&
+        visible(owner,context.owner) && extensionBlockTypes(method,type,p.lookupType,owner)!==false);
     }
-    if (methods) return read(callback((args,names,result)=>dispatch(methods,args,names,result)));
-    const args = context.index ? [key] : [];
-    return {
-      get:()=>dispatch(getters ?? [],args),
-      set:setters ? value=>dispatch(setters,[...args,value]) : undefined
+    function dispatch(group,args,names,result={}) {
+      const candidates = [];
+      let missingRef = false;
+      for (const entry of group) {
+        const param = entry.method.parameters[0];
+        let values = args;
+        if (!staticType) {
+          let receiver = target;
+          const hint = {type};
+          if (param.modifier==='ref' && !param.readonly) {
+            const ref = context.receiverRef;
+            if (!ref?.set) { missingRef = true; continue; }
+            receiver = referenceArgument(type,'ref',ref.get,ref.set,p.signal);
+            hint.modifier = 'ref';
+          }
+          values = argumentsWithHints([receiver,...args],[hint,...(args[hints] ?? [])]);
+        }
+        const match = selectCandidate(entry,type,values,!staticType && names ? [undefined,...names] : names,result.types);
+        if (!match) continue;
+        if (!staticType && target!=null && !p.isType(target,match.method.parameters[0].type,type)) continue;
+        candidates.push(match);
+      }
+      if (!candidates.length && missingRef) throw new TypeError('Expected writable receiver for ref extension '+name);
+      return execute(choose(candidates,name),result);
+    }
+    const calls = applicable(methods);
+    if (calls?.length) return read(callback((args,names,result)=>dispatch(calls,args,names,result)));
+    const get = applicable(getters), set = applicable(setters);
+    if (!get?.length && !set?.length) return;
+    const args = context.indices ?? (context.index ? [key] : []);
+    const ref = {
+      property:true,
+      get:()=>dispatch(get ?? [],args,undefined,ref),
+      set:set?.length ? value=>dispatch(set,[...args,value]) : undefined
     };
-  };
+    return ref;
+  }
+
+  function operator(op,checked,args,types,scope) {
+    const name = 'operator '+op;
+    const entries = index.get(name);
+    if (!entries) return;
+    const operands = args.map((value,i)=>actual(value,types?.[i]));
+    const values = argumentsWithHints([...args],operands.map(type=>({type})));
+    const candidates = [];
+    for (const entry of entries) {
+      const {method,owner} = entry;
+      if (!method.extensionStatic || method.parameters.length!==args.length ||
+          method.checked && !checked || !visible(owner,scope)) continue;
+      for (const type of new Set(operands)) {
+        const match = selectCandidate(entry,type,values);
+        if (!match) continue;
+        if (!match.method.parameters.every((param,i)=>!p.lookupType(param.type,owner) ||
+            p.isType(args[i],param.type,operands[i]))) continue;
+        candidates.push(match);
+        break;
+      }
+    }
+    if (!candidates.length) return;
+    const preferred = candidates.filter(c=>c.method.checked);
+    const selection = choose(preferred.length ? preferred : candidates,name);
+    return {value:execute(selection,{}),type:selection.method.result};
+  }
+
+  const hasStatic = classes.some(cls=>cls.methods.some(m=>m.extensionStatic));
+  return {member,operator,hasStatic};
 }

@@ -17,5 +17,6 @@
     <Compile Include="../../test/parity/UserConversions.cs" Link="UserConversions.cs" />
     <Compile Include="../../test/parity/GenericConstraints.cs" Link="GenericConstraints.cs" />
     <Compile Include="../../test/parity/StructValues.cs" Link="StructValues.cs" />
+    <Compile Include="../../test/parity/ExtensionMembers.cs" Link="ExtensionMembers.cs" />
   </ItemGroup>
 </Project>

@@ -409,3 +409,54 @@ test('target typed collections, nested conditionals and nullable array element t
   assert.equal(e.name,'int[][][,]');
   assert.equal(f.pattern.name,'List<int?>?[]');
 });
+
+test('a conditional lambda branch is distinct from an explicitly nullable result', () => {
+  const [cls] = parse(`class C {
+    static System.Func<string?> F = string? () => null;
+    static System.Func<int>? Choose(bool ok) => ok ? () => 1 : null;
+    static System.Func<int>? Nested(bool x, bool y) => x ? y ? () => 1 : null : () => 2;
+    static System.Func<string?>? Typed(bool x) => x ? string? () => null : null;
+    static System.Func<int,int>? WithBlock(bool x) => x ? (int n) => { return n + 1; } : null;
+    System.Func<int>?[][] Slots = [[null]];
+    void Set(C? x, bool ready) { x?.Slots?[0]?[0] ??= ready ? () => 1 : () => 2; }
+  }`).classes;
+  assert.equal(cls.fields[0].init.result,'string?');
+  const [choose,nested,typed,block,set] = cls.methods.map(m => m.body.expr ?? m.body.items[0].expr);
+  assert.equal(choose.kind,'conditional');
+  assert.equal(choose.test.name,'ok');
+  assert.equal(choose.yes.kind,'lambda');
+  assert.equal(choose.yes.result,null);
+  assert.equal(choose.no.value,null);
+  assert.equal(nested.yes.kind,'conditional');
+  assert.equal(nested.yes.test.name,'y');
+  assert.equal(nested.no.body.expr.value,2);
+  assert.equal(typed.yes.result,'string?');
+  assert.deepEqual(block.yes.types,['int']);
+  assert.equal(block.yes.body.kind,'block');
+  assert.equal(set.right.kind,'conditional');
+  assert.equal(set.right.no.body.expr.value,2);
+});
+
+test('lambda parameter modifiers and pointer results preserve the declared types', () => {
+  const unit = parse(`
+    delegate int Read(params System.ReadOnlySpan<int> i);
+    unsafe delegate int* Select(int* x);
+    unsafe class C {
+      Read R = (params scoped System.ReadOnlySpan<int> n) => n.Length;
+      Select F = int* (int* x) => x;
+      object Other = delegate*<void> (delegate*<void> p) => p;
+      object Named = (@scoped) => @scoped;
+    }
+  `);
+  const [read,select,other,named] = unit.classes.find(c => c.name === 'C').fields.map(field => field.init);
+  assert.equal(read.variadic,true);
+  assert.deepEqual(read.scoped,[true]);
+  assert.deepEqual(read.modifiers,['params']);
+  assert.deepEqual(read.types,['System.ReadOnlySpan<int>']);
+  assert.equal(select.result,'int*');
+  assert.deepEqual(select.types,['int*']);
+  assert.equal(other.result,'delegate*<void>');
+  assert.deepEqual(other.types,['delegate*<void>']);
+  assert.deepEqual(named.params,['scoped']);
+  assert.deepEqual(named.scoped,[false]);
+});

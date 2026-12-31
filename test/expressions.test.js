@@ -545,3 +545,73 @@ test('named tuple members and Item aliases refer to the current tuple copy',()=>
     return $"{s.N} {pair.Item1.N} {pair.Right.N} {copy.Left.N} {copy.Item2.N}";
   `),'7 2 5 42 6');
 });
+
+function refExtensions(body) {
+  const instance = new CSharpInterpreter().create(`
+    static class Extensions {
+      public static void Add(this ref int n, int amount) => n += amount;
+      extension(ref int n) {
+        public void Double() => n *= 2;
+        public int Current { get => n; set => n = value; }
+      }
+    }
+    class Demo {
+      int field = 1;
+      int Property { get; set; }
+      int calls;
+      Demo Owner() { calls++; return this; }
+      int Read() => field;
+      string Run() { ${body} }
+    }
+  `,'Demo');
+  return instance.invoke('Run');
+}
+
+test('ref extension methods mutate locals, fields and array elements with a single receiver evaluation',()=>{
+  assert.equal(refExtensions(`
+    int n = 3;
+    n.Add(2);
+    n.Double();
+    Owner().field.Add(4);
+    Owner().field.Double();
+    int[] a = [1,2];
+    int i = 0;
+    a[i++].Add(4);
+    a[i++].Double();
+    return $"{n} {field} {calls} {a[0]} {a[1]} {i}";
+  `),'10 10 2 5 4 2');
+});
+
+test('ref extension property assignments and updates preserve the original storage',()=>{
+  assert.equal(refExtensions(`
+    Owner().field.Current = 8;
+    Owner().field.Current++;
+    int[] a = [3];
+    int i = 0;
+    a[i++].Current += 4;
+    return $"{field} {calls} {a[0]} {i}";
+  `),'9 2 7 1');
+});
+
+test('ref extension receivers reject temporaries and non-ref properties',()=>{
+  for (const expression of ['Read().Add(1)', '(field + 1).Double()', '(-field).Double()', 'Property.Add(1)'])
+    assert.throws(()=>refExtensions(expression + '; return "";'), /writable receiver for ref extension/i);
+});
+
+test('multiple index arguments are evaluated once for script indexer updates',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class Demo {
+      int number;
+      int this[int row, int col] {
+        get => number + row * 10 + col;
+        set => number = value + row * 10 + col;
+      }
+      int Run() {
+        int i = 1;
+        this[i++, i++] += 2;
+        return number * 10 + i;
+      }
+    }
+  `,'Demo');
+  assert.equal(instance.invoke('Run'),263);
+});

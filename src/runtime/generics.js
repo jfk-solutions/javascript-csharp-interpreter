@@ -210,10 +210,11 @@ export function generics(tick,declaring) {
     return bind(cls,parts.length-1);
   }
 
-  function method(template,types,values,names,scriptType,lookupType) {
+  function method(template,types,values,names,scriptType,lookupType,receiverArgs) {
     if (!template.generic?.length) return template;
     if (types?.length) return specialize(template,types);
     const bounds = new Map(), lambdas = [];
+    receiverArgs?.forEach((arg,i)=>bounds.set(template.generic[i],new Set([canonical(arg)])));
     const hints = values[Symbol.for('csharp.hints')];
     let conflictingInterfaces = false;
     // Match a constructed parameter against metadata only. Looking up each
@@ -276,6 +277,7 @@ export function generics(tick,declaring) {
         actual = actual.replace(/\?$/,'');
       }
       if (template.generic.includes(formal)) {
+        if (receiverArgs && template.generic.indexOf(formal)<receiverArgs.length) return;
         if (!bounds.has(formal)) bounds.set(formal,new Set());
         bounds.get(formal).add(actual);
       } else if (formal.includes('<')) {

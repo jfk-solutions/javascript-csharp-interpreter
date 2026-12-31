@@ -35,6 +35,8 @@ export function declarations(p) {
     const flags = new Set();
     flags.attributes = attributes();
     while (modifiers.has(peek())) {
+      if (['async','partial','scoped','safe'].includes(peek()) &&
+          constructorName(owner) && followsConstructorParameters()) break;
       // Contextual keywords can also be the member's type, e.g. "async x;".
       if (['async','scoped','safe','partial','file','closed','required'].includes(peek()) &&
           !startsDeclarationAfterModifier(owner) && (['.', '::', '<', '[', '?', '*'].includes(peek(1)) ||
@@ -44,9 +46,27 @@ export function declarations(p) {
     return flags;
   }
 
+  function constructorName(owner, offset = 0) {
+    const token = peek(offset);
+    return owner && p.identifier(token) && token.replace(/^@/,'') === owner && peek(offset + 1) === '(';
+  }
+
+  // In a type named "async", async(int x, int y) could also be the
+  // modifier and tuple return type of an ordinary method. Inspect only the
+  // matching delimiter; nested attributes and default values can contain calls.
+  function followsConstructorParameters() {
+    let offset = 2, depth = 1;
+    while (depth) {
+      const token = peek(offset++);
+      if (!token) fail('Unterminated constructor parameters');
+      if (token === '(') depth++;
+      if (token === ')') depth--;
+    }
+    return ['{',':','=>',';'].includes(peek(offset));
+  }
+
   function startsDeclarationAfterModifier(owner) {
-    return kinds.has(peek(1)) ||
-      (peek() === 'partial' && peek(1) === owner && peek(2) === '(');
+    return kinds.has(peek(1)) || (peek() === 'partial' && constructorName(owner,1));
   }
 
   function metadata(flags) {
@@ -223,19 +243,25 @@ export function declarations(p) {
       if (!method.static && !receiver.name) fail('Instance extension requires a receiver name');
       const signature = method.static ? method.parameters : [receiver,...method.parameters];
       cls.methods.push({...method,static:true,extensionType:receiver.type,
+        extensionStatic:!!method.static,extensionGeneric:[...generic],
         constraints:[...clauses,...(method.constraints ?? [])],
         generic:[...generic,...method.generic],parameters:signature,params:signature.map(x => x.name)});
     }
     for (const method of block.methods) addMethod(method);
     for (const field of block.fields) {
-      if (field.static) cls.fields.push({...field,extensionType:receiver.type});
-      else {
-        if (!field.get && !field.set) fail('Expected extension property');
-        const indices = field.parameters ?? [];
-        if (field.get) addMethod({name:'get_' + field.name,result:field.type,body:field.get,generic:[],parameters:indices});
-        if (field.set) addMethod({name:'set_' + field.name,result:'void',body:field.set,generic:[],
-          parameters:[...indices,{name:'value',type:field.type}]});
+      if (!field.get && !field.set) {
+        if (!field.static) fail('Expected extension property');
+        cls.fields.push({...field,extensionType:receiver.type});
+        continue;
       }
+      // Properties are declared on the extended type. Registering them as
+      // fields on the helper class would conflate same-named static properties.
+      const indices = field.parameters ?? [];
+      const accessor = {static:field.static,generic:[],modifiers:field.modifiers,attributes:field.attributes};
+      if (field.get) addMethod({...accessor,name:'get_' + field.name,result:field.type,body:field.get,
+        refReturn:field.refReturn,readonlyReturn:field.readonlyReturn,parameters:indices});
+      if (field.set) addMethod({...accessor,name:'set_' + field.name,result:'void',body:field.set,
+        parameters:[...indices,{name:'value',type:field.type}]});
     }
     leave();
   }
@@ -285,16 +311,18 @@ export function declarations(p) {
 
   function member(cls) {
     const flags = prefix(cls.name);
-    if (startsType()) return declaration(cls.namespace, flags, cls);
+    const ctor = constructorName(cls.name);
+    if (!ctor && startsType()) return declaration(cls.namespace, flags, cls);
     if (peek() === 'extension' && ['(', '<'].includes(peek(1))) return extensionBlock(cls);
     const event = take('event');
     const isStatic = flags.has('static') || flags.has('const');
-    const ctor = peek() === cls.name && peek(1) === '(';
+    const destructor = take('~');
     const refReturn = flags.has('ref'), readonlyReturn = refReturn && flags.has('readonly');
     let result, name, generic = [], checked = false, explicitInterface;
-    if (ctor || take('~')) {
+    if (ctor || destructor) {
       result = 'void';
       name = (ctor ? '' : '~') + id();
+      if (destructor && (peek() !== '(' || peek(1) !== ')')) fail('Expected empty destructor parameter list');
     } else if (peek() === 'implicit' || peek() === 'explicit') {
       name = next() + ' operator ';
       if (peek() !== 'operator') {
@@ -322,7 +350,7 @@ export function declarations(p) {
         if (!['this','base'].includes(peek())) fail('Expected constructor initializer');
         method.initializer = {target:next(),args:p.args()};
       }
-      method.constraints = constraints();
+      method.constraints = ctor || destructor ? [] : constraints();
       if ((cls.kind === 'interface' || flags.has('abstract') || flags.has('extern') || flags.has('partial')) && take(';'))
         method.body = null;
       else method.body = p.withAsync(flags.has('async'),()=>methodBody(result));
