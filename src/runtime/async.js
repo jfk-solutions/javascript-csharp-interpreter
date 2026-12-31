@@ -14,25 +14,6 @@ import { asyncExceptions } from './async-exceptions.js';
 const suspends = new WeakMap();
 const yielded = Symbol('yield return');
 const endIterator = Symbol('dispose async iterator');
-const protectedControl = new WeakMap();
-function needsHandler(node) {
-  if (!node || typeof node !== 'object') return false;
-  const cached = protectedControl.get(node);
-  if (cached !== undefined) return cached;
-  let required;
-  switch (node.kind) {
-    case 'try': case 'using': required = true; break;
-    case 'throw': required = !node.expr; break;
-    case 'block': required = node.items.some(needsHandler); break;
-    case 'if': required = needsHandler(node.yes) || needsHandler(node.no); break;
-    case 'switch': required = node.sections.some(section=>needsHandler(section.body)); break;
-    case 'foreach': case 'for': case 'while': case 'do': case 'label': case 'checked': case 'unchecked':
-      required = needsHandler(node.body); break;
-    default: return false;
-  }
-  protectedControl.set(node,required);
-  return required;
-}
 const hostFailure = error => error !== endIterator && !(error instanceof Thrown);
 function asynchronous(node) {
   if (!node || typeof node !== 'object') return false;
@@ -82,7 +63,6 @@ export function asyncBody(p, body, locals, enumerating = false) {
   const expression = p.diagnostics ? locatedGenerator(expressionNode) : expressionNode;
   const {evaluate,statement,scope,tick,capture} = p;
   const handlers = asyncExceptions(p,execute,asynchronous,hostFailure);
-  const {caught} = handlers;
 
   function* condition(node,frame) {
     return p.condition(yield* expression(node,frame),frame);
@@ -550,10 +530,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
   }
 
   function* executeNode(node,frame) {
-    if (node.kind === 'throw' && !node.expr && caught.length) throw caught.at(-1);
-    // Keep the active filters and rethrow context through ordinary control
-    // flow even if a nested statement contains no suspension point.
-    if (!asynchronous(node) && !(handlers.active && needsHandler(node))) return statement(node,frame);
+    if (!asynchronous(node)) return statement(node,frame);
     tick();
     const run = child => expression(child,frame);
     switch (node.kind) {
@@ -701,14 +678,14 @@ export function asyncBody(p, body, locals, enumerating = false) {
     // Generator.return() can lose its pending return across a delegated
     // yield* whose finally suspends. A private unwind signal survives those
     // awaits and bypasses script catch blocks, which handle only Thrown.
-    let step = dispose ? iterator.throw(endIterator) : iterator.next();
+    let step = dispose ? handlers.turn(iterator,'throw',endIterator) : handlers.turn(iterator,'next');
     while (!step.done) {
       if (step.value?.[yielded]) return step;
       if (!(step.value instanceof Promise)) throw new TypeError('Expected task');
       let value, method = 'next';
       try { value = await suspended(step.value,p.signal); }
       catch (error) { value = error; method = 'throw'; }
-      step = resume(() => iterator[method](value));
+      step = resume(() => handlers.turn(iterator,method,value));
     }
     return step;
   }

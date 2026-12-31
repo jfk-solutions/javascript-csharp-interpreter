@@ -255,3 +255,60 @@ test('XML serializer rejects untrusted descriptors, writers and members without 
   assert.throws(()=>instance.invoke('BadRoot'),/root type/);
   assert.equal(touched,false);
 });
+
+test('XML byte arrays use Base64 for scalar content and retain explicit numeric lists',async t=>{
+  const instance = await fixture(t,`
+    class Blob { [XmlText(DataType="base64Binary")] public byte[] Bytes; }
+    class Packet {
+      [XmlAttribute("id")] public System.Byte[] Id;
+      [XmlElement("raw",DataType="base64Binary")] public byte[] Data { get; set; }
+      public byte[] Empty;
+      public byte[] Optional;
+      public Blob Nested;
+      [XmlArray("values"),XmlArrayItem("v")] public byte[] Items;
+    }
+  `,`
+    string RoundTrip(string input) {
+      var serializer = new XmlSerializer(typeof(Packet));
+      var packet = (Packet)serializer.Deserialize(new StringReader(input));
+      if (packet.Id[0] != 255 || packet.Data.Length != 3 || packet.Data[1] != 128) return "decode";
+      if (packet.Empty.Length != 0 || packet.Optional != null || packet.Nested.Bytes[1] != 42) return "shape";
+      if (packet.Items.Length != 2 || packet.Items[1] != 254) return "array";
+      using var writer = new StringWriter();
+      serializer.Serialize(writer,packet);
+      var other = (Packet)serializer.Deserialize(new StringReader(writer.ToString()));
+      return other.Data[2] == 255 && other.Empty.Length == 0 ? writer.ToString() : "roundtrip";
+    }
+  `);
+  const result = instance.invoke('RoundTrip',`<Packet xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="/w==">
+    <raw> AI D
+    / </raw><Empty/><Optional xsi:nil="true"/><Nested>ACo=</Nested>
+    <values><v>0</v><v>254</v></values></Packet>`);
+  assert.match(result,/<Packet id="\/w==">/);
+  assert.match(result,/<raw>AID\/<\/raw>/);
+  assert.match(result,/<Nested>ACo=<\/Nested>/);
+  assert.match(result,/<values>\s*<v>0<\/v>\s*<v>254<\/v>\s*<\/values>/);
+  assert.doesNotMatch(result,/Optional/);
+});
+
+test('XML byte arrays reject malformed input, respect limits and never read array getters',async t=>{
+  const instance = await fixture(t,'class Blob { public byte[] Data; }',`
+    bool Invalid(string input) {
+      try { new XmlSerializer(typeof(Blob)).Deserialize(new StringReader(input)); }
+      catch (InvalidOperationException) { return true; }
+      return false;
+    }
+    void Write(byte[] data) {
+      new XmlSerializer(typeof(Blob)).Serialize(new StringWriter(), new Blob {Data=data});
+    }
+  `,{maxSteps:300});
+  for (const raw of ['<other/>','!@#$','AA=A','/w=']) {
+    assert.equal(instance.invoke('Invalid','<Blob><Data>'+raw+'</Data></Blob>'),true);
+  }
+  instance.invoke('Write',[0,255]);
+  assert.throws(()=>instance.invoke('Write',Array(512).fill(0)),/limit/i);
+  let touched = false;
+  const unsafe = Object.defineProperty([],0,{get(){ touched=true; return 42; }});
+  assert.throws(()=>instance.invoke('Write',unsafe),/byte/i);
+  assert.equal(touched,false);
+});

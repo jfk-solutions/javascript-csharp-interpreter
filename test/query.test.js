@@ -159,6 +159,49 @@ test('from remains contextual and incomplete queries are rejected', () => {
   }
 });
 
+test('typed ranges keep query words contextual inside qualified names, generics and tuple labels',()=>{
+  const check = query => parse('class C { object Run() => ' + query + '; }');
+  for (const word of 'from let where join on equals into orderby ascending descending select group by'.split(' ')) {
+    for (const form of [
+      'from WORD x in a select x',
+      'from N.WORD x in a select x',
+      'from List<WORD> x in a select x',
+      'from (int WORD,int other) x in a select x',
+      'from x in a join WORD y in b on x equals y select y',
+      'from x in a from WORD y in b select y'
+    ]) {
+      assert.throws(()=>check(form.replace('WORD',word)),SyntaxError);
+      check(form.replace('WORD','@'+word));
+    }
+  }
+  // A failed attempt at parsing the first from must restore the prior mode.
+  check('from.select + where');
+});
+
+test('range names allow escaped reserved words and non-query contextual identifiers',async ()=>{
+  const check = query => parse('class C { object Run() => ' + query + '; }');
+  for (const name of ['bool','int','object','string','void','event','virtual','base','__arglist']) {
+    assert.throws(()=>check('from '+name+' in a select 1'),SyntaxError);
+    assert.throws(()=>check('from x in a let '+name+'=x select x'),SyntaxError);
+    assert.throws(()=>check('from x in a select x into '+name+' select 1'),SyntaxError);
+    check('from @'+name+' in a select @'+name);
+  }
+  for (const name of ['nint','dynamic','var','nameof','field','record','when'])
+    check('from '+name+' in a select '+name);
+  assert.deepEqual(await run('from int @int in a let @where = @int + 1 select @where',[1,2]),[2,3]);
+});
+
+test('nested lambdas get their own parameter scope while retaining query keyword rules',async ()=>{
+  const check = query => parse('class C { object Run() => ' + query + '; }');
+  assert.throws(()=>check('from x in a select b.Select(n => from n in b select n)'),SyntaxError);
+  assert.throws(()=>check('from x in a select b.Select(n => from where z in b select z)'),SyntaxError);
+  check('from x in a select b.Select((_,_) => from _ in b select _)');
+  assert.deepEqual(await run(`
+    from x in a
+    select b.Select(@where => (from x in b where x >= @where select x).Count()).Sum()
+  `,[1,2],[1,3]),[3,3]);
+});
+
 test('nested queries capture range variables, and each continuation introduces a fresh scope', async () => {
   const rows = await run(`
     from x in a

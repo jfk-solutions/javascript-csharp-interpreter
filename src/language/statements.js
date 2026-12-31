@@ -120,7 +120,8 @@ export function statements(p) {
           const left = peek() === 'nameof' && (followsTuple(',',1) || followsTuple(')',1))
             ? {kind:'call',callee:{kind:'name',name:id()},args:p.args()}
             : expression();
-          const byRef = left.kind === 'conditional' && left.yes.op === 'ref' && left.no.op === 'ref';
+          const byRef = left.kind === 'conditional' && left.yes.op === 'ref' && left.no.op === 'ref'
+            || left.kind === 'assign' && left.op === '=' && left.right.op === 'ref';
           if (!['name','member','index','call','pointer'].includes(left.kind) &&
               !(left.kind === 'unary' && left.op === '*') && !byRef)
             fail('Expected deconstruction target');

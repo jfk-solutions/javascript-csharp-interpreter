@@ -577,7 +577,7 @@ function mergeParameterDetails(target,part,prepend = false) {
 }
 
 export function mergePartials(classes) {
-  const partials = new Map();
+  const partials = new Map(), aliases = new WeakMap();
   const merged = classes.filter(cls => {
     if (!cls.partial) return true;
     const key = JSON.stringify([cls.fileLocal && cls.sourcePath,cls.namespace,cls.declaringType,cls.declaringArities,cls.name,cls.generic.length]);
@@ -598,8 +598,9 @@ export function mergePartials(classes) {
   });
   for (const cls of partials.values()) {
     cls.constraints = uniqueConstraints(cls.constraints);
-    cls.fields = combineMembers(cls.fields, field => field.get || field.set || field.add || field.remove);
-    cls.methods = combineMembers(cls.methods, method => method.body);
+    const signature = member=>partialSignature(member,cls,aliases);
+    cls.fields = combineMembers(cls.fields,signature,field => field.get || field.set || field.add || field.remove);
+    cls.methods = combineMembers(cls.methods,signature,method => method.body);
   }
   return merged;
 }
@@ -620,11 +621,53 @@ function mergeAttributes(target,source) {
     target.attributes = [...source.attributes,...(target.attributes ?? [])];
 }
 
-function combineMembers(members, hasBody) {
+// C# predefined type spellings for matching partial declarations. Keep
+// unqualified names such as Int32 available to user-defined types.
+const predefined = new Map([
+  ['System.Boolean','bool'],['System.Char','char'],['System.String','string'],
+  ['System.Byte','byte'],['System.SByte','sbyte'],['System.Int16','short'],['System.UInt16','ushort'],
+  ['System.Int32','int'],['System.UInt32','uint'],['System.Int64','long'],['System.UInt64','ulong'],
+  ['System.IntPtr','nint'],['System.UIntPtr','nuint'],['System.Single','float'],['System.Double','double'],
+  ['System.Decimal','decimal'],['System.Object','object'],['dynamic','object']
+]);
+
+const typeToken = /([\p{L}\p{N}\p{M}\p{Pc}.]+|\[,*\])(\??)/gu;
+
+function partialSignature(member,owner,aliases) {
+  const usings = member.lexical?.usings ?? owner.usings;
+  let imports = aliases.get(usings);
+  if (!imports && usings) {
+    aliases.set(usings,imports = new Map());
+    for (const u of usings) if (u.alias) imports.set(u.alias,u.name);
+  }
+  // Remove annotations on known reference types, preserving nullable values.
+  const token = (_,name,nullable)=>{
+    if (name[0] === '[') return name;
+    const position = member.generic?.indexOf(name);
+    if (position >= 0) return '$' + position + nullable;
+    if (imports?.size) {
+      const root = name.split('.',1)[0];
+      if (imports.has(root)) name = imports.get(root) + name.slice(root.length);
+    }
+    const normalized = predefined.get(name) ?? name;
+    return normalized === 'string' || normalized === 'object' ? normalized : normalized + nullable;
+  };
+  const types = member.parameters?.map(p=>[p.type.replace(typeToken,token),p.modifier]);
+  return JSON.stringify([member.name,member.generic?.length,types]);
+}
+
+function partialConstraints(member,implementation) {
+  const names = new Map(member.generic.map((name,i)=>[name,implementation.generic[i]]));
+  return member.constraints.map(({parameter,types})=>({
+    parameter:names.get(parameter) ?? parameter,
+    types:types.map(type=>type.replace(typeToken,(_,name,nullable)=>(names.get(name) ?? name) + nullable))
+  }));
+}
+
+function combineMembers(members,signature,hasBody) {
   if (!members.some(m => m.partial)) return members;
   // An extern declaration is the implementing part even without a body.
   const implemented = m => hasBody(m) || m.modifiers?.includes('extern');
-  const signature = m => JSON.stringify([m.name,m.generic?.length,m.parameters?.map(p => [p.type,p.modifier])]);
   const implementations = new Map(members.filter(m => m.partial && implemented(m)).map(m=>[signature(m),m]));
   return members.filter(member=>{
     if (!member.partial || implemented(member)) return true;
@@ -641,12 +684,13 @@ function combineMembers(members, hasBody) {
     // implementing parameter names for references inside its body.
     member.parameters?.forEach((parameter,i)=>{
       const target = implementation.parameters[i];
+      if (target.name !== parameter.name) target.definitionName = parameter.name;
       target.init = parameter.init;
       mergeAttributes(target,parameter);
     });
     mergeParameterDetails(implementation,member,true);
     if (member.constraints?.length)
-      implementation.constraints = uniqueConstraints([...member.constraints,...implementation.constraints]);
+      implementation.constraints = uniqueConstraints([...partialConstraints(member,implementation),...implementation.constraints]);
     return false;
   });
 }

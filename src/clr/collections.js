@@ -4,7 +4,8 @@ import { inferOutType, isReference } from '../runtime/references.js';
 import { Thrown } from '../runtime/errors.js';
 import { stringComparerKey } from './system/strings.js';
 import { simple, typeArguments } from '../runtime/types.js';
-import { scalarType } from '../runtime/generics.js';
+import { delegateSignature, scalarType } from '../runtime/generics.js';
+import { projectionType } from '../runtime/lambdas.js';
 import { aliasBoxes, boxedAt, markBox } from '../runtime/boxing.js';
 import { genericMethod, withCallContext } from '../runtime/host.js';
 import { decimalOp, isDecimal } from '../decimal.js';
@@ -812,10 +813,19 @@ export function collections(runtime) {
       listEnumerators.set(iterator,hint);
       return iterator;
     }
-    function callback(fn) {
+    function callback(fn,output) {
       if (fn == null) fail('ArgumentNullException', 'Missing callback');
       if (typeof fn !== 'function') throw new TypeError('Expected callback');
-      if (boxed && runtime.typedLambda) return (item,index) => runtime.typedLambda(fn,typeAt(index) ?? element)(item);
+      if ((boxed || output) && runtime.typedLambda) {
+        // The declared parameter selects overloads. Its per-element box only
+        // affects runtime type checks and the metadata of projected values.
+        const box = {};
+        const invoke = runtime.typedLambda(fn,{declared:element,box,output});
+        return (item,index) => {
+          box.type = typeAt(index);
+          return invoke(item);
+        };
+      }
       const invoke = runtime.typedLambda?.(fn, element) ?? fn;
       return item => invoke(item);
     }
@@ -879,13 +889,15 @@ export function collections(runtime) {
       } else value.splice(index,count);
       state.version++;
     }
-    function typedList(capacity,output = element) {
-      const result = list([], legacyLists.has(value), identity, capacity);
+    function tagList(result,output) {
       if (output) {
-        Object.defineProperty(result, Symbol.for('csharp.elementType'), {value: output});
+        Object.defineProperty(result,elementType,{value:output});
         runtime.tag?.(result, 'List<' + output + '>', 'List');
       }
       return result;
+    }
+    function typedList(capacity) {
+      return tagList(list([],legacyLists.has(value),identity,capacity),element);
     }
     function getRange(index, count) {
       const end = range(value.length, index, count);
@@ -972,19 +984,26 @@ export function collections(runtime) {
         return copyTo(value, args[0], args[1] ?? 0);
       },
       ConvertAll: contextual((result,hints,converter) => {
-        const convert = callback(converter);
-        const selector = hints[0]?.selector;
-        const output = result.types?.[0] ?? (selector === 'identity' ? element : selector);
-        const converted = typedList(value.length,output ?? null);
-        if (output) result.type = 'List<' + output + '>';
+        const projected = {};
+        const convert = callback(converter,projected);
+        const hint = hints[0];
+        const selector = hint?.selector;
+        // Infer TOutput without running a user callback on an empty list.
+        let output = result.types?.[0] ?? (selector === 'identity' ? element : selector) ??
+          delegateSignature(hint?.type,runtime.lookupType,hint?.lambdaOwner)?.result ??
+          projectionType(converter,element);
+        const converted = list([],legacyLists.has(value),identity,value.length);
         let index = 0;
         for (const item of iterate(value,tick)) {
-          converted.push(copyValue(convert(copy(item),index),output));
+          const convertedItem = convert(copy(item),index);
+          output ??= projected.declared;
+          converted.push(copyValue(convertedItem,projected.declared ?? output));
           if (['object','dynamic'].includes(simple(output)))
-            markBox(converted,index,selector === 'identity' ? typeAt(index) ?? element : selector);
+            markBox(converted,index,projected.type ?? (selector === 'identity' ? typeAt(index) ?? element : selector));
           index++;
         }
-        return converted;
+        if (output) result.type = 'List<' + output + '>';
+        return tagList(converted,output);
       }),
       AsReadOnly() {
         const view = new Proxy(value, {set: () => false, deleteProperty: () => false});

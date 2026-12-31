@@ -198,6 +198,8 @@ try {
 
 The parser translates query clauses to method calls and lambdas. The [reference cases](test/parity/QueryExpressions.cs) also cover multiple `from` clauses, joins, group joins, `group … by` and continuations with `into`.
 
+An empty source still carries type information. For example, `(from n in Enumerable.Empty<int>() let next = n + 1 select next).DefaultIfEmpty().Single()` returns `0`. The interpreter infers the projected type without calling the selector. The [empty query tests](test/parity/EmptyQueries.cs) cover joins, group keys, captured variables and nullable numbers.
+
 ## Pass objects and classes from JavaScript
 
 ```js
@@ -465,9 +467,13 @@ Lambda calls evaluate arguments in source order. The declared delegate supplies 
 
 The parser keeps the ordered parameter names in `generic`. When a type or method declares variance or generic parameter attributes, `genericParameters` also provides each parameter's name, attributes and variance. Lambda nodes distinguish `delegate { }` from `delegate() { }` with `omittedParameters`.
 
-Generic calls can infer delegate results from script method groups and calls inside lambdas. For example, given `string Label(int n)` and `R Map<T,R>(T value, Func<T,R> f)`, both `Map(3, Label)` and `Map(3, n => Label(n))` infer `string`. The interpreter inspects signatures without invoking the projection during inference. The [inference fixtures](test/parity/LambdaInference.cs) include overloaded methods, chained projections and common string and math operations. Calls with `ref` or `out` arguments inside a lambda may still require explicit type arguments.
+Generic calls can infer delegate results from script method groups and calls inside lambdas. For example, given `string Label(int n)` and `R Map<T,R>(T value, Func<T,R> f)`, both `Map(3, Label)` and `Map(3, n => Label(n))` infer `string`. The interpreter inspects signatures without invoking the projection during inference. The [inference fixtures](test/parity/LambdaInference.cs) include overloaded methods, chained projections and common string and math operations. The [overload tests](test/overloads.test.js) also cover calls with `ref`, `in` and `out var` inside lambdas.
+
+For partial methods, constructors and indexers, named arguments use the parameter names from the defining declaration. If the implementation uses a different name, the merged parameter exposes both `definitionName` and the implementation's `name`.
 
 ### XML data
+
+The serializer reads and writes `byte[]` as Base64 in XML elements, attributes and text. Explicit `[XmlArray]` mappings use numeric items.
 
 `XmlSerializer.Deserialize` uses the declared script type and its public writable members. It supports nested data objects, scalar fields and repeated `[XmlElement]` entries in arrays or `List<T>`. Use `[XmlArray("Items"), XmlArrayItem("Item")]` for a wrapper containing repeated elements of the declared item type. Load `System.Collections.Generic` to use lists. The serializer invokes script constructors and setters under the execution budget. It rejects DTDs, dynamic `xsi:type` selection, paths and foreign readers.
 
@@ -500,7 +506,7 @@ try {
 
 Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs. The interpreter captures the iterable once. Each session gets its own index, released on disposal. There is no operating system fallback.
 
-Use `File.ReadLines` to enumerate lines lazily or `File.ReadAllLines` for a string array. `File.ReadAllBytes` returns a fresh UTF-8 byte array. `File.OpenRead` and `FileInfo.OpenRead` open independent read-only streams. All five operations require mounted text content.
+Use `File.ReadLines` to enumerate lines lazily or `File.ReadAllLines` for a string array. `File.ReadAllBytes` returns a fresh UTF-8 byte array. `File.OpenRead` and `FileInfo.OpenRead` open independent read-only streams. Use `new StreamReader(path)`, `File.OpenText(path)` or `FileInfo.OpenText()` to read text. All these operations require mounted text content.
 
 ```js
 import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
@@ -549,7 +555,7 @@ Stream readers and writers accept a `MemoryStream` created in the same interpret
 - Regex supports named captures and replacement strings such as `${name}`. Lookarounds, balancing groups and pattern backreferences are unavailable.
 - The package supplies no native filesystem, socket or process access. The [virtual files example](examples/virtual-files.js) also supports hosts that register individual globals.
 - Default equality in `Dictionary<object,T>`, `HashSet<object>` and LINQ set operations distinguishes boxed values such as `1` and `1L`. JavaScript hosts receive iterables for these object-keyed collections because a native `Map` or `Set` would merge the two numeric values. The dictionary yields key-value pairs.
-- Synchronous exception filters run before stack unwinding. Filters across asynchronous suspension points have partial support.
+- Exception filters run before synchronous cleanup, including inside synchronous helpers called by async methods. An awaited cleanup can finish before the outer filter runs. The [ordering tests](test/async-exceptions.test.js) cover nested calls and concurrent invocations.
 
 ## Performance measurements
 

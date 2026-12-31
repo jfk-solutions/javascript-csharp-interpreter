@@ -119,8 +119,14 @@ export function delegateSignature(type,lookupType,owner) {
   }
 }
 
+function outCall(expr) {
+  if (expr?.kind === 'unary' && expr.op === '!') expr = expr.arg;
+  if (expr?.kind === 'call' && expr.args.some(arg=>arg.kind === 'out')) return expr;
+}
+
 // Infer only from syntax and parameter types. Never execute a lambda, a host
 // getter or an arbitrary conversion to decide which overload to invoke.
+const captured = Symbol('captured locals');
 function expressionType(node,params,tick,scope,isType) {
   if (!node) return;
   tick();
@@ -128,12 +134,30 @@ function expressionType(node,params,tick,scope,isType) {
   switch (node.kind) {
     case 'literal': return node.numericType ?? scalarType(node.value);
     case 'interpolate': return 'string';
-    case 'name': return params.get(node.name);
+    case 'name': {
+      if (params.has(node.name)) return params.get(node.name);
+      for (let frame=params.get(captured);frame;frame=frame.parent) {
+        tick();
+        const slot = frame.bindings.get(node.name);
+        if (slot) return slot.type === 'var' ? undefined : slot.type;
+      }
+      break;
+    }
+    // Keep heterogeneous range variables distinct across transparent rows.
+    case 'array': {
+      if (!node.queryRow) break;
+      const fields = node.items.map(read);
+      if (fields.reduce((n,t)=>n+(t?.length ?? 0),0)>1000000)
+        throw new RangeError('Query row type limit');
+      return '#row<'+fields.join(',')+'>';
+    }
     case 'new': case 'cast': case 'default': return node.name;
     case 'is': return 'bool';
     case 'typeof': return 'Type';
     case 'unary': return node.op === '!' ? 'bool' : read(node.arg);
     case 'conditional': {
+      const call = outCall(node.test);
+      if (call) read(call);
       const yes = read(node.yes), no = read(node.no);
       if (yes && no) return bestBound(new Set([yes,no]));
       break;
@@ -145,6 +169,7 @@ function expressionType(node,params,tick,scope,isType) {
     }
     case 'index': {
       const owner = read(node.target);
+      if (owner?.startsWith('#row<')) return typeArguments(owner)[node.args[0].value] || undefined;
       if (owner === 'string') return 'char';
       if (owner?.endsWith(']')) return owner.replace(/\[,*\]$/,'');
       if (owner && ['List','IList','IReadOnlyList'].includes(simple(owner))) return typeArguments(owner)[0];
@@ -153,13 +178,14 @@ function expressionType(node,params,tick,scope,isType) {
     }
     case 'member': {
       const owner = read(node.target);
+      if (owner && node.name === 'Key' && simple(owner) === 'IGrouping') return typeArguments(owner)[0];
       if (owner && node.name === 'Length' && (owner === 'string' || owner.endsWith(']'))) return 'int';
       if (owner && node.name === 'Count' && (sequenceInterfaces.get('IEnumerable').has(simple(owner)) ||
           dictionaries.has(simple(owner)))) return 'int';
       break;
     }
     case 'call': {
-      const result = isType?.lambdaCall?.(node,read,scope,isType);
+      const result = isType?.lambdaCall?.(node,read,scope,isType,params);
       if (result) return result;
       if (node.callee?.kind === 'member' && node.callee.name === 'ToString') return 'string';
       break;
@@ -168,18 +194,29 @@ function expressionType(node,params,tick,scope,isType) {
       if (['==','!=','<','>','<=','>=','&&','||'].includes(node.op)) return 'bool';
       const left = read(node.left), right = read(node.right);
       if (node.op === '+' && (left === 'string' || right === 'string')) return 'string';
-      if (!widening.has(left) || !widening.has(right)) return;
-      if (['double','float','decimal'].some(t=>t === left || t === right))
-        return bestBound(new Set([left,right]));
-      return promotion(node.op,left,right,node.left,node.right);
+      if (node.op === '??') {
+        if (!left?.endsWith('?')) return left;
+        if (right) return bestBound(new Set([left.slice(0,-1),right]));
+        return;
+      }
+      const a = left?.replace(/\?$/,''), b = right?.replace(/\?$/,'');
+      if (!widening.has(a) || !widening.has(b)) return;
+      const result = ['double','float','decimal'].some(t=>t === a || t === b)
+        ? bestBound(new Set([a,b])) : promotion(node.op,a,b,node.left,node.right);
+      return result && (left !== a || right !== b) ? result+'?' : result;
     }
   }
 }
 
-export function lambdaOutput(lambda,args,tick,owner,isType) {
+export function lambdaOutput(lambda,args,tick,owner,isType,locals) {
   if (lambda.result) return canonical(lambda.result);
   const inputs = new Map(lambda.params.map((name,i)=>[name,lambda.types?.[i] ?? args[i]]));
+  if (locals) inputs.set(captured,locals);
   const results = new Set();
+  function outDeclarations(expr,scope) {
+    const call = outCall(expr);
+    if (call) expressionType(call,scope,tick,owner,isType);
+  }
   function visit(node,scope) {
     if (!node) return;
     tick();
@@ -189,8 +226,14 @@ export function lambdaOutput(lambda,args,tick,owner,isType) {
         for (const item of node.items) visit(item,inner);
         break;
       }
-      case 'if': visit(node.yes,scope); visit(node.no,scope); break;
+      case 'if':
+        outDeclarations(node.test,scope);
+        visit(node.yes,scope);
+        visit(node.no,scope);
+        break;
+      case 'expr': outDeclarations(node.expr,scope); break;
       case 'var':
+        if (node.type !== 'var') outDeclarations(node.init,scope);
         scope.set(node.name,node.type === 'var' ? expressionType(node.init,scope,tick,owner,isType) : node.type);
         break;
       case 'return': {
@@ -378,7 +421,7 @@ export function generics(tick,declaring) {
     const rest = template.parameters[last]?.modifier === 'params';
     for (let i=0;i<values.length;i++) {
       const arg = values[i];
-      const param = names?.[i] ? template.parameters.find(p=>p.name === names[i])
+      const param = names?.[i] ? template.parameters.find(p=>(p.definitionName ?? p.name) === names[i])
         : template.parameters[rest ? Math.min(i,last) : i];
       if (!param) continue;
       let formal = param.type;

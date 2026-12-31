@@ -14,7 +14,8 @@ const fixtures = [
   'DecimalArithmetic', 'DecimalConversions', 'DecimalFormatting',
   'UserConversions', 'GenericConstraints', 'StructValues', 'ExtensionMembers', 'ConditionalOperators',
   'NullableOperators', 'QueryExpressions', 'Tuples', 'References', 'Deconstruction', 'Dispatch', 'Patterns',
-  'Boxing', 'HotLoops', 'OverloadSelection', 'IndexersAndKeys', 'NaturalLambdas', 'LambdaInference'
+  'Boxing', 'HotLoops', 'OverloadSelection', 'IndexersAndKeys', 'NaturalLambdas', 'LambdaInference',
+  'EmptyQueries'
 ];
 for (const fixture of fixtures) {
   describe('.NET 11 parity for ' + fixture, async () => {

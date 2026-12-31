@@ -4,6 +4,7 @@ import { xml } from './xml.js';
 import { isStringWriter } from './string-writer.js';
 import { deserializeXml } from './xml-deserialize.js';
 import { simple } from '../runtime/types.js';
+import { byteCodec } from './system/byte-codec.js';
 
 const itemNames = new Map(Object.entries({
   bool:'boolean', byte:'unsignedByte', sbyte:'byte', ushort:'unsignedShort',
@@ -25,6 +26,7 @@ function scalar(value) {
 export function xmlSerializer(context) {
   const {tick,scriptType,descriptorType,lookupType,member} = context;
   const {XElement,XAttribute} = xml(context).classes;
+  const {ToBase64String,FromBase64String} = byteCodec(tick);
   const schemas = new WeakMap();
 
   // Read only literal names from the declaration, never execute attribute arguments.
@@ -39,9 +41,20 @@ export function xmlSerializer(context) {
     }
     return result;
   }
-  function xmlName(annotation,fallback,itemType) {
+  function xmlName(annotation,fallback,itemType,binary=false) {
     if (!annotation?.args.length) return fallback;
     let args = annotation.args;
+    if (binary) {
+      let specified = false;
+      args = args.filter(arg=>{
+        if (arg.kind !== 'assign' || arg.op !== '=' || arg.left.kind !== 'name' || arg.left.name !== 'DataType') return true;
+        if (specified || arg.right.kind !== 'literal' || arg.right.value !== 'base64Binary')
+          invalid('Expected XML base64Binary data');
+        specified = true;
+        return false;
+      });
+      if (!args.length) return fallback;
+    }
     // A literal typeof(T) may repeat the declared item type, but cannot
     // select a different constructor or enable polymorphic binding.
     if (itemType) {
@@ -73,11 +86,7 @@ export function xmlSerializer(context) {
       return;
     }
     if (/[<>\[\]]/.test(itemType)) invalid('Nested XML collection types are unsupported');
-    // Plain byte[] uses a base64 encoding in .NET. It cannot be treated as
-    // a sequence of numeric elements without explicit collection annotations.
     const short = simple(itemType);
-    if (array && short === 'byte' && !wrapper && !item && !element)
-      invalid('An XML byte array requires a collection annotation');
     return {type,array,itemType,wrapped:!element,
       itemName:xmlName(item,itemNames.get(short) ?? short,itemType)};
   }
@@ -100,10 +109,13 @@ export function xmlSerializer(context) {
         const element = attribute(field,'XmlElement');
         const wrapper = attribute(field,'XmlArray'), item = attribute(field,'XmlArrayItem');
         if ([attr,text,element,wrapper || item].filter(Boolean).length > 1) invalid('Conflicting XML annotations');
-        const collection = collectionShape(field,wrapper,item,element);
+        // byte[] is an XML scalar unless the declaration requests array elements.
+        const binary = !wrapper && !item && /^(?:byte|(?:System\.)?Byte)\[\]\??$/.test(field.type);
+        const collection = !binary && collectionShape(field,wrapper,item,element);
         const setter = field.accessors?.set;
         const writable = !field.accessors || setter && !setter.modifiers.some(m=>['private','protected','internal'].includes(m));
-        fields.set(field.name,{key:field.name,name:xmlName(attr ?? element ?? wrapper,field.name),attr,text,collection,
+        const name = xmlName(attr ?? element ?? wrapper ?? (binary ? text : undefined),field.name,undefined,binary);
+        fields.set(field.name,{key:field.name,name,attr,text,collection,binary,
           type:field.type,owner,writable});
       }
     }
@@ -132,8 +144,10 @@ export function xmlSerializer(context) {
       active.add(item);
       for (const field of schema(cls).fields) {
         tick();
-        const data = member(item,field.key).get();
-        if (data == null) continue;
+        const value = member(item,field.key).get();
+        if (value == null) continue;
+        if (field.binary && !Array.isArray(value)) invalid('Expected XML byte array data');
+        const data = field.binary ? ToBase64String(value) : value;
         if (field.attr) node.Add(XAttribute(charge(field.name),charge(scalar(data))));
         else if (field.text) node.Add(charge(scalar(data)));
         else if (field.collection) {
@@ -161,7 +175,7 @@ export function xmlSerializer(context) {
     if (!cls || typeof cls !== 'object' || !['class','struct','record'].includes(cls.kind))
       invalid('Expected a script type for XML serialization');
     return Object.freeze({
-      Deserialize:reader=>deserializeXml(context,schema,cls,reader),
+      Deserialize:reader=>deserializeXml(context,schema,cls,reader,FromBase64String),
       Serialize(writer,value) {
         if (!isStringWriter(writer,context)) invalid('Expected a local StringWriter');
         if (scriptType(value) !== cls) invalid('Incorrect XML root type');

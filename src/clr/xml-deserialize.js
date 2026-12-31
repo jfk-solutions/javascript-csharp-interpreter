@@ -37,24 +37,25 @@ function primitive(text,type) {
   invalid('Invalid or unsupported XML scalar for '+type);
 }
 
-export function deserializeXml(context,schema,cls,reader) {
+export function deserializeXml(context,schema,cls,reader,decodeBase64) {
   const {tick,constructScript,lookupType,member} = context;
   const source = readLocalText(reader,context);
   if (source === undefined) invalid('Expected a local StringReader or StreamReader');
   const text = new WeakMap();
-  function bind(node,declared,owner,depth) {
+  function bind(node,declared,owner,depth,binary=false) {
     tick();
     const type = declared.replace(/\?$/,'');
     if (node.Attribute(xsi+'type')) invalid('Polymorphic XML type annotations are unsupported');
-    const nested = lookupType(type,owner);
+    const nested = !binary && lookupType(type,owner);
     const nil = node.Attribute(xsi+'nil')?.Value;
     if (nil === 'true' || nil === '1') {
-      if (declared.endsWith('?') || simple(type) === 'string' || nested?.kind === 'class') return null;
+      if (binary || declared.endsWith('?') || simple(type) === 'string' || nested?.kind === 'class') return null;
       invalid('Unexpected null XML value');
     }
     if (nested) return visit(node,nested,depth+1);
     if (node.Elements().length) invalid('Expected scalar XML content');
-    return primitive(text.get(node) ?? '',type);
+    const raw = text.get(node) ?? '';
+    return binary ? decodeBase64(raw) : primitive(raw,type);
   }
   function collection(nodes,field,depth) {
     const {type,array,itemType,itemName,wrapped} = field.collection;
@@ -101,7 +102,7 @@ export function deserializeXml(context,schema,cls,reader) {
       if (field.attr || field.text) {
         const raw = field.attr ? node.Attribute(field.name)?.Value : text.get(node);
         if (raw === undefined) continue;
-        value = primitive(raw,field.type.replace(/\?$/,''));
+        value = field.binary ? decodeBase64(raw) : primitive(raw,field.type.replace(/\?$/,''));
       } else {
         const nodes = children.get(field.name);
         if (!nodes) continue;
@@ -109,7 +110,7 @@ export function deserializeXml(context,schema,cls,reader) {
         if (field.collection) value = collection(nodes,field,depth);
         else {
           if (nodes.length !== 1) invalid('Duplicate XML member '+field.name);
-          value = bind(nodes[0],field.type,field.owner,depth);
+          value = bind(nodes[0],field.type,field.owner,depth,field.binary);
         }
       }
       const target = member(dto,field.key);

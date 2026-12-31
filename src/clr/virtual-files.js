@@ -2,6 +2,7 @@ import { Thrown, makeException } from '../runtime/errors.js';
 import { SearchOption, searchFiles } from './file-search.js';
 import { memoryStream } from './memory-stream.js';
 import { stringReader } from './string-reader.js';
+import { streamText } from './stream-text.js';
 import { deferred } from './sequence.js';
 
 // A virtual path never reaches an operating system API. Both slash styles
@@ -23,6 +24,7 @@ function dataAt(array,index) {
 export function virtualFiles(entries,context = {}) {
   const {tick = () => {},tag} = context;
   const openVirtualFile = context.openVirtualFile ?? memoryStream(context).readOnlyFile;
+  const openVirtualReader = context.openVirtualReader ?? streamText(context).classes.StreamReader;
   const reader = stringReader(context);
   const files = new Map(), directories = new Map(), encoded = new Map();
   let pathSize = 0;
@@ -126,6 +128,16 @@ export function virtualFiles(entries,context = {}) {
     const full = resolve(path);
     return openVirtualFile(full,fileBytes(full));
   }
+  function openText(path,...options) {
+    // Unlike the stream overload, the path constructor owns the handle.
+    if (options.length > 3 || (typeof options[0] === 'boolean' && options.length !== 1))
+      throw new TypeError('Expected path, optional encoding, BOM detection and buffer size');
+    if (options[0] === null)
+      throw new Thrown(makeException('ArgumentNullException','Missing encoding.',null,'encoding'));
+    const handle = openRead(path);
+    try { return openVirtualReader(handle,...options); }
+    catch (error) { handle.Dispose(); throw error; }
+  }
   function* lines(path) {
     const source = reader(content(path));
     try {
@@ -136,6 +148,7 @@ export function virtualFiles(entries,context = {}) {
     Exists: path => exists(files,path),
     ReadAllText:path=>content(resolve(path)),
     OpenRead:openRead,
+    OpenText:path=>openText(path),
     ReadAllBytes(path) {
       // Streams may share the private UTF-8 storage. Script arrays never do.
       const source = fileBytes(resolve(path));
@@ -229,6 +242,7 @@ export function virtualFiles(entries,context = {}) {
     } else {
       result.DirectoryName = Path.GetDirectoryName(FullName);
       result.OpenRead = ()=>openRead(FullName);
+      result.OpenText = ()=>openText(FullName);
       Object.defineProperties(result,{
         Directory:{get:()=>Directory.GetParent(FullName)},
         Length:{get:()=>fileBytes(FullName).length}
@@ -251,5 +265,5 @@ export function virtualFiles(entries,context = {}) {
     if (extra.length) throw new TypeError('Expected path, FileMode.Open and FileAccess.Read');
     return openRead(path);
   }
-  return {File,Path,Directory,DirectoryInfo,FileInfo,FileAttributes,SearchOption,FileStream,FileAccess,FileMode};
+  return {File,Path,Directory,DirectoryInfo,FileInfo,FileAttributes,SearchOption,FileStream,FileAccess,FileMode,openText};
 }

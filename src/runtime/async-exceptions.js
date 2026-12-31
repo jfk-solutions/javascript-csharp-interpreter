@@ -1,42 +1,37 @@
 import { Thrown } from './errors.js';
 
-// Each suspended invocation needs its own handler chain. A filter may call
-// another script method, so the chain must never be shared across invocations.
+// Share the filter search with synchronous helpers, while keeping the
+// invocation's stack private across suspension and nested async calls.
 export function asyncExceptions(p,execute,asynchronous,hostFailure) {
-  const caught = [];
-  let region;
+  const {state,turn,pushRegion,search:searchHandlers} = p.asyncHandlerScope();
 
   function search(error) {
     if (!(error instanceof Thrown)) return;
-    for (let current = region; current; current = current.outer) {
-      if (current.error === error) break;
-      current.error = error;
-      current.selected = p.selectCatch(current.node,current.frame,error);
-      if (current.selected) break;
-    }
+    const fatal = searchHandlers(error);
+    if (fatal) throw fatal;
   }
 
   // An await in cleanup changes how C# lowers the protected body. The
   // exception is saved, cleanup is awaited and only then is it rethrown.
   function suspendSearch() {
-    const saved = region;
-    region = undefined;
-    return () => { region = saved; };
+    const saved = state.region;
+    state.region = undefined;
+    return () => { state.region = saved; };
   }
 
   function* protect(node,frame) {
     if (!node.catches.length) return yield* execute(node.body,frame);
-    const current = region = {node,frame,outer:region};
+    const current = pushRegion(node,frame);
     try {
       return yield* execute(node.body,frame);
     } catch (error) {
       search(error);
       if (current.error !== error || !current.selected) throw error;
-    } finally { region = current.outer; }
+    } finally { state.region = current.outer; }
     const {clause,frame:handler} = current.selected;
-    caught.push(current.error);
+    state.caught.push(current.error);
     try { return yield* execute(clause.body,handler); }
-    finally { caught.pop(); }
+    finally { state.caught.pop(); }
   }
 
   function* handle(node,frame) {
@@ -59,5 +54,5 @@ export function asyncExceptions(p,execute,asynchronous,hostFailure) {
     }
   }
 
-  return {handle,search,suspendSearch,caught,get active() { return !!region || !!caught.length; }};
+  return {handle,search,suspendSearch,turn};
 }

@@ -6,6 +6,49 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('ref locals and ref returns include the entire unparenthesized conditional', () => {
+  const instance = script(`
+    int[] cells = { 2, 4 };
+    ref int Pick(bool first) { return ref first ? ref cells[0] : ref cells[1]; }
+    int Run(bool first) {
+      ref int Local() => ref first ? ref cells[0] : ref cells[1];
+      ref int chosen = ref first ? ref cells[0] : ref cells[1];
+      ref readonly int other = ref first ? ref cells[1] : ref cells[0];
+      chosen++;
+      Pick(first)++;
+      Local()++;
+      return chosen * 10 + other;
+    }`);
+  assert.equal(instance.invoke('Run',true),54);
+  assert.equal(instance.invoke('Run',false),75);
+});
+
+test('chained ref assignments yield a location and evaluate each index only once', () => {
+  const instance = script(`
+    int Run() {
+      int[] cells = { 2, 4, 6 };
+      int index = 1;
+      ref int first = ref cells[0];
+      ref int second = ref first = ref cells[index++];
+      first = ref cells[2];
+      second++;
+      return cells[0] * 1000 + cells[1] * 100 + cells[2] * 10 + index;
+    }`);
+  assert.equal(instance.invoke('Run'),2562);
+});
+
+test('deconstruction captures each ref assignment destination before later rebindings', () => {
+  const instance = script(`
+    int Run() {
+      int a = 1, b = 2, c = 3;
+      ref int alias = ref a;
+      ((alias = ref b), int n, (alias = ref c)) = (4, 5, 6);
+      alias++;
+      return a * 1000 + b * 100 + c * 10 + n;
+    }`);
+  assert.equal(instance.invoke('Run'),1475);
+});
+
 test('using accepts overloaded multiplication and a query returning a disposable resource', () => {
   const released = [];
   const instance = new CSharpInterpreter({globals:{Log:n=>released.push(n)}}).create(`

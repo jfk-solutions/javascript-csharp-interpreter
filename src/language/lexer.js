@@ -75,25 +75,67 @@ function symbol(name, index) {
 // Validate #line's two grammars. Paths are metadata, so keep slashes inside
 // the quoted path intact and never resolve it against the host file system.
 function lineDirective(rest, index) {
-  const end = index + rest.length;
-  const start = end - rest.trimStart().length;
-  const simple = /^\s+(?:(?:default|hidden)(?!\ufeff)|(\d+)(?:\s+"[^"]*")?)/.exec(rest);
-  if (simple) {
-    if (simple[1] && (+simple[1] < 1 || +simple[1] > 2147483647)) invalid('Invalid #line number', start);
-    const extra = rest.slice(simple[0].length).trimStart();
-    if (extra && !extra.startsWith('//')) invalid('Unexpected #line argument', end - extra.length);
-    return;
+  let at = 0;
+  function space(required = false) {
+    const from = at;
+    while (at < rest.length && horizontal.test(rest[at])) at++;
+    // Missing arguments are diagnosed at the end of the directive, even
+    // if a trailing comment occupies the rest of the line.
+    if (rest.startsWith('//', at)) at = rest.length;
+    if (required && at === from && at < rest.length) invalid('Expected whitespace in #line', index + at);
   }
-  const span = /^\s+\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*-\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)(?:\s+(\d+))?\s+"[^"]*"\s*(?:\/\/.*)?$/d.exec(rest);
-  if (!span) invalid('Invalid #line directive', start);
-  const [, first, col, last, lastCol] = span.map(Number);
-  const limits = [16707565, 65536, 16707565, 65536, 65536];
-  for (let n = 1; n < span.length; n++) {
-    if (span[n] && (+span[n] < 1 || +span[n] > limits[n - 1]))
-      invalid('Invalid #line span', index + span.indices[n][0]);
+  function expect(char) {
+    space();
+    if (rest[at] !== char) invalid('Expected ' + char + ' in #line span', index + at);
+    at++;
   }
-  if (last < first || (first === last && lastCol < col))
-    invalid('Invalid #line span', index + rest.lastIndexOf('(', span.indices[3][0]));
+  function positive(max) {
+    space();
+    const digits = match(/\d+/y, rest, at);
+    if (!digits || +digits < 1 || +digits > max) invalid('Invalid #line number', index + at);
+    at += digits.length;
+    return +digits;
+  }
+  function point() {
+    expect('(');
+    const start = index + at - 1;
+    const line = positive(16707565);
+    expect(',');
+    const column = positive(65536);
+    expect(')');
+    return {start,line,column};
+  }
+  function path() {
+    const end = rest[at] === '"' ? rest.indexOf('"', at + 1) : -1;
+    if (end === -1) invalid('Expected quoted path in #line', index + at);
+    at = end + 1;
+  }
+
+  space(true);
+  if (rest[at] === '(') {
+    const first = point();
+    expect('-');
+    const last = point();
+    if (last.line < first.line || (last.line === first.line && last.column < first.column))
+      invalid('Invalid #line span', last.start);
+    space(true);
+    if (/\d/.test(rest[at])) {
+      positive(65536);
+      space(true);
+    }
+    path();
+  } else if (/\d/.test(rest[at])) {
+    positive(2147483647);
+    if (at === rest.length) return;
+    space(true);
+    if (at !== rest.length) path();
+  } else {
+    const name = match(word, rest, at);
+    if (name !== 'default' && name !== 'hidden') invalid('Invalid #line directive', index + at);
+    at += name.length;
+  }
+  space();
+  if (at < rest.length) invalid('Unexpected #line argument', index + at);
 }
 
 export function tokenize(source, predefined = []) {
@@ -125,11 +167,16 @@ export function tokenize(source, predefined = []) {
       const line = directive.exec(source);
       // Check one UTF-16 code unit as Roslyn does. A supplementary letter
       // after #region starts its title, whereas a BMP letter extends the name.
-      if (!line || identifierPart.test(line[2].charAt(0)) || /^\\[uU]/.test(line[2]))
-        invalid('Invalid directive', index);
+      if (!line || identifierPart.test(line[2].charAt(0)) || /^\\[uU]/.test(line[2])) {
+        let at = index + 1;
+        while (at < source.length && horizontal.test(source[at])) at++;
+        const name = match(word, source, at);
+        invalid('Invalid directive', name && !/^[@\ud800-\udfff]/.test(name) ? at : index);
+      }
       const command = line[1], rest = line[2].replaceAll('\u001a', ' ');
       const arg = trimCodeEnd(rest.split('//', 1)[0].trimStart());
       const end = index + line[0].length;
+      const commandAt = end - rest.length - command.length;
       const argAt = arg ? end - rest.trimStart().length : end;
       if (['elif', 'else', 'endif'].includes(command) && regions.at(-1) === branches.length)
         invalid('Expected #endregion', index);
@@ -160,7 +207,7 @@ export function tokenize(source, predefined = []) {
           if (directiveKeywords.has(arg)) invalid('Invalid preprocessor symbol', argAt);
           const name = symbol(arg, argAt);
           if (active) {
-            if (tokens.length) invalid('Symbols must be declared before code', end - rest.length - command.length);
+            if (tokens.length) invalid('Symbols must be declared before code', commandAt);
             if (command === 'define') symbols.add(name);
             else symbols.delete(name);
           }
@@ -189,7 +236,10 @@ export function tokenize(source, predefined = []) {
         }
         case 'warning': case 'pragma': break;
         case 'error': if (active) invalid(rest.trim() || '#error', end - rest.trimStart().length); break;
-        default: invalid('Unknown directive', index);
+        default: {
+          const keyword = directiveKeywords.has(command) || command === 'true' || command === 'false';
+          invalid('Unknown directive', keyword ? index : commandAt);
+        }
       }
       index += line[0].length;
       continue;

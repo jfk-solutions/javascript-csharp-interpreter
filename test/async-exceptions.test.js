@@ -102,3 +102,100 @@ test('a rejected filter is not retried across ordinary cleanup and is isolated f
   assert.deepEqual(await Promise.all([script.invoke('Read',1),script.invoke('Read',2)]),[1,2]);
   assert.deepEqual(calls,[1,11,21,2,12,22]);
 });
+
+test('a synchronous helper searches the async caller before unwinding its own catch, finally and using',async()=>{
+  const calls = [];
+  const script = await create(`
+    class Lease : IDisposable { public void Dispose() => Record(4); }
+    bool Check(int n) { Record(n); return n == 2; }
+    void Helper() {
+      using var lease = new Lease();
+      try { throw new FormatException("original"); }
+      catch (Exception) when (Check(1)) { Record(-1); }
+      finally { Record(3); }
+    }
+    async Task<string> Read() {
+      try { await Task.Yield(); Helper(); }
+      catch (Exception ex) when (Check(2)) { Record(5); return ex.Message; }
+      return "unexpected";
+    }`,{Record:n=>calls.push(n)});
+  assert.equal(await script.invoke('Read'),'original');
+  assert.deepEqual(calls,[1,2,3,4,5]);
+});
+
+test('a nested async invocation isolates its synchronous prefix and all suspended turns',async()=>{
+  const calls = [];
+  const script = await create(`
+    void Fail(int id) { try { throw new FormatException(); } finally { Record(id); } }
+    bool Guard(int id) { Record(id); return true; }
+    async Task Child(int id) {
+      if (id == 2) await Task.Yield();
+      Fail(id);
+    }
+    async Task<int> Read(int id) {
+      try { await Child(id); }
+      catch (FormatException) when (Guard(id+10)) { return id; }
+      return -1;
+    }`,{Record:n=>calls.push(n)});
+  assert.deepEqual(await Promise.all([script.invoke('Read',1),script.invoke('Read',2)]),[1,2]);
+  // The two chains may interleave, but their filters must run only when
+  // each child has unwound and its task delivers the exception.
+  for (const id of [1,2]) assert.deepEqual(calls.filter(n=>n%10===id),[id,id+10]);
+});
+
+test('an exception thrown inside a filter helper cannot recursively start another filter search',async()=>{
+  const calls = [];
+  const script = await create(`
+    bool Guard() {
+      try { throw new Exception("filter"); }
+      finally { Record(1); }
+    }
+    void Fail() { try { throw new FormatException("body"); } finally { Record(2); } }
+    async Task<string> Read() {
+      try { await Task.Yield(); Fail(); }
+      catch (Exception) when (Guard()) { return "wrong"; }
+      catch (FormatException e) { return e.Message; }
+      return "missing";
+    }`,{Record:n=>calls.push(n)});
+  assert.equal(await script.invoke('Read'),'body');
+  assert.deepEqual(calls,[1,2]);
+});
+
+test('a suspended handler is detached during independent invocations and restored on resume',async()=>{
+  const calls = [];
+  let release;
+  const gate = new Promise(resolve=>{ release = resolve; });
+  const script = await create(`
+    void Fail(int id) { try { throw new Exception("bad"); } finally { Record(id); } }
+    bool Check() { Record(2); return true; }
+    async Task Read() {
+      try { await Wait(); Fail(3); }
+      catch (Exception) when (Check()) { Record(4); }
+    }`,{Record:n=>calls.push(n),Wait:()=>gate});
+  const waiting = script.invoke('Read');
+  try {
+    assert.throws(()=>script.invoke('Fail',1),/bad/);
+    assert.deepEqual(calls,[1]);
+  } finally { release(); }
+  await waiting;
+  assert.deepEqual(calls,[1,2,3,4]);
+});
+
+test('a child task returning synchronously cannot run a parent filter until the parent awaits it',async()=>{
+  const calls = [];
+  const script = await create(`
+    bool Check() { Record(3); return true; }
+    async Task Child() {
+      try { throw new Exception("bad"); }
+      finally { Record(1); }
+    }
+    async Task Read() {
+      try {
+        var child = Child();
+        Record(2);
+        await child;
+      } catch (Exception) when (Check()) { Record(4); }
+    }`,{Record:n=>calls.push(n)});
+  await script.invoke('Read');
+  assert.deepEqual(calls,[1,2,3,4]);
+});

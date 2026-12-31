@@ -5,6 +5,12 @@ const call = (target, name, args, typeArgs) => ({
   kind:'call', callee:{kind:'member', target, name, typeArgs}, args
 });
 const keywords = new Set('from let where join on equals into orderby ascending descending select group by'.split(' '));
+// The general id reader also accepts predefined types and several tokens
+// used by other productions. Here they require an explicit @ escape.
+export const reservedNames = new Set((
+  'bool byte sbyte char short ushort int uint long ulong float double decimal object string void ' +
+  'base checked unchecked explicit implicit event fixed extern volatile virtual __arglist __makeref __reftype __refvalue'
+).split(' '));
 
 // Query words end the preceding expression only inside a clause. Testing
 // the original token also keeps escaped identifiers such as @select legal.
@@ -43,7 +49,7 @@ export function query(p, beforeColon = 0) {
   const {mark, reset, take, peek, expect, type, id, expression, fail} = p;
   const outer = p.queryContext.conflicts;
   function identifier() {
-    if (keywords.has(peek())) fail('Expected range variable');
+    if (keywords.has(peek()) || reservedNames.has(peek())) fail('Expected range variable');
     return id();
   }
   function check(name, names = []) {
@@ -63,10 +69,17 @@ export function query(p, beforeColon = 0) {
     finally { p.inQuery = previous; }
   }
   function rangeVariable() {
-    const cast = peek(1) === 'in' ? null : type();
-    const name = identifier();
-    expect('in');
-    return {name,cast};
+    // The query context includes the entire optional type, including type
+    // arguments, qualified names and tuple labels in from and join clauses.
+    // Restore it even when the speculative first "from" is just a name.
+    const previous = p.inQuery;
+    p.inQuery = true;
+    try {
+      const cast = peek(1) === 'in' ? null : type();
+      const name = identifier();
+      expect('in');
+      return {name,cast};
+    } finally { p.inQuery = previous; }
   }
   // The initial source and join source are arguments, not selector bodies.
   function source({cast}, visible = null) {

@@ -346,6 +346,53 @@ test('partial constructors keep optional arguments and combine attributes with t
   assert.deepEqual(labels(counter.fields.find(f=>f.name === 'this').accessors.get),['getter']);
 });
 
+test('partial signatures match qualified and aliased type names, keeping both parameter names', () => {
+  const {classes:[box]} = parse(`
+    #nullable enable
+    using Size = System.Int32;
+    using List = System.Collections.Generic;
+    partial class Box {
+      public partial Box(global::System.Int32 initial = 7);
+      public partial int this[Size index] { get; }
+      public partial T Read<T>(List.List<(System.Int32 Item, T Data)>?[]? values)
+        where T : System.IComparable<T>;
+    }
+    partial class Box {
+      public partial Box(int count) {}
+      public partial int this[int pos] => pos;
+      public partial U Read<U>(System.Collections.Generic.List<(int Item, U Data)>?[] rows)
+        where U : System.IComparable<U> => rows[0]![0].Data;
+    }
+  `,undefined,true);
+  assert.equal(box.methods.length,2);
+  assert.equal(box.fields.length,1);
+  const [ctor,read] = box.methods;
+  assert.equal(ctor.parameters[0].init.value,7);
+  assert.deepEqual([ctor,box.fields[0],read].map(m=>{
+    const [p] = m.parameters;
+    return [p.definitionName,p.name];
+  }),[['initial','count'],['index','pos'],['values','rows']]);
+  assert.deepEqual(read.constraints,[{parameter:'U',types:['System.IComparable<U>']}]);
+});
+
+test('partial overloads distinguish user-defined short names and nullable value types', () => {
+  const {classes:[,demo]} = parse(`
+    #nullable enable
+    class Int32 {}
+    partial class Demo {
+      public partial int Read(System.Int32 value);
+      public partial int Read(int? maybe);
+      public partial int Read(Int32 custom);
+      public partial int Read(System.String? name);
+      public partial int Read(string text) => 4;
+      public partial int Read(int? optional) => 2;
+      public partial int Read(Int32 instance) => 3;
+      public partial int Read(int number) => 1;
+    }
+  `);
+  assert.deepEqual(demo.methods.map(m=>m.parameters[0].definitionName),['name','maybe','custom','value']);
+});
+
 test('extern partial constructors, methods, properties and events bind without script bodies', () => {
   const {classes:[native]} = parse(`
     partial class Native {

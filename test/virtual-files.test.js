@@ -99,6 +99,87 @@ test('OpenRead and ReadAllBytes expose independent UTF-8 views of mounted conten
   assert.equal(handle.CanRead,false);
 });
 
+test('StreamReader paths and OpenText APIs share virtual resolution but own independent handles',async t=>{
+  const instance = await new CSharpInterpreter({
+    virtualFiles:[['work/message','head\r\nΩ'],['work/empty','']],
+    virtualWorkingDirectory:'/work'
+  }).createAsync(`
+    using System.IO;
+    using System.Text;
+    class Probe {
+      string Read() {
+        using var a = new StreamReader("./message",Encoding.UTF8);
+        using var b = File.OpenText("/work/message");
+        using var c = new FileInfo("message").OpenText();
+        if (a.BaseStream.CanWrite || !(a.BaseStream is FileStream)) return "unsafe";
+        var first = a.ReadLine();
+        return first + ":" + b.ReadLine() + ":" + a.ReadToEnd() + ":" + c.ReadToEnd();
+      }
+      Stream Handle(string path) {
+        using var reader = new System.IO.StreamReader(path,true);
+        return reader.BaseStream;
+      }
+      bool Empty() => new StreamReader("empty").EndOfStream;
+      string FromStream() {
+        using var reader = new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes("local")));
+        return reader.ReadToEnd();
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Read'),'head:head:Ω:head\r\nΩ');
+  assert.equal(instance.invoke('Empty'),true);
+  assert.equal(instance.invoke('FromStream'),'local');
+  const handle = instance.invoke('Handle','message');
+  assert.equal(handle.Name,'/work/message');
+  assert.equal(handle.CanRead,false);
+});
+
+test('path reader encoding and BOM options operate on the mounted UTF-8 bytes',async t=>{
+  const instance = await new CSharpInterpreter({virtualFiles:[['bom','\uFEFFé'],['plain','é']]}).createAsync(`
+    using System.IO;
+    using System.Text;
+    class Probe {
+      string Read(string path, bool detect) {
+        using var reader = new StreamReader(path,Encoding.Latin1,detect,128);
+        var text = reader.ReadToEnd();
+        return reader.CurrentEncoding.WebName + ":" + text;
+      }
+      object BadSize() => new StreamReader("plain",Encoding.UTF8,true,0);
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Read','bom',true),'utf-8:é');
+  assert.equal(instance.invoke('Read','bom',false),'iso-8859-1:\u00ef\u00bb\u00bf\u00c3\u00a9');
+  assert.equal(instance.invoke('Read','plain',true),'iso-8859-1:\u00c3\u00a9');
+  assert.throws(()=>instance.invoke('BadSize'),/Invalid buffer size/);
+});
+
+test('virtual reader paths never grant writes, host coercion or unmounted content access',async t=>{
+  let touched = false;
+  const fake = {
+    toString(){ touched=true; return 'ok'; },
+    get GetString(){ touched=true; return ()=>''; }
+  };
+  const instance = await new CSharpInterpreter({virtualFiles:[['ok','safe'],['hidden']],globals:{Fake:fake}}).createAsync(`
+    using System.IO;
+    class Probe {
+      object Reader(object path) => new StreamReader(path);
+      object Open(string path) => File.OpenText(path);
+      object Info(string path) => new FileInfo(path).OpenText();
+      object InvalidEncoding() => new StreamReader("ok",Fake);
+      object Writer() => new StreamWriter("ok");
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  for (const method of ['Reader','Open','Info']) {
+    assert.throws(()=>instance.invoke(method,'hidden'),/content was not provided/);
+    assert.throws(()=>instance.invoke(method,'missing'),/Virtual file not found/);
+    assert.throws(()=>instance.invoke(method,'../ok'),/virtual root/);
+  }
+  assert.throws(()=>instance.invoke('Reader',fake),/local MemoryStream/);
+  assert.throws(()=>instance.invoke('InvalidEncoding'),/Expected encoding/);
+  assert.throws(()=>instance.invoke('Writer'),/local MemoryStream/);
+  assert.equal(touched,false);
+});
+
 test('virtual lines handle CRLF, LF, CR and empty content and enumerate independently',async t=>{
   const app = await new CSharpInterpreter({virtualFiles:[
     ['data','one\r\n\ntwo\rthree\n'],['empty',''],['unknown']

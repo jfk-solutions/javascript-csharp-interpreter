@@ -12,6 +12,7 @@ import { boxedAt, markBox } from '../runtime/boxing.js';
 import { withCallContext } from '../runtime/host.js';
 import { simple } from '../runtime/types.js';
 import { scalarType } from '../runtime/generics.js';
+import { projectionType } from '../runtime/lambdas.js';
 
 const identity = item => item;
 const elementResults = new Set(['First','FirstOrDefault','Last','LastOrDefault',
@@ -37,12 +38,13 @@ const normalized = value => typeof value === 'bigint' ? compact(value) : value;
 
 // Script lambdas may describe a known result without evaluating their body.
 // In particular an identity projection must keep the original integer width.
-function selectorType(selector, element) {
+function selectorType(selector, element, second) {
   if (selector === identity) return element;
   if (typeof selector !== 'function') return;
   const result = Object.getOwnPropertyDescriptor(selector,resultType)?.value;
   if (result === 'identity') return element;
-  if (typeof result === 'string' && (integerWidth(result) || decimalType(result) || result === 'double')) return result;
+  if (typeof result === 'string' && result !== 'void') return result;
+  return projectionType(selector,element,second);
 }
 
 function underlying(type) {
@@ -542,7 +544,8 @@ export function linq(runtime) {
       const [drive,buffer,key,bufferKey,driveType,bufferType] = reversed
         ? [innerItems,items,innerKey,outerKey,innerType,element]
         : [items,innerItems,outerKey,innerKey,element,innerType];
-      const output = context.types?.[3] ?? selectorType(project,element);
+      const output = context.types?.[3] ?? selectorType(project,element,
+        grouped && innerType ? 'IEnumerable<'+innerType+'>' : innerType);
       return typed(query(function* (box) {
         const left = {}, right = {};
         const driving = reversed ? right : left, buffered = reversed ? left : right;
@@ -626,15 +629,17 @@ export function linq(runtime) {
       case 'LastOrDefault': return (predicate, fallback) => typeof predicate === 'function' ?
         find(predicate, fallback, false, true) : find(undefined, predicate ?? fallback, false, true);
       case 'Where': return predicate => transform(predicate, true);
-      case 'Select': return selector => transform(selector, false,context.types?.[1] ?? selectorType(selector,element));
+      case 'Select': return selector => transform(selector, false,context.types?.[1] ?? selectorType(selector,element,'int'));
       case 'SelectMany': return (selector, project) => {
-        return query(function* (box) {
+        const childType = context.types?.[1] ?? sequenceElement(null,selectorType(selector,element,'int'));
+        const output = project ? context.types?.[2] ?? selectorType(project,element,childType) : childType;
+        return typed(query(function* (box) {
           const outer = {}, nested = {};
           const select = typedLambda(selector,{declared:element,box:outer},'int');
           let i = 0;
           for (const item of items(outer)) {
             const inner = selector.length > 1 ? select(item, i) : select(item);
-            const innerType = context.types?.[1] ?? elementTypes.get(inner) ?? sequenceElement(inner);
+            const innerType = childType ?? elementTypes.get(inner) ?? sequenceElement(inner);
             if (project === undefined) yield* values(inner,innerType,box);
             else {
               const combine = typedLambda(project,{declared:element,box:outer,output:box},
@@ -643,7 +648,7 @@ export function linq(runtime) {
             }
             i++;
           }
-        });
+        }),output);
       };
       case 'Join': return (inner, left, right, project, comparer) => join(inner, left, right, project, 'inner', comparer);
       case 'GroupJoin': return (inner, left, right, project, comparer) => join(inner, left, right, project, 'group', comparer);

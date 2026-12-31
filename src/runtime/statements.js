@@ -13,8 +13,7 @@ export function statements(p) {
   const execute = p.diagnostics ? locatedGenerator(executeNode) : executeNode;
   const {unpack,prepare} = deconstruction(p);
   const {tick, evaluate, match, scope, invokeBody, declare, member, isType, defaultValue} = p;
-  const caught = [];
-  let protectedRegion;
+  let handlers = {caught:[]};
 
   function condition(expr,locals) {
     return p.condition(evaluate(expr,locals),locals);
@@ -318,8 +317,8 @@ export function statements(p) {
   // filter as the same exception travels through outer cleanup scopes.
   function search(error) {
     if (!(error instanceof Thrown)) return error;
-    const first = protectedRegion;
-    protectedRegion = undefined;
+    const first = handlers.region;
+    handlers.region = undefined;
     try {
       for (let region = first; region; region = region.outer) {
         if (region.error === error) break;
@@ -328,25 +327,45 @@ export function statements(p) {
         if (region.selected) break;
       }
     } catch (fatal) { return fatal; }
-    finally { protectedRegion = first; }
+    finally { handlers.region = first; }
+  }
+
+  function pushRegion(node,locals) {
+    return handlers.region = {
+      outer:handlers.region,
+      select:p.bindEntry(error=>selectCatch(node,locals,error))
+    };
+  }
+
+  // A state machine owns its exception stack. Install it only during a
+  // synchronous MoveNext turn, including direct helper calls, then restore
+  // the caller before any promise continuation or iterator consumer runs.
+  function asyncHandlerScope() {
+    const state = {caught:[]};
+    function turn(iterator,method,value) {
+      const previous = handlers;
+      handlers = state;
+      try { return iterator[method](value); }
+      finally { handlers = previous; }
+    }
+    return {state,turn,pushRegion,search};
   }
 
   function* handle(node, locals) {
     let fatal;
     try {
       if (!node.catches.length) return yield* execute(node.body,locals);
-      const region = {outer:protectedRegion, select:p.bindEntry(error=>selectCatch(node,locals,error))};
-      protectedRegion = region;
+      const region = pushRegion(node,locals);
       try {
         return yield* execute(node.body,locals);
       } catch (error) {
         const failure = search(error);
         if (failure || !region.selected) throw failure ?? error;
-      } finally { protectedRegion = region.outer; }
+      } finally { handlers.region = region.outer; }
       const {clause,frame} = region.selected;
-      caught.push(region.error);
+      handlers.caught.push(region.error);
       try { return yield* execute(clause.body,frame); }
-      finally { caught.pop(); }
+      finally { handlers.caught.pop(); }
     } catch (error) {
       if (node.cleanup) fatal = search(error);
       throw error;
@@ -397,7 +416,7 @@ export function statements(p) {
       case 'try': return yield* handle(node,locals);
       case 'throw':
         if (node.expr) throw new Thrown(evaluate(node.expr,locals));
-        if (caught.length) throw caught.at(-1);
+        if (handlers.caught.length) throw handlers.caught.at(-1);
         throw new Error('Rethrow outside catch');
       case 'using': {
         const frame = scope(locals), resources = [];
@@ -443,5 +462,5 @@ export function statements(p) {
     return step.value;
   }
 
-  return {statement, execute, bind, localFunction, acquire, dispose, iterable, iterationScopes,selectCatch,prepareDeconstruction:prepare};
+  return {statement, execute, bind, localFunction, acquire, dispose, iterable, iterationScopes,asyncHandlerScope,prepareDeconstruction:prepare};
 }

@@ -2,6 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from '../src/parser.js';
 
+test('lambda parameter names require escaping reserved words',()=>{
+  for (const word of ['bool','int','void','base','checked','explicit','event','virtual']) {
+    for (const head of [word,'('+word+')','(int '+word+')']) {
+      const source = name=>'class C { object M() => '+name+' => 1; }';
+      assert.throws(()=>parse(source(head)),SyntaxError);
+      const position = head.lastIndexOf(word);
+      assert.doesNotThrow(()=>parse(source(head.slice(0,position)+'@'+head.slice(position))));
+    }
+  }
+});
+
 test('braced initializers require a declaration or an initializer context',()=>{
   assert.doesNotThrow(()=>parse(`
     class C {
@@ -540,6 +551,65 @@ test('target typed collections, nested conditionals and nullable array element t
   assert.equal(d.arg.items.length,0);
   assert.equal(e.name,'int[][][,]');
   assert.equal(f.pattern.name,'List<int?>?[]');
+});
+
+test('nested collection conditionals ignore nullable constructors and spaced access in later arms',()=>{
+  const methods = parse(`
+    class C {
+      int[] A(bool flag,bool go,int[] a,int[] b) =>
+        flag ? go ? [] : new int?(1) is 1 ? a : b : [2];
+      int[] B(bool flag,bool go,int[] a,int[] b) =>
+        flag ? go ? [1] : new (int,int)?((1,2)) is null ? a : b : [2];
+      int[] D(bool flag,bool go,int[] a,int[] b) =>
+        flag ? go ? [] : new int[]?[2] is [] ? a : b : [2];
+      int[] E(bool flag,bool go,int[] a,int[] b) =>
+        flag ? go ? [1] : a ? /* access */ .Length == 0 ? a : b : [2];
+    }
+  `).classes[0].methods.map(m=>m.body.expr);
+  for (const result of methods) {
+    assert.equal(result.yes.kind,'conditional');
+    assert.equal(result.yes.yes.kind,'array');
+    assert.equal(result.yes.no.kind,'conditional');
+    assert.equal(result.no.items[0].value,2);
+  }
+  assert.equal(methods[3].yes.no.test.left.optional,true);
+});
+
+test('optional indexing inside conditional arms binds before casts, prefix operators, await and throw',()=>{
+  const [values,task] = parse(`
+    class C {
+      object A(bool flag,int[] a,Exception[] ex) => new {
+        Negative = flag ? -a?[0] : null,
+        Pair = (Plus:flag ? +a?[0] : null, Bits:flag ? ~a?[0] : null),
+        Number = flag ? (int?)a?[0] : null,
+        Failure = flag ? throw ex?[0] : 1
+      };
+      async Task<int?> B(bool flag,Task<int>[] tasks) => flag ? await tasks?[0] : 1;
+    }
+  `).classes[0].methods.map(m=>m.body.expr);
+  const [negative,pair,cast,fail] = values.init.map(item=>item.right);
+  for (const item of [negative,...pair.items,cast,task]) {
+    assert.equal(item.yes.arg.kind,'index');
+    assert.equal(item.yes.arg.optional,true);
+  }
+  assert.equal(fail.yes.kind,'throw');
+  assert.equal(fail.yes.expr.optional,true);
+});
+
+test('ref wraps a conditional location or chained reassignment without grouping',()=>{
+  const [pick,alias] = parse(`
+    class C {
+      ref int Pick(bool flag,ref int a,ref int b) => ref flag ? ref a : ref b;
+      void Alias(ref int a,ref int b) { ref int r = ref a = ref b; }
+    }
+  `).classes[0].methods;
+  assert.equal(pick.body.expr.op,'ref');
+  assert.equal(pick.body.expr.arg.kind,'conditional');
+  assert.equal(pick.body.expr.arg.no.op,'ref');
+  const init = alias.body.items[0].init;
+  assert.equal(init.op,'ref');
+  assert.equal(init.arg.kind,'assign');
+  assert.equal(init.arg.right.op,'ref');
 });
 
 test('collection conditionals can continue with members, indexing, operators or a switch', () => {

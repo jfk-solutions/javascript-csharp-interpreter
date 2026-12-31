@@ -286,6 +286,54 @@ test('List range insertion snapshots its own source and copies sliced storage', 
   assert.deepEqual(instance.invoke('Run'), [0, 1, 2, 3, 3, 0]);
 });
 
+test('List ConvertAll preserves computed and nullable types even when the source is empty', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Example {
+      string Pick(int n) => "int";
+      string Pick(long n) => "long";
+      string Pick(long? n) => "nullable";
+      string Pick(List<long> n) => "longs";
+      string Pick(List<long?> n) => "nullables";
+      string Run() {
+        int calls = 0;
+        Converter<long,long?> nullable = x => { calls++; return x; };
+        var empty = new List<long>();
+        var longer = empty.ConvertAll(x => x + 1L);
+        var optional = empty.ConvertAll(nullable);
+        var none = optional.FindAll(x => true);
+        if (calls != 0 || longer.Find(x => true) != 0L || none.FindLast(x => true) != null) return "default";
+        var source = new List<long> { 2L };
+        var numbers = source.ConvertAll(x => x + 1L);
+        if (numbers[0] != 3L) return "wrong value";
+        return Pick(longer) + "/" + Pick(numbers[0]) + "/" + Pick(longer.Find(x => false))
+          + "/" + Pick(none) + "/" + Pick(none.FindLast(x => false));
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 'longs/long/long/nullables/nullable');
+});
+
+test('List callbacks select overloads by declared object type and retain per-element boxes', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Example {
+      string Pick(object x) => "object";
+      string Pick(long x) => "long";
+      string Run() {
+        var items = new List<object> { 2L, 2U };
+        var kept = items.FindAll(x => Pick(x) == "object");
+        if (kept.Count != 2 || kept.Find(x => x is uint) is not uint) return "filter";
+        var selected = items.Find(x => Pick(x) == "object" && x is long);
+        var converted = items.ConvertAll(x => Pick(x));
+        var changed = items.ConvertAll<object>(x => x is long ? (object)'a' : (object)"a");
+        return Pick(selected) + "/" + selected.GetType().Name + "/" + converted[0] + "/"
+          + changed[0].GetType().Name + "/" + changed[1].GetType().Name;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 'object/Int64/object/Char/String');
+});
+
 test('List search overloads respect starting indices and count in both directions', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;

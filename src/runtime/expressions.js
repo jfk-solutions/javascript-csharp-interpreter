@@ -562,6 +562,13 @@ export function expressions(p) {
           if (!ref.rebind) throw new TypeError('Expected a reassignable reference');
           ref.rebind(reference(node.right.arg,locals,ref.readonly));
           context.type = ref.type;
+          // A chained ref assignment produces the newly selected location.
+          // Capturing it must not evaluate the target again or read its value.
+          if (context.requestReference) {
+            // A later target in this deconstruction may redirect the same alias.
+            context.reference = ref.fork();
+            return;
+          }
           return ref.get();
         }
         if (ref.event && (node.op === '+=' || node.op === '-='))

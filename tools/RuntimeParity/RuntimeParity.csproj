@@ -32,5 +32,6 @@
     <Compile Include="../../test/parity/IndexersAndKeys.cs" Link="IndexersAndKeys.cs" />
     <Compile Include="../../test/parity/NaturalLambdas.cs" Link="NaturalLambdas.cs" />
     <Compile Include="../../test/parity/LambdaInference.cs" Link="LambdaInference.cs" />
+    <Compile Include="../../test/parity/EmptyQueries.cs" Link="EmptyQueries.cs" />
   </ItemGroup>
 </Project>

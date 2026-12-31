@@ -1,5 +1,5 @@
 import { stringParts } from './lexer.js';
-import { query, queryKeyword, withQueryParameters } from './query.js';
+import { query, queryKeyword, withQueryParameters, reservedNames } from './query.js';
 
 const operators = new Map([
   '', '= += -= *= /= %= &= ^= |= <<= >>= >>>= ??=', '?', '??', '||', '&&',
@@ -215,11 +215,15 @@ export function expressions(p) {
         modifiers.push(modifier);
         variadic = modifier === 'params';
         types.push(![',',')','='].includes(peek(1)) ? type({pointer:true}) : null);
+        if (reservedNames.has(peek())) fail('Expected parameter name');
         const key = id();
         defaults.push(take('=') ? expression() : null);
         return key;
       });
-    } else if (!anonymous) params = [id()];
+    } else if (!anonymous) {
+      if (reservedNames.has(peek())) return null;
+      params = [id()];
+    }
     if (!anonymous && !take('=>')) return null;
     const lambda = {kind:'lambda', params, async, static:isStatic, result, defaults, variadic, types, modifiers, scoped};
     if (omittedParameters) lambda.omittedParameters = true;
@@ -281,9 +285,9 @@ export function expressions(p) {
         (definite && unaryStarts.has(t))) return name;
     return null;
   }
-  function parens() {
+  function parens(beforeColon) {
     const cast = attempt(castType);
-    if (cast) return {kind:'cast', name:cast, arg:expression(16)};
+    if (cast) return {kind:'cast', name:cast, arg:expression(16,beforeColon)};
     const items = list(')', argument);
     if (!items.length) fail('Expected expression');
     if (items.length !== 1) return {kind:'tuple', items};
@@ -352,9 +356,9 @@ export function expressions(p) {
     return result;
   }
 
-  function negate() {
+  function negate(beforeColon) {
     const start = mark().i, token = peek();
-    const arg = expression(16);
+    const arg = expression(16,beforeColon);
     // C# gives the two signed minima a special type only when the immediate
     // operand is the literal itself. Parentheses and postfix operators matter.
     if (mark().i === start + 1 && arg.kind === 'literal' && !/[uU]/.test(token)) {
@@ -413,7 +417,7 @@ export function expressions(p) {
       return {kind:'interpolate', utf8, parts:parts.map(part => typeof part === 'string' ? part :
         p.parseInterpolation(part))};
     }
-    if (take('(')) return parens();
+    if (take('(')) return parens(beforeColon);
     if (take('[')) {
       const result = {kind:'array', items:[]};
       if (peek() === 'with' && peek(1) === '(') {
@@ -428,7 +432,7 @@ export function expressions(p) {
       }, true);
       return result;
     }
-    if (take('throw')) return {kind:'throw', expr:expression(3)};
+    if (take('throw')) return {kind:'throw', expr:expression(3,beforeColon)};
     if (take('default') || take('typeof') || take('sizeof')) {
       if (t === 'default' && peek() !== '(') return {kind:t, name:''};
       expect('(');
@@ -463,10 +467,13 @@ export function expressions(p) {
     }
     if (t === 'await' && !p.isAsync())
       return {kind:'name',name:id()};
-    if (take('-')) return negate();
-    if (['!', '~', '+', '++', '--', '^', 'await', 'ref', '&', '*'].includes(t))
-      return {kind:'unary', op:next(), arg:expression(16)};
-    if (t === '..') return range(null);
+    // A ref expression includes the entire assignment or conditional that
+    // selects a storage location, unlike a high-precedence unary operator.
+    if (take('ref')) return {kind:'unary', op:'ref', arg:expression(1,beforeColon)};
+    if (take('-')) return negate(beforeColon);
+    if (['!', '~', '+', '++', '--', '^', 'await', '&', '*'].includes(t))
+      return {kind:'unary', op:next(), arg:expression(16,beforeColon)};
+    if (t === '..') return range(null,beforeColon);
     if (identifier() && peek(1) === '::') {
       const alias = id();
       expect('::');
@@ -478,10 +485,10 @@ export function expressions(p) {
     return {kind:'name',name:id()};
   }
 
-  function range(left) {
+  function range(left,beforeColon) {
     expect('..');
     const hasRight = !queryKeyword(p) && (startsOperand() || unaryStarts.has(peek()) || peek() === '[');
-    const right = hasRight ? expression(16) : null;
+    const right = hasRight ? expression(16,beforeColon) : null;
     return {kind:'range', left, right};
   }
   function switchArm() {
@@ -547,7 +554,10 @@ export function expressions(p) {
           if (end > n) n = end - 1;
         }
         if (token === 'as') n = afterSpeculation(n + 1, asType) - 1;
-        if (token === '?') colons++;
+        // A nullable constructor or spaced conditional access in a later
+        // branch has no matching colon of its own.
+        if (token === 'new') n = afterSpeculation(n + 1,type) - 1;
+        if (token === '?' && peek(n + 1) !== '.') colons++;
         if (token === ':' && --colons < 0) return false;
       }
     }
@@ -611,7 +621,7 @@ export function expressions(p) {
         op = op === '>' && peek(2) === '>' ? '>>>' : op + op;
       const rank = operators.get(op);
       if (!rank || rank < min) break;
-      if (op === '..') { left = range(left); continue; }
+      if (op === '..') { left = range(left,beforeColon); continue; }
       next();
       if (rank === 11) for (let n = 1; n < op.length; n++) next();
       if (op === '?') {

@@ -331,6 +331,26 @@ test('diagnostics point to the invalid directive argument, including in an inact
   errorAt('#line (2,1) - (1,1) "generated.cs"', '(1,1)');
   errorAt('#line (1,1) - (2,1) 0 "generated.cs"', '0');
   errorAt('#error message // keep this text', 'message');
+  errorAt('#if false\n#   invalid\n#endif', 'invalid');
+  errorAt('# \tregionα\n#endregion', 'regionα');
+  errorAt('#  \\u0069f true\n#endif', '\\u0069f');
+  errorAt('#  123', 0);
+});
+
+test('line span diagnostics locate malformed coordinates, separators and paths', () => {
+  const prefix = '// 💡\r\n#line ';
+  errorAt(prefix + '(1,column)-(2,2) "f"', 'column');
+  errorAt(prefix + '(1 7)-(2,2) "f"', '7');
+  errorAt(prefix + '(1,2) (2,3) "f"', '(2,3)');
+  errorAt(prefix + '(1,2)-(2,3)42 "f"', '42');
+  errorAt(prefix + '(1,2)-(2,3) 42"f"', '"f"');
+  errorAt(prefix + '(1,2)-(2,3) 42 "unterminated', '"unterminated');
+  errorAt(prefix + '(1,2)-(2,3) 42 "a//b" extra', 'extra');
+  errorAt(prefix + '(2,2)-(1,1) 0 "f"', '(1,1)');
+  errorAt(prefix + '(1,2)-(2,3) // missing path\r\nclass C {}', '\r\nclass');
+  errorAt(prefix + 'defaultx', 'defaultx');
+  assert.deepEqual(words(prefix + '(1,2)-(2,3) 42 "a//b"// comment\nclass C {}'),
+    ['class','C','{','}']);
 });
 
 test('errors in nested interpolation expressions, alignments and raw text use absolute source offsets', () => {

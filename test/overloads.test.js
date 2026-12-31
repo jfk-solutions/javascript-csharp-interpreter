@@ -7,6 +7,52 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('lambda inference resolves ref, in and out overloads without accessing storage',t=>{
+  const script = create(`
+    int calls;
+    string Choose(int n) => "value";
+    long Choose(ref int n) { calls++; n++; return n; }
+    byte Read(in long n) { calls++; return 0; }
+    bool Write(out int n) { calls++; n = 1; return true; }
+    string Write(out long n) { calls++; n = 2L; return "long"; }
+    string Kind<T,R>(T n, Func<T,R> projection) => typeof(R).Name;
+    string Run() {
+      var a = Kind(2, n => Choose(n));
+      var b = Kind(2, n => Choose(ref n));
+      var c = Kind(2L, n => Read(in n));
+      var d = Kind(2, n => Write(out n));
+      var e = Kind(2, n => Write(out long _));
+      return $"{a} {b} {c} {d} {e} {calls}";
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'String Int64 Byte Boolean String 0');
+});
+
+test('generic lambda calls infer by-reference bounds and propagate out declarations by name',t=>{
+  const script = create(`
+    class Box<T> { public T Value; }
+    short field;
+    T Read<T>(ref T item) => throw new Exception();
+    TOut Make<TOut>(out TOut item) => throw new Exception();
+    bool Copy<T>(T source, out T target) => throw new Exception();
+    string Kind<T,R>(T n, Func<T,R> projection) => typeof(R).Name;
+    string Run() {
+      var a = Kind(1U, n => Read(ref n));
+      var b = Kind(1, n => Make(out long value));
+      var c = Kind(1, n => Copy(n, out _));
+      var d = Kind(1L, n => { Copy(target:out var item, source:n); return item; });
+      var e = Kind(1U, n => { if (Copy(n,out var item)) return item; return 0U; });
+      var f = Kind(1U, n => Copy(n,out var item) ? item : 0U);
+      var g = Kind(1, n => Read(ref field));
+      var h = Kind(new Box<long>(), b => Read(ref b.Value));
+      return $"{a} {b} {c} {d} {e} {f} {g} {h}";
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'UInt32 Int64 Boolean Int64 UInt32 UInt32 Int16 Int64');
+});
+
 test('lambda inference resolves overloads in the caller without running the receiver or method',t=>{
   const script = new CSharpInterpreter().create(`
     static class Inspector {

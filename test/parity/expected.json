@@ -883,5 +883,35 @@
     "StringOffset": "Int32",
     "StringPredicate": "Boolean",
     "StringTransform": "String"
+  },
+  "EmptyQueries": {
+    "Arithmetic": "Int64[]",
+    "CapturedValue": "Int64[]",
+    "Continuation": "Int32[]",
+    "EmptyGroupJoin": "Int64[]",
+    "EmptyList": "Nullable\u00601[]",
+    "GroupElement": "Int64[]",
+    "GroupJoinDefaults": [
+      0,
+      0
+    ],
+    "GroupKey": "Int32[]",
+    "Identity": "Int32[]",
+    "Join": "Int64[]",
+    "Let": "Int64[]",
+    "LiftedArithmetic": "True/Int64[]",
+    "MixedNumeric": "Double[]",
+    "MultipleFrom": "Char[]",
+    "NoSpeculativeCalls": "Int64[]/0",
+    "Predicate": "Boolean[]",
+    "ScalarDefaults": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "StringPosition": "Int32[]",
+    "StringTransform": "String[]"
   }
 }

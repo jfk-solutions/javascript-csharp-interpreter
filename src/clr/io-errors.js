@@ -14,20 +14,25 @@ function constructorFor(name, fallback) {
   };
 }
 
-// The module accepts local memory buffers only. No path or OS backends.
+// Only an explicitly mounted virtual tree adds path overloads. A stream
+// argument always goes through the original local stream identity check.
 export function ioErrors(context = {}) {
   const memory = memoryStream(context);
+  const text = streamText(context).classes;
   if (context.virtualFiles !== undefined) {
-    const {DirectoryInfo,FileInfo,FileStream,...globals} = virtualFiles(context.virtualFiles,{
+    const fromStream = text.StreamReader;
+    const {DirectoryInfo,FileInfo,FileStream,openText,...globals} = virtualFiles(context.virtualFiles,{
       tick:context.tick,tag:context.tag,signal:context.signal,virtualWorkingDirectory:context.virtualWorkingDirectory,
-      openVirtualFile:memory.readOnlyFile
+      openVirtualFile:memory.readOnlyFile,openVirtualReader:fromStream
     });
+    text.StreamReader = (source,...args)=>typeof source === 'string'
+      ? openText(source,...args) : fromStream(source,...args);
     Object.assign(memory.classes,{DirectoryInfo,FileInfo,FileStream});
     Object.assign(memory.globals,globals);
   }
   return { ...memory, classes: {
     ...memory.classes,
-    ...streamText(context).classes,
+    ...text,
     BinaryReader:binaryReader(context),
     BinaryWriter:binaryWriter(context),
     EndOfStreamException: constructorFor('EndOfStreamException','Unable to read beyond the end of the stream.'),

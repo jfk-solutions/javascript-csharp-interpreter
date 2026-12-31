@@ -32,6 +32,7 @@ export interface UsingDirective {
 }
 export interface ParameterDeclaration {
   readonly name: string;
+  readonly definitionName?: string;
   readonly type: string;
   readonly modifier?: string | null;
   readonly init?: SyntaxNode | null;

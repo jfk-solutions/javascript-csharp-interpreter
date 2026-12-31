@@ -316,7 +316,9 @@ export function candidate(method,args,names,isType,scriptType) {
   for (let i=0;i<args.length;i++) {
     const value = args[i], name = names?.[i], hint = hints?.[i];
     if (displaced && !name) return;
-    const index = name ? params.findIndex(p=>p.name === name) : rest ? Math.min(i,last) : i;
+    // Callers see the defining partial declaration. bind() still declares
+    // the implementation's own parameter names inside the method body.
+    const index = name ? params.findIndex(p=>(p.definitionName ?? p.name) === name) : rest ? Math.min(i,last) : i;
     if (index < 0 || (supplied.has(index) && (!expanded || name))) return;
     if (name && i !== index) displaced = true;
     const param = params[index];

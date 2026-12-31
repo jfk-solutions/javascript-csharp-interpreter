@@ -1,13 +1,21 @@
 import { bind, select } from './bindings.js';
-import { delegateSignature } from './generics.js';
+import { delegateSignature, lambdaOutput } from './generics.js';
 import { isReference } from './references.js';
 import { simple } from './types.js';
 
-const bodies = new WeakMap();
+const signatures = new WeakMap();
+
+// Only interpreter-created callbacks can supply projection metadata.
+export function projectionType(fn,...inputs) {
+  const info = signatures.get(fn);
+  if (!info) return;
+  const {node,locals,p,owner} = info;
+  return lambdaOutput(node,inputs,p.tick,owner,p.isType,locals);
+}
 
 // Supply types per deferred operation without mutating the lambda.
 export function typedLambda(fn,...types) {
-  const body = bodies.get(fn);
+  const body = signatures.get(fn)?.body;
   return body ? (...args)=>body(args,types) : fn;
 }
 
@@ -87,7 +95,7 @@ export function lambda(node,locals,expectedType,context,p) {
     return result;
   });
   const fn = p.callback((args,names,call)=>body(args,undefined,names,call),node.params.length);
-  bodies.set(fn,body);
+  signatures.set(fn,{node,locals,p,body,owner:context.lambdaOwner});
   const expr = node.body.kind === 'return' ? node.body.expr : undefined;
   const result = original.result ?? (expr?.kind === 'cast' ? expr.name :
     expr?.kind === 'name' && expr.name === node.params[0] ? 'identity' : expr?.numericType);

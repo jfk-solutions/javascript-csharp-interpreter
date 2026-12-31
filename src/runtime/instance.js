@@ -533,7 +533,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       const selected = p.condition(evaluate(node.test,locals),locals) ? node.yes : node.no;
       return reference(selected.arg,locals,readonly);
     }
-    if (node.kind === 'call') {
+    if (node.kind === 'call' || node.kind === 'assign' && node.op === '=' && node.right.op === 'ref') {
       const context = {requestReference:true,readonly};
       evaluate(node,locals,undefined,context);
       if (!context.reference) throw new TypeError('Expected a writable ref return');
