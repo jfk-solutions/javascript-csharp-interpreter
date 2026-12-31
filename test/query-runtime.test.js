@@ -460,6 +460,34 @@ test('ToLookup supports null and structural keys as data',async ()=>{
   `),[true,2,'A',8,true,false,1]);
 });
 
+test('CountBy and AggregateBy distinguish boxed keys and supply typed key and source arguments',async ()=>{
+  assert.deepEqual(await report(`
+    int[] Run(){
+      object[] data = {3L,3,3L,'x',"x",3U};
+      var counts = data.CountBy(x=>x);
+      var totals = data.AggregateBy(x=>x,k=>k is long?10:1,(acc,item)=>acc+(item is long?3:2));
+      return new[] {counts.Count(),counts.First().Key is long ? 1:0,counts.First().Value,
+        totals.Count(),totals.First().Value,totals.Last().Key is uint ? 1:0};
+    }`),[5,1,2,5,16,1]);
+});
+
+test('keyed aggregates retain the first representative and independent accumulator boxes with script comparers',async ()=>{
+  assert.deepEqual(await report(`
+    class Kinds : IEqualityComparer<object> {
+      public int GetHashCode(object value) => 0;
+      public new bool Equals(object? x,object? y) => (x is long)==(y is long);
+    }
+    int[] Run(){
+      object[] rows = {2L,2,4L,5U};
+      var counts = rows.CountBy(x=>x,new Kinds());
+      object seed = 0L;
+      var last = Enumerable.AggregateBy<object,object,object>(rows,x=>x,seed,
+        (acc,x)=>acc is long ? x : (object)"seen",new Kinds());
+      return new[]{counts.Count(),counts.First().Value,counts.First().Key is long ? 1:0,
+        counts.Last().Key is int ? 1:0,last.First().Value is long ? 1:0,last.Last().Value is string ? 1:0};
+    }`),[2,2,1,1,1,1]);
+});
+
 test('CountBy buffers a fresh sequence in first-key order and yields typed pairs',async ()=>{
   assert.deepEqual(await report(`
     int calls;

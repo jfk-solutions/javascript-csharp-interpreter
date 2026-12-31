@@ -357,6 +357,7 @@ export function linq(runtime) {
           call.innerType = hints[1]?.type;
           if (key === 'Contains' || key === 'Append' || key === 'Prepend') call.argument = hints[1];
           call.seedType = hints[2]?.type;
+          if (key === 'AggregateBy') call.seedBox = hints[2]?.boxedType;
           return resultOf(key,call.types?.[0] ?? sequenceElement(null,call.receiverType),hints[1]);
         }};
       }
@@ -392,6 +393,7 @@ export function linq(runtime) {
       call.innerType = hints[0]?.type;
       if (key === 'Contains' || key === 'Append' || key === 'Prepend') call.argument = hints[0];
       call.seedType = hints[1]?.type;
+      if (key === 'AggregateBy') call.seedBox = hints[1]?.boxedType;
       return resultOf(key,builtin ? call.types?.[0] ?? elementTypes.get(value) ??
         sequenceElement(value,call.receiverType) : call.element,hints[0]);
     };
@@ -875,7 +877,7 @@ export function linq(runtime) {
       };
     }
     if (key === 'CountBy' || key === 'AggregateBy')
-      return keyedAggregates({runtime,context,items,element,query,typed,typedLambda,selectorType,normalized,
+      return keyedAggregates({runtime,context,items,element,query,typed,typedLambda,selectorType,normalized,groupingKeys,
         pair:generic.classes.KeyValuePair})[key];
     return linqOperator(key,{items,values,query,typed,element,fallbackValue,tick,callTypes:context.types,
       matching,resultBox:()=>context.result,seedType:()=>context.innerType,copyValue,typedLambda,keySet,

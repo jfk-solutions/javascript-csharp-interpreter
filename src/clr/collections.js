@@ -68,6 +68,11 @@ function range(length, index, count) {
   return index + count;
 }
 
+function listIndex(index,maximum) {
+  if (!Number.isSafeInteger(index) || index < 0 || index > maximum)
+    fail('ArgumentOutOfRangeException','Invalid list index');
+}
+
 function searchRange(length, reverse, start, count) {
   if (start === undefined) start = reverse ? length - 1 : 0;
   const valid = Number.isSafeInteger(start) && (reverse
@@ -247,11 +252,14 @@ function grow(state, minimum) {
   return state.capacity;
 }
 
-export function list(values, legacy = false, copy = identity, capacity) {
-  const result = Array.from(values, item => copy(item));
+function registerList(result,legacy,capacity) {
   lists.set(result, {capacity:capacity ?? result.length, version:0});
   if (legacy) legacyLists.add(result);
   return result;
+}
+
+export function list(values, legacy = false, copy = identity, capacity) {
+  return registerList(Array.from(values, item => copy(item)),legacy,capacity);
 }
 
 export function collections(runtime) {
@@ -897,7 +905,7 @@ export function collections(runtime) {
     }
     const {element, boxed} = binding;
     if (context.index) {
-      integer(key, value.length - 1);
+      listIndex(key, value.length - 1);
       return {
         type:element, boxedType:boxed ? boxedAt(value,key) : undefined,
         get:() => copyValue(value[key], element),
@@ -928,6 +936,19 @@ export function collections(runtime) {
     }
     const invoke = (...args) => add(args[0]);
     return boxed ? withCallContext(invoke, (_,hints,item) => add(item,argumentType(hints[0]))) : invoke;
+  }
+
+  // Deferred sequences publish the current boxed type only until the next
+  // MoveNext. Capture it together with the value during a single enumeration.
+  function listSnapshot(source, preserveBoxes) {
+    const box = {}, items = [];
+    const typed = preserveBoxes && typedEnumerables.get(source);
+    for (const item of iterate(typed ? typed(box) : source,tick)) {
+      items.push(copyValue(item));
+      if (typed && box.type) markBox(items,items.length-1,box.type);
+    }
+    if (preserveBoxes && !typed) copyBoxes(source,items);
+    return items;
   }
 
   function listMethods(value, state, element, boxed) {
@@ -1060,14 +1081,12 @@ export function collections(runtime) {
       return result;
     }
     function insertRange(index, source) {
-      if (!Number.isSafeInteger(index) || index < 0 || index > value.length)
-        fail('ArgumentOutOfRangeException', 'Invalid insertion index');
+      listIndex(index,value.length);
       if (source == null) fail('ArgumentNullException', 'Missing collection');
       // Take a snapshot before modifying the list, including for self-insertion.
       // Avoid spreading large collections onto the JavaScript argument stack.
-      const items = Array.from(iterate(source, tick), item => copyValue(item));
+      const items = listSnapshot(source,boxed);
       if (!items.length) return;
-      if (boxed) copyBoxes(source,items);
       // Check the step budget before moving the tail to avoid partial changes.
       for (let i=index;i<value.length;i++) tick();
       grow(state, value.length + items.length);
@@ -1093,12 +1112,22 @@ export function collections(runtime) {
         return order;
       };
     }
+    function listCopy(index,target,offset,count) {
+      range(value.length,index,count);
+      if (target == null) fail('ArgumentNullException','Missing destination array');
+      if (!isArray(target)) fail('ArgumentException','Expected destination array');
+      if (!Number.isSafeInteger(offset) || offset < 0)
+        fail('ArgumentOutOfRangeException','Invalid destination index');
+      if (offset > target.length-count) fail('ArgumentException','Insufficient destination space');
+      const source = index || count !== value.length ? getRange(index,count) : value;
+      return copyTo(source,target,offset,undefined,element);
+    }
     if (views.has(value)) {
       return {
         ...(state && {GetEnumerator}),
         Contains: listContains,
         IndexOf: indexOf,
-        CopyTo: (target, index) => copyTo(value, target, index)
+        CopyTo: (target, index) => listCopy(0,target,index,value.length)
       };
     }
     return {
@@ -1127,11 +1156,8 @@ export function collections(runtime) {
       },
       Clear() { truncate(0); state.version++; },
       CopyTo(...args) {
-        if (args.length === 4) {
-          const [index, target, offset, count] = args;
-          return copyTo(getRange(index, count), target, offset);
-        }
-        return copyTo(value, args[0], args[1] ?? 0);
+        if (args.length === 4) return listCopy(...args);
+        return listCopy(0,args[0],args[1] ?? 0,value.length);
       },
       ConvertAll: contextual((result,hints,converter) => {
         const projected = {};
@@ -1188,7 +1214,7 @@ export function collections(runtime) {
         return matches;
       },
       Insert: contextual((_,hints,index,item) => {
-        integer(index,value.length);
+        listIndex(index,value.length);
         const inserted = copyValue(item);
         if (boxed) {
           for (let i=index;i<value.length;i++) tick();
@@ -1204,7 +1230,10 @@ export function collections(runtime) {
         removeRange(index,1);
         return true;
       }),
-      RemoveAt(index) { removeRange(integer(index,value.length-1),1); },
+      RemoveAt(index) {
+        listIndex(index,value.length-1);
+        removeRange(index,1);
+      },
       RemoveRange: removeRange,
       RemoveAll(predicate) {
         const kept = [], test = callback(predicate);
@@ -1277,9 +1306,8 @@ export function collections(runtime) {
       List(input) {
         if (input === null) fail('ArgumentNullException', 'Missing collection');
         if (typeof input === 'number') return list([], false, copyValue, checkCapacity(input));
-        const result = list(contents(input),false,copyValue);
-        copyBoxes(input,result);
-        return result;
+        if (input === undefined) return list([]);
+        return registerList(listSnapshot(input,true),false);
       },
       Dictionary:dictionaryFactory,
       HashSet:hashSetFactory,

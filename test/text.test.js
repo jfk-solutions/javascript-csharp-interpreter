@@ -40,7 +40,8 @@ test('case-insensitive replacement preserves unmatched text, UTF-16 offsets and 
   assert.equal(method('ßAAßAaz', 'Replace')('aa', '$&', ignore), 'ß$&ß$&z');
   assert.equal(method('AaB', 'Replace')('a', null, ignore), 'B');
   assert.equal(method('ab', 'Insert')(1, '💡'), 'a💡b');
-  assert.throws(() => method('a', 'Replace')('', 'x'), TypeError);
+  assert.throws(() => method('a', 'Replace')('', 'x'),
+    error=>error.value.Name === 'ArgumentException' && error.value.ParamName === 'oldValue');
   assert.throws(() => method('a', 'Contains')({toString() { throw Error('host call'); }}), TypeError);
 });
 
@@ -62,7 +63,8 @@ test('Split accepts a literal char array, whitespace and flags', () => {
   assert.deepEqual(method('a::b::', 'Split')('::'), ['a','b','']);
   assert.equal(method('  a  ', 'Trim')(null), 'a');
   assert.throws(() => split(['not a char']), TypeError);
-  assert.throws(() => split([';'], 4), RangeError);
+  assert.throws(() => split([';'], 4),
+    error=>error.value.Name === 'ArgumentException' && error.value.ParamName === 'options');
 });
 
 test('invariant general and decimal formats retain precision and optional placeholder semantics', () => {

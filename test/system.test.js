@@ -499,6 +499,56 @@ test('String search distinguishes comparison enums from offsets and bounds rever
   assert.throws(() => method('abc', 'IndexOfAny')(['ab']), TypeError);
 });
 
+test('string comparison overloads distinguish Turkish case mappings and ordinal literal replacement',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Globalization;
+    class Text {
+      string[] Run() {
+        var tr = CultureInfo.GetCultureInfo("tr-TR");
+        return new[] {
+          "iIİı".Replace("i","!",true,tr),
+          "iIİı".Replace("I","?",true,tr),
+          "iIİı".Replace("I","?",false,tr),
+          "iIİı".Replace("i","$&",StringComparison.OrdinalIgnoreCase),
+          "aA-x".Replace("a",null,StringComparison.OrdinalIgnoreCase)
+        };
+      }
+      bool Matches() {
+        var tr = CultureInfo.GetCultureInfo("tr-TR");
+        return "İstanbul".StartsWith("i",true,tr) && "kapı".EndsWith("I",true,tr)
+          && string.Compare("ı","I",true,tr) == 0 && string.Compare("xı",1,"I",0,1,true,tr) == 0
+          && !"İstanbul".StartsWith("i",StringComparison.OrdinalIgnoreCase);
+      }
+    }`);
+  t.after(()=>script.dispose());
+  assert.deepEqual(script.invoke('Run'),['!I!ı','i?İ?','i?İı','$&$&İı','-x']);
+  assert.equal(script.invoke('Matches'),true);
+});
+
+test('invalid Replace and Split arguments raise catchable CLR exceptions with parameter names',()=>{
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Text {
+      string Run(int test) {
+        try {
+          if (test == 0) "abc".Replace("","x");
+          if (test == 1) "abc".Replace(null,"x");
+          if (test == 2) "abc".Split('a',-1);
+          if (test == 3) "a".Split(',',(StringSplitOptions)4);
+          if (test == 4) "abc".Replace("a","x",(StringComparison)6);
+          if (test == 5) "abc".ReplaceLineEndings(null);
+          return "missing";
+        } catch (ArgumentException e) { return e.Name + "/" + e.ParamName; }
+      }
+    }`);
+  const expected = ['ArgumentException/oldValue','ArgumentNullException/oldValue',
+    'ArgumentOutOfRangeException/count','ArgumentException/options','ArgumentException/comparisonType',
+    'ArgumentNullException/replacementText'];
+  try { expected.forEach((value,i)=>assert.equal(script.invoke('Run',i),value)); }
+  finally { script.dispose(); }
+});
+
 test('String.Split handles count, overlapping separators and trimmed empty fields', () => {
   const script = new CSharpInterpreter().create(`
     using System;

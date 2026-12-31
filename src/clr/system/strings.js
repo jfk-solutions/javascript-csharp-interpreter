@@ -2,7 +2,7 @@ import { formatDate, isTimeSpan, formatTimeSpan } from './dates.js';
 import {isIndex,isRange} from '../../runtime/range.js';
 import { formatCalendar } from './calendar.js';
 import { formatGuid, guidType, isGuidString } from './guid.js';
-import { Thrown, isException } from '../../runtime/errors.js';
+import { Thrown, isException, makeException } from '../../runtime/errors.js';
 import { isDecimal, decimalParts, decimalText } from '../../decimal.js';
 import { formatVersion } from '../version.js';
 import { isArray, isDeferred, iterate, itemAt } from '../sequence.js';
@@ -312,12 +312,21 @@ export const MemoryExtensions = {
     return value.slice(start, start + size(length, value.length - start));
   },
 };
-function normalize(s, mode = StringComparison.Ordinal) {
+function argumentError(name,param,message) {
+  throw new Thrown(makeException(name,message,null,param));
+}
+function validateComparison(mode) {
+  if (!Number.isInteger(mode) || mode < 0 || mode > 5)
+    argumentError('ArgumentException','comparisonType','Invalid string comparison');
+}
+function normalize(s, mode = StringComparison.Ordinal, culture) {
   if (typeof s !== 'string') throw new TypeError('Expected string');
   checked(s);
   if (typeof mode === 'boolean') mode = Number(mode);
-  size(mode, 5);
+  validateComparison(mode);
   if (!(mode & 1)) return s;
+  const name = culture && Object.getOwnPropertyDescriptor(culture,'Name')?.value;
+  if (typeof name === 'string' && /^(tr|az)(-|$)/i.test(name)) return changeCase(s,true,culture);
   // Keep the UTF-16 offsets of matches even for characters whose full case
   // mapping expands (for instance ß). Never match a part of an expansion.
   if (/^[\x00-\x7f]*$/.test(s)) return s.toUpperCase();
@@ -328,7 +337,7 @@ function normalize(s, mode = StringComparison.Ordinal) {
   });
 }
 function equals(a, b, mode) {
-  if (mode !== undefined) size(mode, 5);
+  if (mode !== undefined) validateComparison(mode);
   return a === b || (typeof a === 'string' && typeof b === 'string' && normalize(a, mode) === normalize(b, mode));
 }
 
@@ -366,14 +375,14 @@ function changeCase(s,upper,culture) {
   });
 }
 
-function compare(a, b, mode) {
+function compare(a, b, mode, culture) {
   if (a == null || b == null) return a == null ? (b == null ? 0 : -1) : 1;
-  const left = normalize(a, mode), right = normalize(b, mode);
+  const left = normalize(a, mode, culture), right = normalize(b, mode, culture);
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function compareStrings(ordinal, ...args) {
-  if (args.length < 5) return compare(args[0], args[1], ordinal ? StringComparison.Ordinal : args[2]);
+  if (args.length < 5) return compare(args[0], args[1], ordinal ? StringComparison.Ordinal : args[2],args[3]);
   const [a, startA, b, startB, length, comparison] = args;
   // Compare(strA, indexA, strB, indexB, length[, comparisonType]) accepts
   // a comparison length greater than the remaining length of either string.
@@ -384,7 +393,7 @@ function compareStrings(ordinal, ...args) {
     size(start, text.length);
     return text.slice(start, start + length);
   };
-  return compare(part(a, startA), part(b, startB), ordinal ? StringComparison.Ordinal : comparison);
+  return compare(part(a, startA), part(b, startB), ordinal ? StringComparison.Ordinal : comparison,args[6]);
 }
 
 // Keep comparer identities private. Collection constructors must not call
@@ -473,9 +482,12 @@ function split(s, tick, types, separator, ...args) {
     args = [];
   }
   const hasCount = args.length >= 2 || /^(?:int|(?:System\.)?Int32)$/.test(types[1]);
-  const count = hasCount ? size(args.shift(), 2147483647) : 2147483647;
+  const count = hasCount ? args.shift() : 2147483647;
+  if (!Number.isInteger(count) || count < 0 || count > 2147483647)
+    argumentError('ArgumentOutOfRangeException','count','Invalid split count');
   const [options = 0] = args;
-  if (!Number.isInteger(options) || options < 0 || options > 3) throw new RangeError('Invalid split options');
+  if (!Number.isInteger(options) || options < 0 || options > 3)
+    argumentError('ArgumentException','options','Invalid split options');
   if (count === 0) return [];
   const parts = [];
   const removeEmpty = options & StringSplitOptions.RemoveEmptyEntries;
@@ -622,8 +634,8 @@ export function stringMember(s, key, tick, newLine = '\n') {
       ([type],other,mode) => !guidType(type) && equals(s, other, mode));
     case 'CompareTo': return other => compare(s, other);
     case 'Contains': return (value, mode) => normalize(s, mode).includes(normalize(value, mode));
-    case 'StartsWith': return (value, mode) => normalize(s, mode).startsWith(normalize(value, mode));
-    case 'EndsWith': return (value, mode) => normalize(s, mode).endsWith(normalize(value, mode));
+    case 'StartsWith': return (value, mode, culture) => normalize(s, mode, culture).startsWith(normalize(value, mode, culture));
+    case 'EndsWith': return (value, mode, culture) => normalize(s, mode, culture).endsWith(normalize(value, mode, culture));
     case 'Substring':
     case 'AsSpan': return (start,count) => MemoryExtensions.AsSpan(s,start,count);
     case 'ToCharArray': return (...args) => typedArray(MemoryExtensions.AsSpan(s,...args).split(''),'char[]');
@@ -656,10 +668,11 @@ export function stringMember(s, key, tick, newLine = '\n') {
       size(s.length + value.length);
       return s.slice(0, start) + value + s.slice(start);
     };
-    case 'Replace': return (oldValue, replacement, mode) => {
-      if (typeof oldValue !== 'string' || !oldValue) throw new TypeError('Expected a non-empty string');
+    case 'Replace': return (oldValue, replacement, mode, culture) => {
+      if (oldValue == null) argumentError('ArgumentNullException','oldValue','Missing search string');
+      if (oldValue === '') argumentError('ArgumentException','oldValue','Empty search string');
       const text = format(replacement);
-      const source = normalize(s, mode), pattern = normalize(oldValue, mode);
+      const source = normalize(s, mode, culture), pattern = normalize(oldValue, mode, culture);
       let result = '', start = 0;
       for (let at; (at = source.indexOf(pattern, start)) >= 0;) {
         tick();
@@ -670,6 +683,7 @@ export function stringMember(s, key, tick, newLine = '\n') {
       return checked(result + s.slice(start));
     };
     case 'ReplaceLineEndings': return (replacement = newLine) => {
+      if (replacement === null) argumentError('ArgumentNullException','replacementText','Missing replacement text');
       if (typeof replacement !== 'string') throw new TypeError('Expected string');
       let total = s.length;
       return s.replace(/\r\n|[\n\r\f\u0085\u2028\u2029]/g, match => {

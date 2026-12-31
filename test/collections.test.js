@@ -5,6 +5,36 @@ import { CSharpInterpreter, createReference } from '../src/index.js';
 
 const tick = () => {};
 
+test('List range imports retain deferred box types and invalid operations throw CLR exceptions', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    using System.Linq;
+    class Probe {
+     public string Run(){
+       var source = new object[]{ 1L, 1U, 1D };
+       var query = source.Where(x=>true);
+       var a = new List<object>(query);
+       a.AddRange(query);
+       a.InsertRange(1,query);
+       return string.Join(",",a.ConvertAll(x=>x.GetType().Name));
+     }
+     public int Invalid(){
+       var a = new List<int>() {1,2};
+       int n=0;
+       try { a.Insert(3,0); } catch(ArgumentOutOfRangeException){ n++; }
+       try { a.RemoveAt(-1); } catch(ArgumentOutOfRangeException){ n++; }
+       try { a.CopyTo(null); } catch(ArgumentNullException){ n++; }
+       try { a.CopyTo(new int[1]); } catch(ArgumentException){ n++; }
+       try { a.CopyTo(new int[3],-1); } catch(ArgumentOutOfRangeException){ n++; }
+       return n;
+     }
+    }
+  `, 'Probe');
+  assert.equal(instance.invoke('Run'),'Int64,Int64,UInt32,Double,UInt32,Double,Int64,UInt32,Double');
+  assert.equal(instance.invoke('Invalid'),5);
+});
+
 test('expression array access and params-index calls preserve distinct .NET node shapes',async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System;
