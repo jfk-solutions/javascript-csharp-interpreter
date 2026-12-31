@@ -187,6 +187,18 @@ export const catalog = [
     ],
   },
   {
+    name:'System.Linq.Expressions',
+    description:'Inspect a typed lambda and call Compile() to get an interpreted delegate. Both Compile overloads run inside the interpreter.',
+    types:[
+      type('Expression<TDelegate>', 'Body Parameters ReturnType NodeType Type Compile ToString'),
+      type('ParameterExpression', 'Name NodeType Type ToString'),
+      type('BinaryExpression', 'Left Right NodeType Type ToString'),
+      type('ConstantExpression', 'Value NodeType Type ToString'),
+      type('ConditionalExpression', 'Test IfTrue IfFalse NodeType Type ToString'),
+      type('MemberExpression', 'Expression Member NodeType Type ToString'),
+    ],
+  },
+  {
     name:'System.Text',
     description:'Build strings and convert between text and byte arrays in memory.',
     types:[
@@ -366,12 +378,12 @@ export const catalog = [
   },
   {
     name:'System.IO',
-    description:'Read and write memory buffers. File and directory queries use a read-only tree supplied by the host through virtualFiles. No operating system access.',
+    description:'Read and write memory buffers. Host-supplied virtual files are read-only by default. Optional writes stay in session memory. No operating system access.',
     types:[
       type('MemoryStream','CanRead CanSeek CanWrite Capacity Length Position GetBuffer ToArray Seek SetLength Read ReadAsync ReadByte Write WriteAsync WriteByte WriteTo CopyTo CopyToAsync Flush FlushAsync Close Dispose DisposeAsync','Up to 1 MiB. Byte array constructors use fixed-size backing storage.'),
       type('DriveInfo','GetDrives Name DriveType RootDirectory IsReady ToString','Only roots explicitly supplied with virtualDrives.'),
       type('DriveType','Unknown NoRootDirectory Removable Fixed Network CDRom Ram'),
-      type('File','Exists ReadAllText ReadAllBytes ReadAllLines ReadLines OpenRead OpenText','Only supplied text can be read. A name alone grants no content access.'),
+      type('File','Exists ReadAllText ReadAllBytes ReadAllLines ReadLines OpenRead OpenText WriteAllText','A name or byte length alone grants no content access. WriteAllText requires virtualWritable and changes only the in-memory session.'),
       type('FileStream','Name CanRead CanSeek CanWrite Length Position Seek Read ReadByte ReadAsync CopyTo CopyToAsync Flush FlushAsync Close Dispose DisposeAsync','Only FileMode.Open with FileAccess.Read on mounted text. UTF-8 bytes with an independent cursor.'),
       type('FileMode','CreateNew Create Open OpenOrCreate Truncate Append','Only Open is accepted.'),
       type('FileAccess','Read Write ReadWrite','Only Read is accepted.'),
@@ -379,7 +391,7 @@ export const catalog = [
       type('FileNotFoundException','Message InnerException ToString'),
       type('DirectoryNotFoundException','Message InnerException ToString'),
       type('Path','DirectorySeparatorChar AltDirectorySeparatorChar IsPathRooted GetPathRoot GetFullPath Exists Combine GetDirectoryName GetFileName GetFileNameWithoutExtension GetExtension'),
-      type('Directory','Exists CreateDirectory GetCurrentDirectory GetParent GetFiles EnumerateFiles GetDirectories EnumerateDirectories GetFileSystemEntries EnumerateFileSystemEntries','CreateDirectory returns existing directories. Creating a new one throws UnauthorizedAccessException.'),
+      type('Directory','Exists CreateDirectory GetCurrentDirectory GetParent GetFiles EnumerateFiles GetDirectories EnumerateDirectories GetFileSystemEntries EnumerateFileSystemEntries','CreateDirectory returns existing directories. New directories require virtualWritable.'),
       type('FileSystemInfo','FullName Name Exists Extension Attributes ToString'),
       type('DirectoryInfo','FullName Name Exists Extension Attributes Parent GetFileSystemInfos GetFiles GetDirectories EnumerateFiles EnumerateDirectories EnumerateFileSystemInfos ToString'),
       type('FileInfo','FullName Name Exists Extension Attributes Directory DirectoryName Length OpenRead OpenText ToString'),

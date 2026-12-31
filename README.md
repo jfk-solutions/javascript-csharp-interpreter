@@ -287,6 +287,23 @@ An empty source still carries type information. For example, `(from n in Enumera
 
 Use `items.Take(1..^1)` to omit the first and last items or `items.ElementAt(^1)` to read the last item. `items.TryGetNonEnumeratedCount(out var count)` checks for a known length without running the query. A filtered sequence usually needs enumeration to count its matches.
 
+## Inspect and run a typed lambda
+
+Use `createAsync` with `using System.Linq.Expressions;` to load expression tree support. You can inspect the nodes before executing the delegate.
+
+```csharp
+Expression<Func<int, int>> formula = x => x * 3 + 2;
+var sum = (BinaryExpression)formula.Body;
+Console.WriteLine(sum.NodeType.ToString());      // Add
+Console.WriteLine(sum.Left.NodeType.ToString()); // Multiply
+var calculate = formula.Compile();
+Console.WriteLine(calculate(4));                 // 14
+```
+
+`Compile()` and `Compile(true)` both return an interpreted delegate. The runtime keeps captured variables live and applies the same host permissions and execution limits as for other script callbacks. It emits no IL or JavaScript source. See the [comparison cases](test/parity/ExpressionTrees.cs) for the supported shapes.
+
+The current implementation builds trees from typed, expression-bodied lambdas. Captured locals appear as symbolic closure members when inspected. The delegate reads their live values. Programmatic tree construction with `Expression.Parameter` and `Expression.Lambda`, rewriting with `ExpressionVisitor` and query-provider translation are outside this subset.
+
 ## Pass objects and classes from JavaScript
 
 ```js
@@ -631,7 +648,7 @@ try {
 }
 ```
 
-### Read-only virtual files
+### Virtual files and session-local writes
 
 Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs. The interpreter captures the iterable once. Each session gets its own index, released on disposal. There is no operating system fallback.
 
@@ -668,13 +685,13 @@ try {
 }
 ```
 
-Paths are case-sensitive. Both slash styles are accepted and output uses forward slashes. Host entries always start at the virtual root. Relative script paths start at `virtualWorkingDirectory`, an existing absolute virtual directory that defaults to `/`. The working directory is a starting point. Scripts can access every supplied entry, including siblings. Attempts to traverse above the virtual root fail. Listings include immediate children by default. Pass a file name pattern with `*` or `?` and `SearchOption.AllDirectories` for recursive searches. For example, `Directory.GetFiles("messages", "*.txt", SearchOption.AllDirectories)` searches the entire mounted messages directory. A file without text still passes `File.Exists`, but `ReadAllText` and `FileInfo.Length` fail. File lengths count UTF-8 bytes.
+Paths are case-sensitive. Both slash styles are accepted and output uses forward slashes. Host entries always start at the virtual root. Relative script paths start at `virtualWorkingDirectory`, an existing absolute virtual directory that defaults to `/`. The working directory is a starting point. Scripts can access every supplied entry, including siblings. Attempts to traverse above the virtual root fail. Listings include immediate children by default. Pass a file name pattern with `*` or `?` and `SearchOption.AllDirectories` for recursive searches. For example, `Directory.GetFiles("messages", "*.txt", SearchOption.AllDirectories)` searches the entire mounted messages directory. A name alone enables `File.Exists`. Pass `['/project/image.png', {byteLength: 12345}]` to expose `FileInfo.Length` without granting access to the contents. Text entries report their UTF-8 byte length.
 
 An alias matches the first complete segment of a relative path, including case. In the example, `%MESSAGES%/en.txt`, `messages/en.txt` and `/project/messages/en.txt` resolve to one file. Targets must be absolute directories in the mounted tree. Aliases never expand recursively. Use `Path.GetFullPath` to resolve an alias before checking the root with `Path.IsPathRooted`.
 
 For lazy traversal, use `Directory.EnumerateFiles`, `EnumerateDirectories` or `EnumerateFileSystemEntries`. Their `DirectoryInfo` counterparts yield typed entries.
 
-`Directory.CreateDirectory` returns the metadata for an existing directory. Attempting to create a missing directory raises `UnauthorizedAccessException` and leaves the tree unchanged.
+By default, `Directory.CreateDirectory` returns metadata for an existing directory and throws `UnauthorizedAccessException` for a missing one. Set `virtualWritable: true` alongside `virtualFiles` to allow directory creation and `File.WriteAllText(path, text)` inside the session. Changes stay in memory and disappear on disposal. They never reach the host files or another session.
 
 ### Compatibility limits
 
@@ -683,6 +700,8 @@ Generated async iterators support `[EnumeratorCancellation]` and `WithCancellati
 `System.Text.Json` encodes `byte[]` as a Base64 string. Use `List<byte>` for numeric arrays. `System.Security.Authentication.SslProtocols` provides enum values only. Transport configuration stays with the host.
 
 Stream readers and writers accept a `MemoryStream` created in the same interpreter session. Readers also accept `new FileStream(path, FileMode.Open, FileAccess.Read)` for a mounted file with supplied text. Each handle reads UTF-8 bytes from an independent cursor. Missing files raise `FileNotFoundException`. Missing permissions raise `UnauthorizedAccessException`. Pass an encoding and `leaveOpen` set to true to reuse a stream after disposing its reader or writer. A stream holds up to 1 MiB and the normal execution budget still applies. A supplied byte array provides fixed-size backing storage. The text reader decodes the remaining buffer on first access, so the stream position can advance ahead of the characters returned.
+
+The writable overlay accepts up to 1 MiB of UTF-8 per file and 16 MiB across active writes. Replacing a metadata-only entry makes the newly supplied text readable without revealing its previous contents.
 
 `Task.WaitAsync` supports cancellation tokens, timeouts up to 2,147,483,647 milliseconds and combinations of both. Canceling a wait leaves the original task running. Custom time providers are unavailable.
 

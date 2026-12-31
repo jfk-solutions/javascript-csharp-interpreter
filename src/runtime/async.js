@@ -9,6 +9,8 @@ import { itemType } from './patterns.js';
 import { markBox } from './boxing.js';
 import { tupleFields } from './tuples.js';
 import { stackElement } from './spans.js';
+import { isHandler } from './interpolation-handlers.js';
+import { bounded } from './operators.js';
 import { asyncExceptions } from './async-exceptions.js';
 
 // Only branches that can suspend require a continuation. Ordinary subtrees
@@ -507,11 +509,28 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         }
         throw new Thrown({Message:'No matching switch arm',Name:'SwitchExpressionException'});
       }
-      case 'interpolate':
+      case 'interpolate': {
+        // Format left-to-right while the current host value is still live.
+        // A later await can change the same wrapper. Custom handlers instead
+        // receive the original arguments through their own AppendFormatted.
+        if (node.utf8 || !type || !isHandler(p.lookupType(type,frame.owner ?? p.scriptType(frame.receiver)))) {
+          let text = '';
+          for (const part of node.parts) {
+            tick();
+            if (typeof part === 'string') text = bounded(text + part);
+            else {
+              const info = {};
+              const input = yield* expression(part.expr,frame,undefined,info);
+              text = bounded(text + p.formatHole(part,frame,input,info));
+            }
+          }
+          return node.utf8 ? Array.from(new TextEncoder().encode(text),b=>{tick(); return b;}) : text;
+        }
         reduced.parts = [];
         for (const part of node.parts)
           reduced.parts.push(typeof part === 'string' ? part : {...part,expr:yield* snapshot(part.expr)});
         break;
+      }
       default: throw new Error('Unsupported await in ' + node.kind);
     }
     return evaluate(reduced,frame,type,context);

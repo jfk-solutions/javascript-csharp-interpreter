@@ -30,6 +30,7 @@ const loaders = new Map([
   ['System.Threading.Tasks', async () => (await import('./tasks.js')).tasks],
   ['System.Collections.Generic', async () => (await import('./collections.js')).collections],
   ['System.Linq', async () => (await import('./linq.js')).linq],
+  ['System.Linq.Expressions', async () => (await import('./expression-trees.js')).expressionTrees],
   ['System.Text', async () => (await import('./text.js')).text],
   ['System.Text.Json', async () => (await import('./json.js')).json],
   ['System.Globalization', async () => (await import('./globalization.js')).globalization],
@@ -58,6 +59,9 @@ export function library(context, extra) {
   const collectionTargets = new Set();
   const reflection = metadata(context);
   context.descriptorType = reflection.descriptorType;
+  context.describe = reflection.describe;
+  context.registerEnum = reflection.registerEnum;
+  context.registerTypes = reflection.registerTypes;
   for (const [path, factory] of [['System',()=>reflection],['System',system],['System',array],
     ['System',version],['System',uri],...extra]) {
     const module = factory(context);
@@ -87,7 +91,8 @@ export function library(context, extra) {
     for (const key of Object.keys(module.classes ?? {})) namespaces.get(namespace).add(key);
   }
   return {
-    globals, classes, defaults, collectionTargets, format, describe:reflection.describe,
+    globals, classes, defaults, collectionTargets, format, describe:reflection.describe, formatEnum:reflection.formatEnum,
+    expressionTree:modules.find(module=>module.expressionTree)?.expressionTree,
     namespace:path=>namespacePaths.get(path),
     deconstruct(value) {
       for (const module of modules) {

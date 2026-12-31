@@ -1,7 +1,7 @@
 import { bind, select } from './bindings.js';
 import { delegateSignature, lambdaOutput } from './generics.js';
 import { isReference } from './references.js';
-import { simple } from './types.js';
+import { simple, typeArguments } from './types.js';
 
 const signatures = new WeakMap();
 
@@ -90,7 +90,28 @@ function signature(node,target,p,owner,declared) {
     readonlyReturn:contract?.readonlyReturn || result?.startsWith('ref readonly ')};
 }
 
+function expressionDelegate(type,owner,p) {
+  if (!p.expressionTree || !type || type === 'var' || type === 'dynamic') return;
+  const expanded = p.expand(type,owner).replace(/\?$/,'');
+  if (!/^(?:System\.Linq\.Expressions\.)?Expression<.+>$/.test(expanded) ||
+      p.lookupType(type,owner)) return;
+  const args = typeArguments(expanded);
+  if (args.length === 1) return p.expand(args[0],owner);
+}
+
 export function lambda(node,locals,expectedType,context,p) {
+  const delegateType = expressionDelegate(expectedType,locals.owner,p);
+  if (!delegateType) return buildDelegate(node,locals,expectedType,context,p);
+
+  // Compile() reuses the ordinary script delegate and its captured cells.
+  // Keep the delegate's lambda metadata off the expression tree itself.
+  const metadata = {};
+  const delegate = buildDelegate(node,locals,delegateType,metadata,p);
+  context.type = expectedType;
+  return p.expressionTree({node,locals,delegateType,delegate,p,owner:metadata.lambdaOwner,type:expectedType});
+}
+
+function buildDelegate(node,locals,expectedType,context,p) {
   context.lambda = node;
   context.lambdaOwner = locals.owner ?? p.scriptType(locals.receiver);
   // A file's lexical context carries imports, while the merged declaration

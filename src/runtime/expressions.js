@@ -354,6 +354,20 @@ export function expressions(p) {
     }
   }
 
+  function formatHole(part,locals,input,info) {
+    // Interpolation supplies no preferred operand type. Only an explicit
+    // host scalar registration may select a conversion for a wrapper.
+    const scalar = p.operand(input,info);
+    let value = p.formatEnum(scalar,part.format,info.boxedType ?? info.type,info.typeOwner ?? locals.owner) ??
+      format(scalar,part.format,info.type);
+    if (part.alignment != null) {
+      const n = typeof part.alignment === 'number' ? part.alignment : evaluate(part.alignment,locals);
+      if (!Number.isInteger(n) || Math.abs(n) > 1048576) throw new RangeError('Alignment limit');
+      value = n < 0 ? value.padEnd(-n) : value.padStart(n);
+    }
+    return value;
+  }
+
   function interpolate(parts,locals) {
     let text = '';
     for (const part of parts) {
@@ -361,12 +375,7 @@ export function expressions(p) {
       if (typeof part === 'string') text = bounded(text + part);
       else {
         const info = {};
-        let value = format(evaluate(part.expr,locals,undefined,info),part.format,info.type);
-        if (part.alignment != null) {
-          const n = typeof part.alignment === 'number' ? part.alignment : evaluate(part.alignment,locals);
-          if (!Number.isInteger(n) || Math.abs(n) > 1048576) throw new RangeError('Alignment limit');
-          value = n < 0 ? value.padEnd(-n) : value.padStart(n);
-        }
+        const value = formatHole(part,locals,evaluate(part.expr,locals,undefined,info),info);
         text = bounded(text + value);
       }
     }
@@ -806,6 +815,6 @@ export function expressions(p) {
     }
   }
 
-  return {evaluate,match,indexReference,initialize,receiver,elements,argumentsList,
+  return {evaluate,match,indexReference,initialize,receiver,elements,argumentsList,formatHole,
     skipped,finishAccess:lifted.finishAccess,accessType:lifted.accessType};
 }

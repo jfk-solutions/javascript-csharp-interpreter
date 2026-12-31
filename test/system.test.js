@@ -6,6 +6,63 @@ import { CSharpInterpreter } from '../src/index.js';
 const { globals, classes, member } = system();
 const method = (value, name) => member(value, name).get();
 
+test('expression rendering never invokes host coercion and bounds recursive output',async ()=>{
+  const {renderExpression} = await import('../src/clr/expression-render.js');
+  const {ExpressionType: T} = await import('../src/clr/expression-types.js');
+  const value = new Proxy({}, {get(){ assert.fail('Unexpected host member read'); }});
+  const constant = {NodeType:T.Constant,Value:value,Type:{FullName:'Demo.Value'}};
+  assert.equal(renderExpression(constant),'value(Demo.Value)');
+  const cycle = {NodeType:T.Not};
+  cycle.Operand = cycle;
+  assert.throws(()=>renderExpression(cycle),/Expression rendering limit/);
+  const parameter = {NodeType:T.Parameter};
+  const lambda = {NodeType:T.Lambda,Parameters:[parameter],Body:{
+    NodeType:T.Add,Left:parameter,Right:{NodeType:T.Constant,Value:3}
+  }};
+  let ticks = 0;
+  assert.equal(renderExpression(lambda,()=>ticks++),'Param_0 => (Param_0 + 3)');
+  assert.equal(ticks,5);
+});
+
+test('LINQ expression ToString renders .NET operators, methods, members and branches',async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Test {
+      string Predicate() {
+        Expression<Func<int,int,bool>> p = (x,y) => x == y || x >= 2 && y < 5;
+        return p.ToString();
+      }
+      string Members() {
+        Expression<Func<string,bool>> p = s => s.Length > 0 && s.StartsWith("x");
+        return p.ToString();
+      }
+      string Branch() {
+        Expression<Func<int,string>> p = x => x < 0 ? "minus" : x.ToString();
+        return p.ToString();
+      }
+      string StaticCall() {
+        Expression<Func<int,int>> p = x => Math.Abs(x);
+        return p.ToString();
+      }
+      string Array() {
+        Expression<Func<int[],int>> p = a => a.Length + a[1];
+        return p.ToString();
+      }
+      string Conversion() {
+        Expression<Func<int,long>> p = x => checked((long)x);
+        return p.ToString();
+      }
+    }`,'Test');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Predicate'),'(x, y) => ((x == y) OrElse ((x >= 2) AndAlso (y < 5)))');
+  assert.equal(app.invoke('Members'),'s => ((s.Length > 0) AndAlso s.StartsWith("x"))');
+  assert.equal(app.invoke('Branch'),'x => IIF((x < 0), "minus", x.ToString())');
+  assert.equal(app.invoke('StaticCall'),'x => Abs(x)');
+  assert.equal(app.invoke('Array'),'a => (ArrayLength(a) + a[1])');
+  assert.equal(app.invoke('Conversion'),'x => ConvertChecked(x, Int64)');
+});
+
 test('Index and Range render in interpolation and composite formats without trusting lookalikes', t=>{
   const instance = new CSharpInterpreter().create(`
     using System;

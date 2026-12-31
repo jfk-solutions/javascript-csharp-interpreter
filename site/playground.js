@@ -414,6 +414,24 @@ for (int i = 0; i < clip.Length; i++)
     Console.WriteLine($"{before,-11}{after}");
 }
 Console.WriteLine($"Peak in source array = {samples[4]}");`
+  },
+  {
+    title: 'Expression trees · inspect a formula',
+    file: 'Formula.cs',
+    source: `using System;
+using System.Linq.Expressions;
+
+Expression<Func<int, int>> formula = x => x * 3 + 2;
+var sum = (BinaryExpression)formula.Body;
+
+Console.WriteLine(formula.ToString());
+Console.WriteLine($"Root   {sum.NodeType.ToString()}");
+Console.WriteLine($"Left   {sum.Left.NodeType.ToString()}");
+Console.WriteLine($"Right  {sum.Right.NodeType.ToString()}");
+
+var calculate = formula.Compile();
+for (int x = 0; x < 5; x++)
+    Console.WriteLine($"f({x}) = {calculate(x),2}");`
   }
 ];
 

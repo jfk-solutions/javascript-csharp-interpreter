@@ -144,8 +144,11 @@ export interface ScriptLocation {
   readonly column: number;
 }
 export interface InterpreterOptions {
-  /** Read-only virtual paths. Omit text for names only. A trailing slash declares a directory. */
-  virtualFiles?: Iterable<readonly [path: string, text?: string | undefined]>;
+  /** Omit data for names only, or provide byteLength for size metadata without readable content.
+   * A trailing slash declares a directory. The supplied tree is captured at construction. */
+  virtualFiles?: Iterable<readonly [path: string, data?: string | { readonly byteLength: number } | undefined]>;
+  /** Enable session-local in-memory changes. Requires virtualFiles. Defaults to false. */
+  virtualWritable?: boolean;
   /** Explicit virtual drive roots and kinds. Requires virtualFiles. */
   virtualDrives?: Iterable<readonly [root: string, type: 'Unknown'|'NoRootDirectory'|'Removable'|'Fixed'|'Network'|'CDRom'|'Ram']>;
   /** Absolute directory from virtualFiles for resolving relative script paths. Defaults to '/'. */

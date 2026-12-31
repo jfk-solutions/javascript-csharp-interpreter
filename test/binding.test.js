@@ -4,6 +4,68 @@ import { CSharpInterpreter } from '../src/index.js';
 import {decimal,isDecimal,decimalText} from '../src/decimal.js';
 import {extensionTypes,extensionBlockTypes} from '../src/runtime/extension-types.js';
 
+test('expression node kinds are reflected Int32 enum values with .NET names',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Sample {
+      string Names() {
+        ExpressionType code = ExpressionType.GreaterThanOrEqual;
+        return code.ToString() + "/" + code.ToString("D") + "/" +
+          Enum.GetName(typeof(ExpressionType), ExpressionType.IsFalse);
+      }
+      bool Metadata() => typeof(ExpressionType).IsEnum &&
+        typeof(ExpressionType) == typeof(System.Linq.Expressions.ExpressionType) &&
+        typeof(ExpressionType).FullName == "System.Linq.Expressions.ExpressionType" &&
+        Enum.GetUnderlyingType(typeof(ExpressionType)) == typeof(int) &&
+        Enum.GetNames(typeof(ExpressionType)).Length == 85;
+      string Display() => $"{ExpressionType.Add}/{ExpressionType.Lambda:X}/{18}";
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Names'),'GreaterThanOrEqual/16/IsFalse');
+  assert.equal(script.invoke('Metadata'),true);
+  assert.equal(script.invoke('Display'),'Add/00000012/18');
+});
+
+test('typed enum interpolation preserves flags, format and namespace identity',t=>{
+  const script = new CSharpInterpreter().create(`
+    namespace Start { enum Mode { Begin = 1 } }
+    namespace End { enum Mode { Stop = 1 } }
+    [Flags] enum Access : byte { Read = 1, Write = 2 }
+    class Sample {
+      string Run() {
+        Start.Mode mode = Start.Mode.Begin;
+        Access flags = Access.Read | Access.Write;
+        return $"{mode}/{End.Mode.Stop}/{flags}/{flags:D}/{flags:X}/{TypeCode.Int32}/{(int)mode}";
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Begin/Stop/Read, Write/3/03/Int32/1');
+});
+
+test('expression nodes retain their CLR shape and share typeof descriptors',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Sample {
+      bool Inspect() {
+        Expression<Func<int,int>> tree = x => x + 1;
+        Expression body = tree.Body;
+        BinaryExpression sum = (BinaryExpression)body;
+        return tree is LambdaExpression && tree.NodeType == ExpressionType.Lambda &&
+          tree.Type == typeof(Func<int,int>) && body is BinaryExpression &&
+          body.NodeType == ExpressionType.Add && body.NodeType.ToString() == "Add" &&
+          body.Type == typeof(int) && sum.Left.Type == typeof(System.Int32) &&
+          sum.Left is ParameterExpression && sum.Right is ConstantExpression;
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Inspect'),true);
+});
+
 test('nullable overloads use declared argument types across both spellings and method results', t=>{
   const script = new CSharpInterpreter().create(`
     class Handler {

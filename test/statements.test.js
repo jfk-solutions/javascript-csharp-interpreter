@@ -107,6 +107,63 @@ test('target-typed arguments follow reduced extensions, local functions and dele
   ]) assert.equal(instance.invoke(method),expected,method);
 });
 
+test('compiled expression trees use captured cells and never execute the body during construction',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    using Tree = System.Linq.Expressions.Expression<System.Func<int,int>>;
+    class Sample {
+      int calls;
+      int Add(int n) { calls++; return n+1; }
+      public int[] Capture() {
+        int delta=4;
+        Expression<Func<int,int>> expression = x => Add(x + delta);
+        int before = calls;
+        var first = expression.Compile();
+        int compiled = calls;
+        delta=8;
+        var second = expression.Compile();
+        int a = first(2);
+        delta=12;
+        int b = second.Invoke(3);
+        return new[]{before,compiled,a,b,calls};
+      }
+      public int[] Qualified() {
+        System.Linq.Expressions.Expression<System.Func<int,int,int>> sum=(x,y)=>x+y;
+        Tree doubleIt = x=>x*2;
+        return new[]{sum.Compile()(2,3),doubleIt.Compile().Invoke(7)};
+      }
+      public int[] Independent() {
+        int delta=1;
+        Func<int,int> ordinary=x=>x+delta;
+        Expression<Func<int,int>> tree=x=>x*delta;
+        var fn=tree.Compile();
+        delta=4;
+        return new[]{ordinary(2),fn(2)};
+      }
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Capture'),[0,0,11,16,2]);
+  assert.deepEqual(instance.invoke('Qualified'),[5,14]);
+  assert.deepEqual(instance.invoke('Independent'),[6,8]);
+});
+
+test('a script delegate named Expression shadows the imported expression tree type',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    delegate int Expression<T>(T value);
+    class Sample {
+      int Run() {
+        Expression<int> twice = n => n * 2;
+        global::System.Linq.Expressions.Expression<Func<int,int>> three = n => n * 3;
+        return twice(6)+three.Compile()(10);
+      }
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),42);
+});
+
 test('declared delegate defaults and params apply to method groups, Invoke and typed lambdas',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

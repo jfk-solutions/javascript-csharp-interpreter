@@ -103,6 +103,19 @@ export function metadata(context = {}) {
   const {tick = () => {}, scriptType, lookupType, staticObject} = context;
   const cache = new Map(), declarations = new WeakMap(), codes = new WeakMap(), enumValues = new WeakMap();
   const sourceNames = new WeakMap();
+  // Namespace modules register only their own declarations when loaded.
+  // Keep the dynamic GetType tag separate from host capability allowlists.
+  const namespaces = new Map(), enumTypes = new Set(), runtimeTypes = new WeakMap();
+  function registerTypes(namespace,names) {
+    for (const name of names) namespaces.set(name,namespace);
+    return (value,name)=>runtimeTypes.set(value,name);
+  }
+  function registerEnum(fullname,values) {
+    const dot = fullname.lastIndexOf('.');
+    namespaces.set(fullname.slice(dot+1),fullname.slice(0,dot));
+    enumTypes.add(fullname);
+    enumValues.set(describe(fullname),Object.entries(values));
+  }
   let descriptionDepth = 0;
   const Type = Object.freeze({
     get EmptyTypes() { return methods.snapshot([], 'System.Type'); },
@@ -197,6 +210,15 @@ export function metadata(context = {}) {
       if (!bits && parts.length) return parts.reverse().join(', ');
     }
     return String(value);
+  }
+  // Only an explicitly typed integer can name an enum member. Resolve it in
+  // its source scope so identical short names cannot affect one another.
+  function formatEnum(value,spec,name,owner) {
+    if (!isInteger(value) || typeof name!=='string' || aliases.has(name) ||
+        name==='var' || name==='dynamic') return;
+    const raw = /^(?:System\.)?Nullable<(.+)>$/.exec(name)?.[1] ?? name.replace(/\?$/,'');
+    const type = describe(raw,owner);
+    if (type.IsEnum) return enumText(type,value,spec==null || spec==='' ? 'G' : spec);
   }
   function enumArray(type,element,select) {
     const values = entries(type).map(pair=>{ tick(); return select(pair); });
@@ -305,6 +327,10 @@ export function metadata(context = {}) {
       aliases.has(element) ? undefined : lookupType?.(element,owner);
     if (!cls && ['BindingFlags','MethodInfo','ParameterInfo','MethodBase'].includes(element))
       element = 'System.Reflection.'+element;
+    if (!cls && !array && namespaces.size) {
+      const namespace = namespaces.get(element.split('<',1)[0]);
+      if (namespace) element = namespace+'.'+element;
+    }
     const item = array ? describe(element,owner) : null;
     const shape = array ? null : typeShape(element,cls);
     const names = shape?.parts.map(({name,params})=>name+(params.length ? '`'+params.length : ''));
@@ -328,7 +354,8 @@ export function metadata(context = {}) {
     if (cache.has(fullname)) return cache.get(fullname);
     const source = array ? sourceNames.get(item)+suffix : sourceName(shape,argumentsList.map(t=>sourceNames.get(t)));
     if (source.length > 65536 || fullname.length > 65536) throw new RangeError('Metadata name limit');
-    const isEnum = cls?.kind === 'enum' || fullname === 'System.TypeCode' || fullname === 'System.Reflection.BindingFlags';
+    const isEnum = cls?.kind === 'enum' || fullname === 'System.TypeCode' ||
+      fullname === 'System.Reflection.BindingFlags' || enumTypes.has(fullname);
     const isInterface = cls?.kind === 'interface' || fullname === 'System.Runtime.CompilerServices.IUnion' ||
       (!cls && generic && /^I[A-Z]/.test(name) &&
       (namespace === 'System' || namespace === 'System.Collections.Generic'));
@@ -444,6 +471,7 @@ export function metadata(context = {}) {
       }
     }
     if (key === 'GetType' && value != null) {
+      if (runtimeTypes.has(value)) return read(()=>describe(runtimeTypes.get(value)));
       if (methods.kind.has(value)) return read(()=>describe(methods.kind.get(value)));
       if (isDecimal(value)) return read(()=>describe('System.Decimal'));
       if (isException(value)) return read(()=>describe('System.'+exceptionTypeName(value)));
@@ -456,6 +484,6 @@ export function metadata(context = {}) {
     }
   }
 
-  return {globals:{Type,TypeCode,Enum,Reflection,BindingFlags,MethodBase,Assembly},member,describe,
+  return {globals:{Type,TypeCode,Enum,Reflection,BindingFlags,MethodBase,Assembly},member,describe,registerTypes,registerEnum,formatEnum,
     descriptorType:value=>declarations.get(value) ?? sourceNames.get(value)};
 }

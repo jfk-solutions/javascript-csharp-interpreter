@@ -15,7 +15,7 @@ const fixtures = [
   'UserConversions', 'GenericConstraints', 'StructValues', 'ExtensionMembers', 'ConditionalOperators',
   'NullableOperators', 'QueryExpressions', 'Tuples', 'References', 'Deconstruction', 'Dispatch', 'Patterns',
   'Boxing', 'HotLoops', 'OverloadSelection', 'IndexersAndKeys', 'NaturalLambdas', 'LambdaInference',
-  'EmptyQueries', 'DtoQueries', 'NamespaceLookup', 'CallerInfo', 'SpanRanges', 'DelegateDefaults', 'GenericCollections', 'SpanOverloads', 'TargetArguments', 'ConditionalCalls', 'InterpolationHandlers', 'CollectionBuilders', 'InlineArrays', 'ModuleAndCollections', 'PriorityCases', 'ConversionChains'
+  'EmptyQueries', 'DtoQueries', 'NamespaceLookup', 'CallerInfo', 'ExpressionTrees', 'SpanRanges', 'DelegateDefaults', 'GenericCollections', 'SpanOverloads', 'TargetArguments', 'ConditionalCalls', 'InterpolationHandlers', 'CollectionBuilders', 'InlineArrays', 'ModuleAndCollections', 'PriorityCases', 'ConversionChains'
 ];
 for (const fixture of fixtures) {
   describe('.NET 11 parity for ' + fixture, async () => {

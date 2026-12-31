@@ -226,6 +226,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     onMeasurement:options.onMeasurement,
     virtualWorkingDirectory:options.virtualWorkingDirectory,
     virtualPathAliases:options.virtualPathAliases,
+    virtualWritable:options.virtualWritable,
     registerEnumeratorCancellation:link=>{ execution.linkEnumeratorTokens = link; },
     registerSleep:options.cooperativeSleep ? (thread,delay)=>{
       sleepCall = host.bind(thread.Sleep,thread);
@@ -302,7 +303,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     deconstruct:clr.deconstruct,call,operator,statement:(...args)=>statement(...args)};
   p.clone = recordCloner(p,{objects,cloneStorage,withEntry,allocate,bodyValue,lifetime});
   p.scriptType = value=>objects.get(value)?.chain[0];
-  Object.assign(p,{imports,staticImports,methodsFor});
+  Object.assign(p,{imports,staticImports,methodsFor,expand,expressionTree:clr.expressionTree});
   p.argumentLevels = (fn,type,locals)=>{
     const declared = type && delegateLevels(type,locals,p);
     if (declared) return declared;
@@ -345,6 +346,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   };
   p.suspended = result=>suspensions.has(result);
   p.describe = (type,owner)=>clr.describe(type,owner);
+  p.formatEnum = clr.formatEnum;
   Object.assign(p,hostOperands(options.hostConversions,options.hostScalarTypes),expressions(p));
   p.collectionBuilder = isType.collectionBuilder = collectionBuilders({...p,resolveMethod,invoke,staticObject,expand});
   p.interpolateHandler = interpolationHandlers(p);

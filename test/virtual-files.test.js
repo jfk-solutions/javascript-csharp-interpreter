@@ -501,6 +501,74 @@ test('virtual aliases require data properties, single segments and absolute moun
   }
 });
 
+test('virtual byte length snapshots expose sizes through FileInfo without granting content access',async t=>{
+  const metadata = {byteLength:12345};
+  const engine = new CSharpInterpreter({virtualFiles:[
+    ['/dir/file.bin',metadata],['/dir/empty.bin',{byteLength:0}],
+    ['/dir/large.bin',{byteLength:4294967297}],['/dir/max.bin',{byteLength:Number.MAX_SAFE_INTEGER}]
+  ]});
+  metadata.byteLength = 1;
+  const source = `
+    using System;
+    using System.IO;
+    class Probe {
+      long Length(string path) => new FileInfo(path).Length;
+      long Listed(string name) {
+        foreach (var file in new DirectoryInfo("/dir").GetFiles())
+          if (file.Exists && file.Name == name && File.Exists(file.FullName)) return file.Length;
+        return -1;
+      }
+      bool Denied(string path) {
+        try { File.ReadAllText(path); return false; } catch (UnauthorizedAccessException) {}
+        try { File.ReadAllBytes(path); return false; } catch (UnauthorizedAccessException) {}
+        try { using var stream = new FileStream(path,FileMode.Open,FileAccess.Read); return false; }
+        catch (UnauthorizedAccessException) {}
+        try { using var input = new FileInfo(path).OpenRead(); return false; }
+        catch (UnauthorizedAccessException) {}
+        return true;
+      }
+    }`;
+  for (let i=0;i<2;i++) {
+    const app = await engine.createAsync(source);
+    t.after(()=>app.dispose());
+    for (const [file,size] of [['file.bin',12345],['empty.bin',0],['large.bin',4294967297],['max.bin',Number.MAX_SAFE_INTEGER]]) {
+      const path = '/dir/'+file;
+      assert.equal(app.invoke('Length',path),size,path);
+      assert.equal(app.invoke('Listed',file),size,path);
+      assert.equal(app.invoke('Denied',path),true,path);
+    }
+    metadata.byteLength = 2;
+  }
+});
+
+test('virtual byte lengths reject invalid numbers and accessors without invoking user code',()=>{
+  const configure = metadata=>new CSharpInterpreter({virtualFiles:[['/dir/file.bin',metadata]]});
+  let touched = false;
+  for (const byteLength of [-1,0.5,NaN,Infinity,Number.MAX_SAFE_INTEGER+1,'1',null,undefined])
+    assert.throws(()=>configure({byteLength}),error=>error instanceof RangeError || error instanceof TypeError);
+  assert.throws(()=>configure({get byteLength(){ touched=true; return 12345; }}),TypeError);
+  assert.equal(touched,false);
+});
+
+test('standalone virtual files capture length metadata without allocating file contents',()=>{
+  const metadata = {byteLength:4294967297};
+  const {File,FileInfo} = snapshot([['/item',metadata]]);
+  metadata.byteLength = 12;
+  assert.equal(FileInfo('/item').Length,4294967297);
+  assert.throws(()=>File.ReadAllText('/item'),/not provided/);
+  assert.throws(()=>snapshot([['/folder/',metadata]]),/directories/);
+  assert.throws(()=>snapshot([['/item',Object.create(metadata)]]),TypeError);
+});
+
+test('virtualWritable is an explicit boolean option requiring a virtual file tree when enabled',()=>{
+  assert.equal(new CSharpInterpreter().virtualWritable,false);
+  assert.equal(new CSharpInterpreter({virtualWritable:false}).virtualWritable,false);
+  assert.equal(new CSharpInterpreter({virtualFiles:[],virtualWritable:true}).virtualWritable,true);
+  assert.throws(()=>new CSharpInterpreter({virtualWritable:true}),/virtualFiles/);
+  for (const virtualWritable of [null,1,'true',{}])
+    assert.throws(()=>new CSharpInterpreter({virtualFiles:[],virtualWritable}),TypeError);
+});
+
 test('virtual name-only entries support browsing without granting access to contents', async () => {
   const entries = [['data/sub/a.txt'],['data/name.txt'],['data/.hidden','secret'],['data/known.txt','ä😀']];
   const engine = new CSharpInterpreter({virtualFiles:entries});

@@ -4,6 +4,7 @@ import { memoryStream } from './memory-stream.js';
 import { stringReader } from './string-reader.js';
 import { streamText } from './stream-text.js';
 import { deferred } from './sequence.js';
+import { captureFileData } from './virtual-file-data.js';
 
 // A virtual path never reaches an operating system API. Both slash styles
 // resolve against one case-sensitive root. Returned paths use forward slashes.
@@ -27,11 +28,14 @@ export function virtualFiles(entries,context = {}) {
   const openVirtualReader = context.openVirtualReader ?? streamText(context).classes.StreamReader;
   const reader = stringReader(context);
   const files = new Map(), directories = new Map(), encoded = new Map();
+  const writable = context.virtualWritable === true;
+  const written = new Map();
+  let writtenBytes = 0;
   let pathSize = 0;
   function reserve(path) {
-    pathSize += path.length;
-    if (files.size + directories.size >= 100000 || pathSize > 16 * limit)
+    if (files.size + directories.size >= 100000 || pathSize + path.length > 16 * limit)
       throw new RangeError('Virtual file index limit');
+    pathSize += path.length;
   }
   function pathText(value) {
     if (typeof value !== 'string' || value.includes('\0')) throw new TypeError('Expected a virtual path');
@@ -83,12 +87,11 @@ export function virtualFiles(entries,context = {}) {
   for (const entry of entries) {
     if (!Array.isArray(entry) || entry.length < 1 || entry.length > 2)
       throw new TypeError('Expected a virtual path and optional file text');
-    const raw = dataAt(entry,0), text = dataAt(entry,1);
-    if (text !== undefined && typeof text !== 'string') throw new TypeError('Expected file text');
-    if (text !== undefined && text.length > limit) throw new RangeError('Virtual file too large');
+    const raw = dataAt(entry,0), data = captureFileData(dataAt(entry,1));
+    if (typeof data === 'string' && data.length > limit) throw new RangeError('Virtual file too large');
     const path = resolve(raw);
     const isDirectory = pathText(raw).endsWith('/');
-    if (isDirectory && text !== undefined) throw new TypeError('Virtual directories cannot contain file text');
+    if (isDirectory && data !== undefined) throw new TypeError('Virtual directories cannot contain file text or metadata');
     if (isDirectory && directories.has(path)) continue;
     if (directories.has(path) || files.has(path)) throw new Error('Duplicate virtual path');
     const parts = path.slice(1).split('/');
@@ -105,7 +108,7 @@ export function virtualFiles(entries,context = {}) {
     if (isDirectory) continue;
     reserve(path);
     directory(parent).files.push(path);
-    files.set(path,text);
+    files.set(path,data);
   }
   cwd = resolve(context.virtualWorkingDirectory ?? '/');
   directory(cwd);
@@ -123,6 +126,7 @@ export function virtualFiles(entries,context = {}) {
     files.clear();
     directories.clear();
     encoded.clear();
+    written.clear();
   },{once:true});
   function exists(store,path) {
     if (!path || typeof path !== 'string') return false;
@@ -144,7 +148,7 @@ export function virtualFiles(entries,context = {}) {
   function content(path) {
     if (!files.has(path)) throw new Thrown(makeException('FileNotFoundException','Virtual file not found'));
     const text = files.get(path);
-    if (text === undefined) throw new Thrown(makeException('UnauthorizedAccessException','Virtual file content was not provided'));
+    if (typeof text !== 'string') throw new Thrown(makeException('UnauthorizedAccessException','Virtual file content was not provided'));
     return text;
   }
   function fileBytes(path) {
@@ -174,7 +178,43 @@ export function virtualFiles(entries,context = {}) {
       for (let line; (line = source.ReadLine()) !== null;) yield line;
     } finally { source.Dispose(); }
   }
+  // The host snapshot is copied into these per-session maps on construction.
+  // Build and validate the entire edit before mutating any reachable entry.
+  function writePath(path) {
+    if (context.signal?.aborted)
+      throw new Thrown(makeException('ObjectDisposedException','Virtual tree disposed.'));
+    if (typeof path === 'string') {
+      if (path.length > limit) throw new RangeError('Virtual path too long');
+      for (let i=0;i<path.length;i+=1024) tick();
+    }
+    return resolve(path,true);
+  }
+  function writeAllText(path,text) {
+    if (arguments.length !== 2 || (text != null && typeof text !== 'string'))
+      throw new TypeError('Expected a virtual path and text');
+    const full = writePath(path);
+    if (directories.has(full) || /[\\/]$/.test(path))
+      throw new Thrown(makeException('UnauthorizedAccessException','Cannot write a directory as a file.'));
+    const parent = directory(full.slice(0,full.lastIndexOf('/')) || '/');
+    text ??= '';
+    if (text.length > limit) throw new RangeError('Virtual file too large');
+    for (let i=0;i<text.length;i+=1024) tick();
+    const bytes = new TextEncoder().encode(text);
+    if (bytes.length > limit) throw new RangeError('Virtual file too large');
+    const total = writtenBytes - (written.get(full) ?? 0) + bytes.length;
+    if (total > 16 * limit) throw new RangeError('Virtual write limit');
+    if (!files.has(full)) {
+      reserve(full);
+      parent.files.push(full);
+    }
+    // Replace instead of mutating bytes held by earlier read-only streams.
+    writtenBytes = total;
+    written.set(full,bytes.length);
+    files.set(full,text);
+    encoded.set(full,bytes);
+  }
   const File = Object.freeze({
+    ...(writable && {WriteAllText:writeAllText}),
     Exists: path => exists(files,path),
     ReadAllText:path=>content(resolve(path)),
     OpenRead:openRead,
@@ -199,12 +239,38 @@ export function virtualFiles(entries,context = {}) {
       return deferred(()=>lines(full));
     }
   });
+  function makeDirectories(full) {
+    const pending = [];
+    let parent = '/', size = pathSize;
+    for (const part of full.slice(1).split('/')) {
+      tick();
+      const child = parent === '/' ? '/'+part : parent+'/'+part;
+      if (files.has(child))
+        throw new Thrown(makeException('IOException','A file already exists at this virtual path.'));
+      if (!directories.has(child)) {
+        size += child.length;
+        if (size > 16*limit || files.size + directories.size + pending.length >= 100000)
+          throw new RangeError('Virtual file index limit');
+        pending.push([parent,child]);
+      }
+      parent = child;
+    }
+    for (const [prefix,child] of pending) {
+      createDirectory(child);
+      directory(prefix).directories.push(child);
+    }
+  }
   const Directory = Object.freeze({
     GetCurrentDirectory:()=>cwd,
-    CreateDirectory(path) {
-      const full = resolve(path);
+    CreateDirectory(path,...extra) {
+      if (writable && extra.length) throw new TypeError('Expected one virtual directory path');
+      const full = writable ? writePath(path) : resolve(path);
       if (directories.has(full)) return DirectoryInfo(full);
       if (files.has(full)) throw new Thrown(makeException('IOException','A file already exists at this virtual path.'));
+      if (writable) {
+        makeDirectories(full);
+        return DirectoryInfo(full);
+      }
       throw new Thrown(makeException('UnauthorizedAccessException','The virtual file tree is read-only.'));
     },
     Exists: path => exists(directories,path),
@@ -281,7 +347,10 @@ export function virtualFiles(entries,context = {}) {
       result.OpenText = ()=>openText(FullName);
       Object.defineProperties(result,{
         Directory:{get:()=>Directory.GetParent(FullName)},
-        Length:{get:()=>fileBytes(FullName).length}
+        Length:{get:()=>{
+          const value = files.get(FullName);
+          return typeof value === 'object' ? value.byteLength : fileBytes(FullName).length;
+        }}
       });
     }
     tag?.(result,kind,'System.IO.' + kind,'FileSystemInfo','System.IO.FileSystemInfo');

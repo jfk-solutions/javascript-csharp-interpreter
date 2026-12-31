@@ -988,6 +988,22 @@
     "ThisInitializer": ".ctor/2 * 3",
     "UnaryOperatorName": "op_UnaryNegation"
   },
+  "ExpressionTrees": {
+    "BinaryNodeKinds": "Add/Parameter/Constant",
+    "Compile": "14",
+    "ConditionalInvocation": "8",
+    "ConditionalShape": "Conditional/GreaterThan/Parameter/Constant",
+    "ConstantValue": "True",
+    "DelegateType": "True",
+    "LiveClosure": "38",
+    "MemberInvocation": "5",
+    "MemberShape": "MemberAccess/Length/Int32",
+    "ParameterDetails": "2/left/right",
+    "ParameterIdentity": "True",
+    "PredicateTypes": "Int32/Boolean/Boolean",
+    "PreferInterpretation": "14",
+    "Render": "value =\u003E ((value * 2) \u002B 1)"
+  },
   "SpanRanges": {
     "ArrayLoop": "3",
     "GenericMethod": "3",

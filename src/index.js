@@ -1,6 +1,7 @@
 import { parse } from './parser.js';
 import { projectAnalysis } from './project/index.js';
 import { captureNetworkInterfaces } from './clr/network-profile.js';
+import { captureFileData } from './clr/virtual-file-data.js';
 import { captureEnvironment, loadNamespaces } from './clr/index.js';
 import { createSession } from './runtime/instance.js';
 import { markCooperative } from './runtime/cooperative.js';
@@ -23,19 +24,19 @@ function standalone(session,className) {
   catch (error) { session.dispose(); throw error; }
 }
 
-function captureFiles(entries) {
+function captureFiles(entries,allowMetadata = false) {
   if (entries === undefined) return;
   const files = [];
   for (const pair of entries) {
     if (files.length >= 100000) throw new RangeError('Virtual file index limit');
     if (!Array.isArray(pair) || pair.length < 1 || pair.length > 2)
-      throw new TypeError('Expected virtual file [path, text?]');
+      throw new TypeError('Expected virtual file [path, data?]');
     const path = Object.getOwnPropertyDescriptor(pair,0);
     const content = Object.getOwnPropertyDescriptor(pair,1);
-    if (typeof path?.value !== 'string' || content && (!Object.hasOwn(content,'value') ||
-        content.value !== undefined && typeof content.value !== 'string'))
+    if (typeof path?.value !== 'string' || content && !Object.hasOwn(content,'value') ||
+        !allowMetadata && content?.value !== undefined && typeof content.value !== 'string')
       throw new TypeError('Expected virtual file data');
-    files.push(Object.freeze([path.value,content?.value]));
+    files.push(Object.freeze([path.value,captureFileData(content?.value)]));
   }
   return Object.freeze(files);
 }
@@ -63,8 +64,11 @@ export class CSharpInterpreter {
   constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
     hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
     diagnostics = false, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives,
-    virtualWorkingDirectory, virtualPathAliases } = {}) {
-    this.virtualFiles = captureFiles(virtualFiles);
+    virtualWorkingDirectory, virtualPathAliases, virtualWritable = false } = {}) {
+    if (typeof virtualWritable !== 'boolean' || virtualWritable && virtualFiles === undefined)
+      throw new TypeError('Expected boolean virtualWritable and virtualFiles when enabled');
+    this.virtualWritable = virtualWritable;
+    this.virtualFiles = captureFiles(virtualFiles,true);
     this.virtualPathAliases = captureAliases(virtualPathAliases,this.virtualFiles);
     if (virtualDrives !== undefined && virtualFiles === undefined)
       throw new TypeError('Virtual drives require virtualFiles');
