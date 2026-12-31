@@ -432,7 +432,8 @@ export function expressions(p) {
       const parts = stringParts(next());
       if (t.startsWith("'")) return {...literal(parts[0]), numericType:'char'};
       const utf8 = /[uU]8$/.test(t);
-      if (!utf8 && parts.length === 1 && typeof parts[0] === 'string') return literal(parts[0]);
+      // Even an interpolation without holes may construct a custom handler.
+      if (!utf8 && !/^@?\$/.test(t) && parts.length === 1 && typeof parts[0] === 'string') return literal(parts[0]);
       return {kind:'interpolate', utf8, parts:parts.map(part => typeof part === 'string' ? part :
         p.parseInterpolation(part))};
     }

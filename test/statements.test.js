@@ -1037,6 +1037,110 @@ test('checked and unchecked blocks scope integer overflow detection', () => {
   assert.equal(instance.invoke('Wrap',2147483647),-2147483648);
 });
 
+test('inline array foreach reads live slots, copies struct values and aliases ref elements',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Runtime.CompilerServices;
+    using System.Threading.Tasks;
+    [InlineArray(4)] struct Four {
+      private int head;
+      public void Seed() { foreach (ref var item in this) item++; }
+    }
+    [InlineArray(3)] struct Boxes { private object head; }
+    [InlineArray(2)] struct Cells { private Cell head; }
+    struct Cell { public int Value; }
+    class Sample {
+      public int Run() {
+        Four data=default;
+        int i=0;
+        foreach (ref var cell in data) cell=++i;
+        int n=0;
+        foreach (ref readonly int cell in data) {
+          if (cell==1) data[0]=6;
+          if (cell==2) { data[2]=9; continue; }
+          n=n*10+cell;
+        }
+        foreach (int cell in data) { if (cell==9) break; n+=cell; }
+        return n;
+      }
+      public string Typed() {
+        Boxes data=default;
+        data[0]=1L; data[1]=1U; data[2]='x';
+        string result="";
+        foreach (var item in data) result+=item.GetType().Name;
+        return result;
+      }
+      public int Structs() {
+        Cells data=default;
+        foreach (ref Cell item in data) item.Value+=3;
+        int result=0;
+        foreach (var item in data) { data[0].Value=7; result+=item.Value; }
+        return result*10+data[0].Value;
+      }
+      Four field;
+      int calls;
+      ref Four Storage() { calls++; return ref field; }
+      public int ViaRef() {
+        ref Four Get() => ref field;
+        foreach (ref var item in Get()) item++;
+        foreach (ref var item in Storage()) item++;
+        foreach (ref var item in field[1..3]) item+=2;
+        return calls*100+field[2]*10+field[0];
+      }
+      public int ViaSpan() {
+        Four data=default;
+        data.Seed();
+        Span<int> view=data;
+        foreach(ref int item in view.Slice(1,2)) item+=5;
+        ReadOnlySpan<int> read=data;
+        int n=0;
+        foreach(ref readonly var item in read) n=n*10+item;
+        return n;
+      }
+      public async Task<int> Async() {
+        Four data=default;
+        data[1]=9;
+        int n=0;
+        foreach(var item in data) n+=await Task.FromResult(item);
+        return n;
+      }
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),702);
+  assert.equal(instance.invoke('Typed'),'Int64UInt32Char');
+  assert.equal(instance.invoke('Structs'),67);
+  assert.equal(instance.invoke('ViaRef'),142);
+  assert.equal(instance.invoke('ViaSpan'),1661);
+  assert.equal(await instance.invoke('Async'),9);
+});
+
+test('inline array and span foreach reject invalid writes and charge each iteration',t=>{
+  const instance = new CSharpInterpreter({maxSteps:150}).create(`
+    using System;
+    using System.Runtime.CompilerServices;
+    [InlineArray(2000)] struct Buffer { private int head; }
+    class Sample {
+      Buffer field;
+      readonly Buffer frozen;
+      void Readonly() { foreach(ref readonly var item in field) item++; }
+      void Mismatch() { foreach(ref long item in field) item++; }
+      void Frozen() { foreach(ref var item in frozen) item++; }
+      void ReadonlySpan() {
+        ReadOnlySpan<int> values=stackalloc int[] {1,2};
+        foreach(ref var item in values) item++;
+      }
+      int First() { foreach(ref var item in field) return ++item; return -1; }
+      void Whole() { foreach(var item in field) {} }
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('First'),1);
+  assert.throws(()=>instance.invoke('Readonly'),/Invalid assignment/);
+  assert.throws(()=>instance.invoke('Mismatch'),/Incompatible reference type/);
+  assert.throws(()=>instance.invoke('Frozen'),/writable inline array/);
+  assert.throws(()=>instance.invoke('ReadonlySpan'),/writable reference/);
+  assert.throws(()=>instance.invoke('Whole'),/Step limit/);
+});
+
 test('ref locals and ref foreach update the original storage and enforce readonly', () => {
   const instance = script(`
     int Run(int[] a) {

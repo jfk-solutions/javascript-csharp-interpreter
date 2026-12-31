@@ -112,6 +112,33 @@ probe.dispose();
 
 `CallerLineNumber` and `CallerFilePath` use the call site and the supplied source path. A bare source string has an empty path. A `#line` directive can override these values without changing physical error locations or reading files. Explicit arguments take precedence. Calls from JavaScript via `invoke` use the declared defaults.
 
+### Use inline arrays and collection builders
+
+An inline array is a fixed-size struct. Copying it creates independent storage. A span over the same variable shares its elements, including when you assign another buffer to the variable.
+
+```csharp
+using System;
+using System.Runtime.CompilerServices;
+
+Channels live = default;
+live[1] = 20;
+var snapshot = live;
+Span<int> middle = live[1..3];
+middle[0] += 5;
+Console.WriteLine($"{snapshot[1]} → {live[1]}"); // 20 → 25
+
+[InlineArray(4)]
+struct Channels { private int first; }
+```
+
+The managed implementation accepts one instance field and lengths from 1 to 100,000. It supports indexing from the end, ranges, spread elements, `ref foreach` and conversion to `Span<T>` or `ReadOnlySpan<T>`. The runtime rejects default equality and hashing on inline arrays, as .NET 9 and later do.
+
+`CollectionBuilderAttribute` can route a collection expression or expanded `params` arguments to a static script factory taking a `ReadOnlySpan<T>`. The [builder examples](test/parity/CollectionBuilders.cs) include generic factories, spreads and nested collections.
+
+### Customize interpolated strings
+
+Script types marked with `InterpolatedStringHandler` can receive interpolations through typed locals, returns, method arguments and constructors. `InterpolatedStringHandlerArgument` forwards the receiver or earlier arguments to the handler. A constructor with an `out bool` can skip formatting, and an append method returning `false` skips the remaining expressions. See the [executable examples](test/parity/InterpolationHandlers.cs) for overloads, alignment and format strings.
+
 ## Restrict external calls to selected overloads
 
 `invokeWhere` checks each candidate before overload resolution. Only a synchronous `true` admits a method. Use a host-owned allowlist for the type, method and signature. A script can declare its own attributes, so an attribute alone cannot establish trust.
@@ -417,9 +444,10 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Reflection` | In-memory descriptions of script types, fields and properties |
 | `System.Threading` | Cooperative cancellation, immediate event polling and single-threaded `Interlocked.Increment` |
 | `System.Collections`, `System.Collections.Specialized` | `ArrayList` and `NameValueCollection` |
-| `System.Collections.Concurrent`, `System.Collections.Immutable` | Queue and dictionary operations within one interpreter, nonblocking collection access and immutable dictionary snapshots |
+| `System.Collections.Concurrent` | Queue and dictionary operations within one interpreter and nonblocking collection access |
 | `System.Diagnostics` | `Stopwatch`, `Debug` and `Trace` output, assertions and conditional writes. Calls execute when reached regardless of the DEBUG and TRACE compilation symbols. |
-| `System.Runtime.CompilerServices` | `RuntimeHelpers.GetHashCode` and `IsReferenceOrContainsReferences<T>()` |
+| `System.Runtime.CompilerServices` | `DefaultInterpolatedStringHandler`, `RuntimeHelpers.GetHashCode` and `IsReferenceOrContainsReferences<T>()` |
+| `System.Collections.Immutable` | `ImmutableDictionary<TKey,TValue>`, `ImmutableArray<T>` and its mutable builder. `MoveToImmutable` checks capacity and copies the backing data. |
 | `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 address literals, numeric scope IDs, address mapping and `AddressFamily`. No DNS queries or socket operations |
 | `System.Runtime.InteropServices` | `Marshal.SizeOf` for fixed-width primitives and sequential structs, including literal `Pack` and `Size`. Virtual `RuntimeInformation`, `OSPlatform` and `Architecture` |
 | `System.ComponentModel`, `System.Drawing` | Property change arguments, invalid enum exceptions and selected named colors |

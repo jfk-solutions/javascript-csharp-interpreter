@@ -350,6 +350,28 @@ public class Item {
     [XmlAttribute("qty")] public int Quantity;
     [XmlText] public string Name;
 }`
+  },
+  {
+    title: 'Inline arrays · shared memory',
+    file: 'Channels.cs',
+    source: `using System;
+using System.Runtime.CompilerServices;
+
+Channels live = default;
+for (int i = 0; i < 4; i++)
+    live[i] = (i + 1) * 10;
+
+var snapshot = live;
+Span<int> middle = live[1..3];
+foreach (ref int value in middle)
+    value += 5;
+
+Console.WriteLine("Channel   Before   After");
+for (int i = 0; i < 4; i++)
+    Console.WriteLine($"{i + 1,7} {snapshot[i],8} {live[i],7}");
+
+[InlineArray(4)]
+struct Channels { private int first; }`
   }
 ];
 

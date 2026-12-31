@@ -988,6 +988,146 @@
     "ThisInitializer": ".ctor/2 * 3",
     "UnaryOperatorName": "op_UnaryNegation"
   },
+  "InterpolationHandlers": {
+    "Alignment": "0/1A(3,-6)",
+    "AlignmentAndFormat": "0/1B(8,5,D3)",
+    "Argument": "4/1[sum=]I(3)",
+    "ConstructorArgument": "2/1[x=]I(2)",
+    "Disabled": "int:log/0/3/1/0",
+    "Empty": "0/0",
+    "Enabled": "int:log/2/2/1[on](4)",
+    "Escapes": "6/1[{\uD83D\uDE80}\n]I(4)[!]",
+    "Format": "0/1F(31,X2)",
+    "FormattedOverloads": "0/3I(5)G(abc)G(7)",
+    "NamedLevel": "string:log/info[value=](6)",
+    "PreferGate": "gate[ok](1)[!]",
+    "Returned": "2/1[n=]I(9)",
+    "StopFormatted": "gate[head](1)(0)/1",
+    "StopLiteral": "gate[stop]/0",
+    "StringOrHandler": "handler:2/1[x=]I(3)|string:fixed",
+    "TypedLocal": "3/2[a]I(2)[b]I(3)[c]"
+  },
+  "CollectionBuilders": {
+    "ArraySpread": "1234",
+    "BuilderSpread": "start:left:right:end",
+    "Empty": "0",
+    "EmptyParams": "0",
+    "ExistingParams": "16",
+    "ExpandedParams": "13",
+    "GenericReturn": "right",
+    "LiteralParams": "12",
+    "Local": "38",
+    "Nested": "8",
+    "Reassignment": "42",
+    "Snapshot": "3",
+    "TargetTypedArgument": "5",
+    "TypedReturn": "9"
+  },
+  "InlineArrays": {
+    "AliasesAcrossAssignment": [
+      0,
+      41,
+      43,
+      9,
+      0
+    ],
+    "ElementReference": [
+      2,
+      9,
+      3
+    ],
+    "FirstFieldAlias": [
+      8,
+      5,
+      2
+    ],
+    "ForeachOrder": "1234",
+    "ForeachReference": [
+      2,
+      4,
+      6,
+      8
+    ],
+    "FromEnd": [
+      4,
+      9,
+      1
+    ],
+    "GenericElements": [
+      3,
+      0,
+      5
+    ],
+    "IndexedUpdates": [
+      2,
+      3,
+      7,
+      4
+    ],
+    "LocalCopy": [
+      7,
+      1,
+      4,
+      8
+    ],
+    "NegativeRead": "True",
+    "NestedAliases": [
+      4,
+      7
+    ],
+    "NestedRows": [
+      5,
+      2,
+      8
+    ],
+    "OpenRanges": [
+      4,
+      2,
+      4,
+      0
+    ],
+    "ParameterPassing": [
+      3,
+      2,
+      7
+    ],
+    "PastEndWrite": "True",
+    "RangeView": [
+      2,
+      8,
+      7
+    ],
+    "ReadOnlyView": [
+      4,
+      1,
+      7
+    ],
+    "Spread": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "StructCopies": [
+      0,
+      7,
+      8,
+      0
+    ],
+    "WritableSpan": [
+      4,
+      9,
+      8
+    ],
+    "ZeroInitializers": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
   "ModuleAndCollections": {
     "DeconstructPair": "7",
     "DistinctParams": "2",

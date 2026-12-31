@@ -7,6 +7,77 @@ function run(body,options) {
   return new CSharpInterpreter(options).create('class Demo { object Run() {' + body + '} }').invoke('Run');
 }
 
+test('typed interpolation dispatches named alignment and format on generic handlers', t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System.Runtime.CompilerServices;
+    [InterpolatedStringHandler]
+    public struct Writer {
+      public string Text;
+      public Writer(int length,int holes) { Text = "plain"; }
+      public Writer(int length,int holes,out bool enabled) {
+        Text = $"{length}|{holes}";
+        enabled = true;
+      }
+      public void AppendLiteral(string s) { Text += "/" + s; }
+      public void AppendFormatted<T>(T value, int alignment = 0, string format = "-") {
+        Text += $"/{value}|{alignment}|{format}";
+      }
+    }
+    class Demo {
+      string Run() {
+        Writer w = $"{{😅}}{2:X}{3,-4}{4,5:D2}!";
+        return w.Text;
+      }
+      string Fixed() { Writer w = @$"{{ok}}"; return w.Text; }
+      string Empty() { Writer w = $""; return w.Text; }
+    }`,'Demo');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'5|3/{😅}/2|0|X/3|-4|-/4|5|D2/!');
+  assert.equal(instance.invoke('Fixed'),'4|0/{ok}');
+  assert.equal(instance.invoke('Empty'),'0|0');
+});
+
+test('handler aliases use a plain constructor when the out parameter is not bool', t=>{
+  const instance = new CSharpInterpreter().create(`
+    using Mark = System.Runtime.CompilerServices.InterpolatedStringHandlerAttribute;
+    [Mark]
+    class Text {
+      public string Built;
+      public Text(int a, int b, out int enabled) { Built = "wrong"; enabled = 1; }
+      public Text(int a, int b) { Built = "plain"; }
+      public void AppendFormatted(int i) { Built += i; }
+    }
+    class Demo { string Run() { Text t = $"{123}"; return t.Built; } }
+  `,'Demo');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'plain123');
+});
+
+test('handler constructor and append gates suppress remaining interpolation side effects', t=>{
+  const instance = new CSharpInterpreter().create(`
+    [System.Runtime.CompilerServices.InterpolatedStringHandlerAttribute]
+    struct Gate {
+      public string Trace;
+      public Gate(int length,int count,out bool enabled) {
+        Trace = "#";
+        enabled = count < 3;
+      }
+      public bool AppendLiteral(string text) { Trace += text; return text != "!"; }
+      public bool AppendFormatted(int n) { Trace += n; return n != 1; }
+    }
+    class Demo {
+      string Run() {
+        int n = 0;
+        Gate a = $"a{++n}{++n}{++n}";
+        Gate b = $"!{++n}";
+        Gate c = $"b{++n}c{++n}";
+        return a.Trace + b.Trace + c.Trace + "/" + n;
+      }
+    }`,'Demo');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'##!#b1/1');
+});
+
 test('parentheses terminate conditional access before the next member',()=>{
   assert.equal(run('string x=null; return x?.Trim().Length;'),null);
   assert.equal(run('string x=null; return (x?.Trim())?.Length;'),null);
@@ -280,6 +351,67 @@ test('managed stackalloc views share storage, while ToArray detaches the copy',(
     foreach (var n in buffer) sum += n;
     return $"{calls} {buffer.Length} {buffer[1]} {window[1]} {snapshot[0]} {sum}";
   `),'1 4 5 0 2 10');
+});
+
+test('inline array spans preserve live cells through slices and detach ToArray snapshots',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    using System.Runtime.CompilerServices;
+    [InlineArray(4)] struct Buffer { int first; }
+    class Demo {
+      string Run() {
+        Buffer data = default;
+        Span<int> all = data;
+        ReadOnlySpan<int> read = data;
+        var window = all[1..^1];
+        var tail = read.Slice(1);
+        window.Fill(3);
+        int[] snapshot = tail.ToArray();
+        ref int second = ref window[0];
+        second = 7;
+        all.Slice(2,1).Clear();
+        data[3] = 9;
+        int sum = 0;
+        foreach (var n in tail) sum += n;
+        return $"{data[1]} {tail[0]} {data[2]} {all[^1]} {snapshot[0]} {snapshot[1]} {sum}";
+      }
+      void Write() { Buffer data = default; ReadOnlySpan<int> view = data; view[1..][0] = 3; }
+      void Fill() { Buffer data = default; ReadOnlySpan<int> view = data; view.Slice(1).Fill(3); }
+    }`,'Demo');
+  assert.equal(instance.invoke('Run'),'7 7 0 9 3 3 16');
+  for (const method of ['Write','Fill'])
+    assert.throws(()=>instance.invoke(method),/Invalid assignment|Read-only/);
+});
+
+test('inline array span snapshots preserve structs and boxed types after later writes',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    using System.Runtime.CompilerServices;
+    struct Point { public int X; }
+    [InlineArray(2)] struct Points { Point first; }
+    [InlineArray(2)] struct Objects { object first; }
+    class Demo {
+      string Run() {
+        Points data = default;
+        Span<Point> view = data;
+        view.Fill(new Point { X = 5 });
+        Point[] snapshot = view.ToArray();
+        view[0].X = 7;
+        int before = view[1].X;
+        view[1..].Clear();
+        return $"{snapshot[0].X} {data[0].X} {before} {data[1].X}";
+      }
+      string Boxes() {
+        Objects data = default;
+        Span<object> view = data;
+        view.Fill(1L);
+        object[] snapshot = view.ToArray();
+        view[0] = 1;
+        return $"{snapshot[0] is long} {view[0] is int} {data[1] is long}";
+      }
+    }`,'Demo');
+  assert.equal(instance.invoke('Run'),'5 7 5 0');
+  assert.equal(instance.invoke('Boxes'),'True True True');
 });
 
 test('managed stackalloc supports primitive initializers and read-only views',()=>{

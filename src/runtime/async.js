@@ -123,8 +123,10 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
     return p.indexReference({...arg,args},frame,target,{receiverType:hint.type,owner:frame.owner});
   }
 
-  function* argumentsFor(nodes,frame,invocation) {
+  function* argumentsFor(nodes,frame,invocation,fn) {
     const args = [], hints = [], references = [];
+    Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints});
+    const plan = fn && p.handlerArguments?.(fn,nodes,frame,invocation.types);
     const lastAwait = nodes.findLastIndex(asynchronous);
     for (const [i,arg] of nodes.entries()) {
       const hint = {modifier:arg.modifier,typeOwner:frame.owner ?? p.scriptType(frame.receiver)};
@@ -138,7 +140,9 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         // The compiler can bind an omitted "in" to storage too. Retain the
         // ordinary value independently for overloads that take it by value.
         if (i < lastAwait && ['name','member','index'].includes(arg.kind)) hint.receiverNode = arg;
-        args.push(yield* expression(arg,frame,undefined,hint));
+        const target = plan?.(i,args);
+        if (target) hint.handlerExtra = target.extra;
+        args.push(yield* expression(arg,frame,target?.type,hint));
         if (hint.receiverRef?.type && !hint.receiverRef.fork &&
             !(arg.kind === 'name' && fieldOf(frame.receiver,arg.name)?.refReturn))
           references.push({i,ref:hint.receiverRef,modifier:'in',implicit:true});
@@ -156,7 +160,6 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
       if (implicit) hints[i].location = location;
       else args[i] = location;
     }
-    Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints});
     if (invocation?.callerLocation) {
       const receiverText = invocation.callee?.target?.callerText;
       Object.defineProperty(args,Symbol.for('csharp.caller'),{value:{...invocation.callerLocation,receiverText}});
@@ -286,7 +289,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
           left = {...left,target:yield* snapshot(left.target)};
           if (left.args) left.args = yield* sequence(left.args);
         }
-        const ref = p.reference(left,frame);
+        const ref = p.reference(left,frame,false,node.op==='=');
         if (!ref.set) throw new Error('Invalid assignment');
         let value;
         if (node.op !== '=') value = ref.get();
@@ -320,7 +323,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         const fn = yield* expression(node.callee,frame,undefined,callee);
         if (fn == null && node.callee.optional) return null;
         if (typeof fn !== 'function') throw new TypeError('Expected callable');
-        const {args,hints,names} = yield* argumentsFor(node.args,frame,node);
+        const {args,hints,names} = yield* argumentsFor(node.args,frame,node,fn);
         context.type = typeof callee.result === 'function' ? callee.result(hints,node.types) : callee.result;
         context.types = node.types;
         if (callee.type) context.delegateType = callee.type;
@@ -332,8 +335,8 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         let constructed;
         if (node.arg) reduced.arg = yield* snapshot(node.arg);
         if (node.kind === 'with') context.type = reduced.arg.numericType;
-        if (node.args?.some(arg=>arg.modifier)) {
-          const {args,names} = yield* argumentsFor(node.args,frame,node);
+        if (node.args?.some(arg=>arg.modifier || p.handlerArguments && arg.kind==='interpolate')) {
+          const {args,names} = yield* argumentsFor(node.args,frame,node,node.name || type);
           context.type = node.name || type;
           constructed = p.construct(context.type,args,frame,names);
           if (!asynchronous(node.init)) return p.initialize(constructed,node.init,frame);
@@ -404,7 +407,9 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
           break;
         }
         const collection = p.collectionTarget(type,frame.owner);
-        const element = itemType(collection ?? type);
+        if (!type) context.collectionLiteral = true;
+        const builder = !collection && !node.constructorArgs && p.collectionBuilder(type,frame.owner);
+        const element = builder?.element ?? itemType(collection ?? type);
         const values = [];
         let target, add;
         if (node.constructorArgs) {
@@ -432,8 +437,9 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         }
         context.type = collection ?? type;
         if (target) return target;
+        if (builder) return builder.build(values);
         if (type?.endsWith('[]')) Object.defineProperty(values,Symbol.for('csharp.arrayType'),{value:type});
-        if (collection && ['List','HashSet'].includes(simple(collection)))
+        if (collection && ['List','HashSet','ImmutableArray'].includes(simple(collection)))
           return p.construct(collection,[values],frame);
         return values;
       }
@@ -610,7 +616,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         break;
       }
       case 'foreach': {
-        const hint = {};
+        const hint = {receiverNode:node.source};
         const source = yield* expression(node.source,frame,undefined,hint);
         if (node.awaited) {
           const iteratorHint = {};
@@ -648,7 +654,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
           }
           break;
         }
-        for (const inner of p.iterationScopes(node,source,frame,hint.type)) {
+        for (const inner of p.iterationScopes(node,source,frame,hint)) {
           const result = yield* execute(node.body,inner);
           if (result?.label && result.label !== node.label) return result;
           if (result?.flow === 'break') break;

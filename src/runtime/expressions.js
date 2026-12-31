@@ -11,7 +11,7 @@ import {checked,narrow,arithmetic,arithmeticResult,promotion} from './integral.j
 import {simple,scalarBoxType} from './types.js';
 import {fit64} from '../integer.js';
 import {liftedOperators,requireValue} from './lifted.js';
-import {managedSpan,spanAccess,stackElement} from './spans.js';
+import {managedSpan,spanAccess,stackElement,inlineSpan} from './spans.js';
 import {decimal,isDecimal,decimalParts,makeDecimal} from '../decimal.js';
 
 const skipped = Symbol('null chain');
@@ -119,14 +119,16 @@ export function expressions(p) {
   function indexReference(node,locals,target,context = {}) {
     if (arguments.length < 3) ({target,context} = receiver(node.target,locals));
     if (node.callerLocation) context.callerLocation = {...node.callerLocation,receiverText:node.target?.callerText};
-    const span = spanAccess(target,context.receiverType);
+    const inline = p.inlineAccess(target);
+    const span = inline ?? spanAccess(target,context.receiverType);
     if (span) {
       if (node.args.length!==1) throw new TypeError('Expected one span index');
       const key = evaluate(node.args[0],locals);
       if (!key?.[range]) return span.at(key?.[fromEnd]!==undefined ? offset(key,span.length) : key);
       const start = offset(key.left ?? 0,span.length);
       const end = offset(key.right ?? span.length,span.length);
-      return {type:span.type,get:()=>span.slice(start,end-start)};
+      const view = inline ? spanAccess(inlineSpan(inline,!context.receiverRef)) : span;
+      return {type:view.type,get:()=>view.slice(start,end-start)};
     }
     if (node.args.length > 1 && !Array.isArray(target) && typeof target !== 'string') {
       const indices = argumentsList(node.args,locals,node);
@@ -178,21 +180,27 @@ export function expressions(p) {
     return ref;
   }
 
-  function argumentsList(nodes,locals,node) {
+  function argumentsList(nodes,locals,node,fn) {
     const hints = nodes.map(()=>({}));
-    const values = nodes.map((arg,i)=>argument(arg,locals,hints[i]));
+    const values = [];
     Object.defineProperty(values,Symbol.for('csharp.hints'),{value:hints});
+    const plan = fn && p.handlerArguments?.(fn,nodes,locals,node.types);
+    for (let i=0;i<nodes.length;i++) {
+      const target = plan?.(i,values);
+      if (target) hints[i].handlerExtra = target.extra;
+      values.push(argument(nodes[i],locals,hints[i],target?.type));
+    }
     if (node?.callerLocation) Object.defineProperty(values,Symbol.for('csharp.caller'),{
       value:{...node.callerLocation,receiverText:(node.callee ?? node).target?.callerText}
     });
     return values;
   }
 
-  function argument(node,locals,hint) {
+  function argument(node,locals,hint,type) {
     hint.modifier = node.modifier;
     if (node.callerText !== undefined) hint.callerText = node.callerText;
     hint.typeOwner = locals.owner ?? p.scriptType(locals.receiver);
-    if (node.kind !== 'out' && !['ref','out'].includes(node.modifier)) return evaluate(node,locals,undefined,hint);
+    if (node.kind !== 'out' && !['ref','out'].includes(node.modifier)) return evaluate(node,locals,type,hint);
     if (node.name === '_') return referenceArgument(node.type ?? 'var',node.modifier,()=>null,()=>{},p.signal);
     if (node.kind === 'out') declare(locals,node.name,null,node.type);
     const ref = reference(node.kind === 'out' ? {kind:'name',name:node.name} : node,locals);
@@ -296,6 +304,15 @@ export function expressions(p) {
       if (item.kind === 'unary' && item.op === '..') {
         const hint = {};
         const src = evaluate(item.arg,locals,undefined,hint);
+        const inline = p.inlineAccess(src);
+        if (inline) {
+          for (let i=0;i<inline.length;i++) {
+            tick();
+            const slot = inline.at(i);
+            yield [p.copyValue(slot.get(),inline.element),{type:inline.element,boxedType:slot.boxedType}];
+          }
+          continue;
+        }
         const type = itemType(hint.type) ?? (Array.isArray(src) ? itemType(src[arrayType]) : undefined);
         const cursor = {};
         for (const value of p.iterable(src,cursor)) {
@@ -402,7 +419,7 @@ export function expressions(p) {
           context.type = value[arrayType];
           return value;
         }
-        const value = construct(type,argumentsList(node.args,locals,node),locals,node.args.map(arg=>arg.argName));
+        const value = construct(type,argumentsList(node.args,locals,node,type),locals,node.args.map(arg=>arg.argName));
         return initialize(value,node.init,locals);
       }
       case 'with': return initialize(p.clone(run(node.arg)),node.init,locals);
@@ -429,7 +446,7 @@ export function expressions(p) {
         const collection = p.collectionTarget(expectedType,locals.owner);
         if (collection && !node.items.length && !node.constructorArgs) {
           context.type = collection;
-          return construct(collection,[],locals);
+          return construct(collection,simple(collection)==='ImmutableArray' ? [[]] : [],locals);
         }
         if (node.constructorArgs) {
           if (!expectedType || expectedType === 'var') throw new TypeError('Missing collection target type');
@@ -443,15 +460,21 @@ export function expressions(p) {
           }
           return result;
         }
-        const element = itemType(collection ?? expectedType), values = [];
+        if (!expectedType) context.collectionLiteral = true;
+        const builder = !collection && p.collectionBuilder(expectedType,locals.owner);
+        const element = builder?.element ?? itemType(collection ?? expectedType), values = [];
         const boxing = ['object','dynamic'].includes(simple(element));
         for (const [value,hint] of elements(node.items,locals,element)) {
           values.push(value);
           if (boxing) markBox(values,values.length-1,hint.boxedType ?? hint.type);
         }
+        if (builder) {
+          context.type = expectedType;
+          return builder.build(values);
+        }
         if (expectedType?.endsWith('[]'))
           Object.defineProperty(values,arrayType,{value:expectedType});
-        if (collection && ['List','HashSet'].includes(simple(collection)))
+        if (collection && ['List','HashSet','ImmutableArray'].includes(simple(collection)))
           return construct(collection,[values],locals);
         return values;
       }
@@ -477,7 +500,7 @@ export function expressions(p) {
           return lifted.finishAccess(context,node,skip());
         }
         if (typeof fn !== 'function') throw new TypeError('Expected callable');
-        const args = argumentsList(node.args,locals,node);
+        const args = argumentsList(node.args,locals,node,fn);
         context.type = typeof callee.result === 'function'
           ? callee.result(args[Symbol.for('csharp.hints')],node.types) : callee.result;
         context.types = node.types;
@@ -516,6 +539,8 @@ export function expressions(p) {
       case 'typeof': return p.describe(node.name,locals.owner ?? p.scriptType(locals.receiver));
       case 'throw': throw new Thrown(run(node.expr));
       case 'interpolate': {
+        const handler = !node.utf8 && p.interpolateHandler(expectedType,node.parts,locals,context,context.handlerExtra);
+        if (handler) return handler.value;
         const text = interpolate(node.parts,locals);
         return node.utf8 ? Array.from(new TextEncoder().encode(text),b=>{tick(); return b;}) : text;
       }
@@ -567,7 +592,7 @@ export function expressions(p) {
           if (target === skipped || node.left.optional && target == null) return null;
           ref = node.left.kind === 'index' ? indexReference(node.left,locals,target,access)
             : member(target,node.left.name,access);
-        } else ref = reference(node.left,locals);
+        } else ref = reference(node.left,locals,false,node.op==='=');
         if (node.op === '=' && node.right.op === 'ref') {
           if (!ref.rebind) throw new TypeError('Expected a reassignable reference');
           ref.rebind(reference(node.right.arg,locals,ref.readonly));

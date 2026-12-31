@@ -3,8 +3,9 @@ import { isDeferred, iterate, listStates, typedEnumerables } from '../clr/sequen
 import { Thrown } from './errors.js';
 import { aliasCell, bind as bindParameters, select } from './bindings.js';
 import { simple } from './types.js';
-import { widening } from './generics.js';
+import { canonical, widening } from './generics.js';
 import { itemType } from './patterns.js';
+import { spanAccess } from './spans.js';
 import { deconstruction } from './deconstruction.js';
 import { boxedAt } from './boxing.js';
 
@@ -40,7 +41,7 @@ export function statements(p) {
     const fn = p.callback((args,names,context) => {
       const frame = scope(locals);
       frame.referenceResult = undefined;
-      if (context?.requestReference) {
+      if (context?.requestReference || node.modifier === 'ref' && context?.receiverNode) {
         if (node.modifier !== 'ref' && !(context.readonly && node.modifier === 'ref readonly'))
           throw new TypeError('Expected a writable ref return');
         frame.referenceResult = context;
@@ -252,10 +253,35 @@ export function statements(p) {
     }
   }
 
-  function* iterationScopes(node, source, locals, sourceType) {
-    const element = itemType(sourceType) ?? (typeof source === 'string' ? 'char' :
+  function* iterationScopes(node, source, locals, hint) {
+    const inline = p.inlineAccess(source);
+    const access = inline ?? spanAccess(source,hint.type);
+    const element = inline?.element ?? itemType(access?.type ?? hint.type) ?? (typeof source === 'string' ? 'char' :
       itemType(source?.[Symbol.for('csharp.arrayType')]));
     if (node.type === 'var' && !node.names && element) node = {...node,type:element};
+    if (access) {
+      if (inline && node.modifier === 'ref' && !hint.receiverRef?.set && !node.source.receiver)
+        throw new TypeError('Expected writable inline array storage');
+      if (node.modifier && canonical(node.type) !== canonical(element))
+        throw new TypeError('Incompatible reference type');
+      // Fetch each cell when reached. An earlier iteration may have written a
+      // later element. Only ref iterations alias the original storage.
+      for (let i=0;i<access.length;i++) {
+        tick();
+        const iteration = scope(locals);
+        const slot = access.at(i);
+        if (node.modifier) alias(node,slot,iteration);
+        else {
+          const cell = bind(node,slot.get(),iteration,element);
+          if (cell) {
+            if (['object','dynamic'].includes(simple(node.type))) cell.boxedType = slot.boxedType ?? element;
+            delete cell.set;
+          }
+        }
+        yield iteration;
+      }
+      return;
+    }
     if (node.modifier && (!Array.isArray(source) || listStates.has(source) || source[Symbol.for('csharp.dimensions')]))
       throw new TypeError('Expected single-dimensional array for reference iteration');
     const cursor = !node.names && ['object','dynamic','var'].includes(simple(node.type)) ? {} : undefined;
@@ -273,10 +299,10 @@ export function statements(p) {
 
   function* foreach(node, locals) {
     if (node.awaited) throw new Error('Async enumeration is unavailable');
-    const hint = {};
+    const hint = {receiverNode:node.source};
     const source = evaluate(node.source,locals,undefined,hint);
     const direct = simpleBody(node.body);
-    for (const iteration of iterationScopes(node,source,locals,hint.type)) {
+    for (const iteration of iterationScopes(node,source,locals,hint)) {
       const result = direct ? executeBody(node.body,iteration) : yield* execute(node.body,iteration);
       if (result?.label && result.label !== node.label) return result;
       if (result?.flow === 'break') break;

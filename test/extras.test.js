@@ -2,6 +2,77 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('Explicit interpolated handlers format typed values, align and clear',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Runtime.CompilerServices;
+    using System.Globalization;
+    class Example {
+      string Run() {
+        var h = new DefaultInterpolatedStringHandler(4,5,CultureInfo.InvariantCulture);
+        h.AppendLiteral("{");
+        h.AppendFormatted<long>(-1L,"X");
+        h.AppendFormatted(42,5,"D3");
+        h.AppendFormatted("a",-3);
+        h.AppendFormatted(true);
+        h.AppendFormatted((string)null,2);
+        h.AppendLiteral("}");
+        string before = h.ToString();
+        return (before == h.ToStringAndClear() ? before : "error") + h.ToString();
+      }
+      string Localized() {
+        var h = new DefaultInterpolatedStringHandler(0,1,new CultureInfo("de-DE"));
+        h.AppendFormatted(1234.5m,"N2");
+        return h.ToStringAndClear();
+      }
+      string Buffered() {
+        System.Span<char> buffer = stackalloc char[3];
+        var h = new DefaultInterpolatedStringHandler(0,1,null,buffer);
+        h.AppendLiteral("abc");
+        buffer[0] = 'A';
+        h.AppendFormatted(buffer,-4);
+        buffer[1] = 'B';
+        string text = h.ToString();
+        h.Clear();
+        return text + h.ToString();
+      }
+    }
+  `,'Example');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'{FFFFFFFFFFFFFFFF  042a  True  }');
+  assert.equal(script.invoke('Localized'),'1.234,50');
+  assert.equal(script.invoke('Buffered'),'AbcAbc ');
+});
+
+test('Explicit interpolated handlers bound total size and never coerce host values',async t=>{
+  let touched = false;
+  const external = {
+    get NumberFormat(){ touched = true; throw new Error('member'); },
+    get ToString(){ touched = true; throw new Error('member'); },
+    toString(){ touched = true; throw new Error('conversion'); },
+  };
+  const script = await new CSharpInterpreter({globals:{External:external}}).createAsync(`
+    using System.Runtime.CompilerServices;
+    class Example {
+      string Run(int width) {
+        var h = new DefaultInterpolatedStringHandler(0,1,External);
+        h.AppendLiteral("#");
+        h.AppendFormatted(1,width);
+        return h.ToStringAndClear();
+      }
+      void Bad() {
+        var h = new DefaultInterpolatedStringHandler(0,1);
+        h.AppendFormatted(External);
+      }
+    }
+  `,'Example');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run',3),'#  1');
+  assert.throws(()=>script.invoke('Run',1048576),/limit/);
+  assert.throws(()=>script.invoke('Run',-2147483648),/limit/);
+  assert.throws(()=>script.invoke('Bad'),/scalar/);
+  assert.equal(touched,false);
+});
+
 test('RuntimeHelpers hashes object identity without inspecting host objects or dispatching overrides',async t=>{
   let touched = false;
   const external = {

@@ -2,6 +2,49 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('awaited arguments reach interpolation gates before holes run',async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System.Runtime.CompilerServices;
+    using System.Threading.Tasks;
+    [InterpolatedStringHandler]
+    struct Message {
+      public int Value;
+      public Message(int length, int count, bool active, out bool enabled) {
+        Value = -1;
+        enabled = active;
+      }
+      public void AppendFormatted(int n) { Value = n; }
+    }
+    class App {
+      int calls;
+      int Log(bool active, [InterpolatedStringHandlerArgument("active")] Message item) => item.Value;
+      public async Task<int> Run(bool active) {
+        int value = Log(await Task.FromResult(active), $"{++calls}");
+        return value * 10 + calls;
+      }
+    }`,'App');
+  t.after(()=>app.dispose());
+  assert.equal(await app.invoke('Run',false),-10);
+  assert.equal(await app.invoke('Run',true),11);
+});
+
+test('discards still evaluate their RHS and do not shadow declared underscores',async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System.Threading.Tasks;
+    class App {
+      public async Task<int> Run() {
+        int calls = 0;
+        _ = ++calls;
+        _ = await Task.FromResult(++calls);
+        return calls;
+      }
+      public int Named() { int _ = 1; _ = 9; return _; }
+    }`,'App');
+  t.after(()=>app.dispose());
+  assert.equal(await app.invoke('Run'),2);
+  assert.equal(app.invoke('Named'),9);
+});
+
 test('cooperative sleep suspends direct calls and named helpers while independent jobs progress',async()=>{
   const instance = await new CSharpInterpreter({cooperativeSleep:true}).createAsync(`
     using System;

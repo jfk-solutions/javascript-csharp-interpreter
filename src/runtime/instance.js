@@ -23,6 +23,11 @@ import {collectionAssignable,scriptAssignable} from './assignability.js';
 import {satisfiesConstraints} from './constraints.js';
 import {extensions} from './extensions.js';
 import {scriptValues} from './values.js';
+import {inlineArrays} from './inline-arrays.js';
+import {inlineSpan} from './spans.js';
+import {collectionBuilders} from './collection-builder.js';
+import {interpolationHandlers,isHandler} from './interpolation-handlers.js';
+import {handlerArguments} from './handler-arguments.js';
 import {isTuple,makeTuple,tupleReference,tupleFields} from './tuples.js';
 import {conditions} from './conditions.js';
 import {dispatchTable} from './dispatch.js';
@@ -159,7 +164,8 @@ export function createSession(unit,options,extra,perEntry=true) {
       Object.defineProperty(args,Symbol.for('csharp.hints'),{value:[{type:sourceType}]});
       return invoke(staticObject(owner),[method],args);
     },(owner,args)=>construct(fullName(owner),args,null,undefined,owner));
-  const {copyValue,structKey,clone,valueEquals} = scriptValues(objects,lookupType,coerce,tick);
+  const {copyValue,structKey,clone,valueEquals} = scriptValues(objects,lookupType,coerce,tick,()=>inline);
+  const inline = inlineArrays({objects,lookupType,tick,coerce,copyValue,defaultValue});
   const execution = {tick,run,resume,capture,bindEntry,copyValue,structKey,valueEquals,running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     call,constructScript:cls=>construct(fullName(cls),[],null,undefined,cls),
@@ -176,7 +182,16 @@ export function createSession(unit,options,extra,perEntry=true) {
     tag:(value,...types)=>runtimeTypes.set(value,types),
     defaultValue,staticObject,currentMethod:()=>currentMethod,
     scriptType:value=>objects.get(value)?.chain[0]},extra);
+  function asSpan(value,type) {
+    if (!type?.includes('Span<') || !objects.has(value)) return;
+    const access = inline.access(value);
+    if (!access || !/^(?:System\.)?(?:ReadOnly)?Span</.test(type)) return;
+    if (canonical(typeArguments(type)[0]) !== canonical(access.element)) throw new TypeError('Incompatible inline array element type');
+    return inlineSpan(access,simple(type)==='ReadOnlySpan');
+  }
   function coerce(value,type,mode = 'implicit',checked=false,sourceType) {
+    const view = asSpan(value,type);
+    if (view) return view;
     if (type && !['var','object','dynamic','System.Object'].includes(type)) {
       const converter = options.hostConversions.get(value);
       if (converter) {
@@ -190,6 +205,8 @@ export function createSession(unit,options,extra,perEntry=true) {
     return copyValue(result,mode==='explicit' && !['object','dynamic'].includes(simple(type)) ? type : sourceType);
   }
   function packParams(frame,type,values,elementType,sourceTypes,boxes) {
+    const builder = p.collectionBuilder(type,frame.owner);
+    if (builder) return builder.build(values.map((v,i)=>implicit(v,elementType,sourceTypes?.[i])));
     const cls = type.endsWith(']') ? undefined : lookupType(type,frame.owner);
     if (cls && !cls.static && ['class','struct','record'].includes(cls.kind)) {
       // Only run constructors and Add after overload selection. Use the script
@@ -222,6 +239,8 @@ export function createSession(unit,options,extra,perEntry=true) {
   }
   local.copyValue = copyValue;
   function implicit(value,type,sourceType,local=true) {
+    const view = asSpan(value,type);
+    if (view) return view;
     if (options.hostConversions.get(value) || simple(type) === 'decimal') return coerce(value,type,'implicit',false,sourceType);
     const apply = userConversion?.(value,type,'implicit',false,sourceType);
     return apply ? apply() : copyValue(local ? clr.convert(value,type) ?? value : value,sourceType);
@@ -229,6 +248,8 @@ export function createSession(unit,options,extra,perEntry=true) {
   const p = {...execution,diagnostics:options.diagnostics,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,userConversion,callback,
     defaultValue,implicit,format:clr.format,deconstruct:clr.deconstruct,clone,call,operator,statement:(...args)=>statement(...args)};
   p.scriptType = value=>objects.get(value)?.chain[0];
+  p.inlineAccess = inline.access;
+  isType.inlineElement = value=>inline.access(value)?.element;
   p.collectionTarget = (name,owner)=>{
     if (!name || name==='var' || name.endsWith(']')) return;
     const expanded = expand(name,owner).replace(/\?$/,'');
@@ -264,6 +285,9 @@ export function createSession(unit,options,extra,perEntry=true) {
   p.suspended = result=>suspensions.has(result);
   p.describe = (type,owner)=>clr.describe(type,owner);
   Object.assign(p,hostOperands(options.hostConversions,options.hostScalarTypes),expressions(p));
+  p.collectionBuilder = isType.collectionBuilder = collectionBuilders({...p,resolveMethod,invoke,staticObject,expand});
+  p.interpolateHandler = interpolationHandlers(p);
+  if (unit.classes.some(isHandler)) p.handlerArguments = handlerArguments(p);
   const {evaluate,indexReference} = p;
   Object.assign(p,statements(p));
   const {statement} = p;
@@ -280,6 +304,10 @@ export function createSession(unit,options,extra,perEntry=true) {
     const result = statement(body,locals);
     if (locals.referenceResult) {
       if (!result?.reference) throw new TypeError('Expected a reference return');
+      if (locals.referenceResult.receiverNode && !locals.referenceResult.requestReference) {
+        locals.referenceResult.receiverRef = result.reference;
+        return result.reference.get();
+      }
       locals.referenceResult.reference = result.reference;
       return;
     }
@@ -331,7 +359,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     context.type = selection.returnType ?? method.result;
     context.typeOwner = method.lexical ?? selection.owner;
     const frame = scope(null,receiver);
-    if (context.requestReference) {
+    if (context.requestReference || method.refReturn && !method.readonlyReturn && context.receiverNode) {
       if (!method.refReturn || method.readonlyReturn && !context.readonly)
         throw new TypeError('Expected a writable ref return');
       frame.referenceResult = context;
@@ -411,6 +439,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       });
       const arity = methods[0].params.length;
       cache.set(key,callback(callGroup,methods.every(m=>m.params.length === arity) ? arity : undefined));
+      if (!info.static) levels.receiver = info.receiver;
       isType.methodGroups.set(cache.get(key),levels);
     }
     return read(cache.get(key));
@@ -555,6 +584,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       if (key === 'ToString' && !info.static && info.chain[0].kind==='union')
         return read(()=>fullName(info.chain[0]));
       if (key === 'Equals' && !info.static) return read(other=>valueEquals(target,other));
+      if (key === 'GetHashCode' && !info.static && inline.describe(info.chain[0])) return read(()=>structKey(target));
     } else {
       if (key === 'GetType' && target != null && own(target,key)) return hostReference(target,key,host);
       const ref = clr.member(target,key,context) ?? hostReference(target,key,host);
@@ -584,7 +614,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       throw new Thrown(makeException('NullReferenceException','Object reference not set to an instance of an object.'));
     throw new Error('Unavailable member: ' + key);
   }
-  function reference(node,locals,readonly = false) {
+  function reference(node,locals,readonly = false,discard = false) {
     if (node.kind === 'unary' && (node.op === 'checked' || node.op === 'unchecked')) {
       const inner = scope(locals);
       inner.checked = node.op === 'checked';
@@ -629,6 +659,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (currentEntry && own(currentEntry,key))
       return hostReference(currentEntry,key,host,!Object.getOwnPropertyDescriptor(currentEntry,key)?.set);
     if (own(globals,key)) return hostReference(globals,key,host,true);
+    if (discard && key === '_') return {set() {}};
     return typeReference(node,locals.owner ?? info?.chain[0]);
   }
   function typeReference(node,context) {
@@ -640,7 +671,11 @@ export function createSession(unit,options,extra,perEntry=true) {
     const type = match?.type && lookupType(name,context);
     if (type) return read(staticObject(type));
     const alias = path.split('.').pop();
-    if (own(clr.globals,alias)) return read(clr.globals[alias]);
+    if (own(clr.globals,alias)) {
+      const ref = read(clr.globals[alias]);
+      if (node.typeArgs?.length) ref.type = name;
+      return ref;
+    }
     if (extension.hasStatic) {
       const symbol = clr.classSymbol(clr.globals,alias,node.typeArgs);
       if (symbol) return read(symbol);

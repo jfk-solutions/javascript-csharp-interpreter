@@ -46,6 +46,62 @@ test('Marshal.SizeOf calculates sequential layout from declarations, boxed struc
   assert.deepEqual(script.invoke('Primitives'), [1,2,4,8,8,16,4,1,16]);
 });
 
+test('Marshal.SizeOf uses the aligned unmanaged stride for nested and packed inline arrays', async t => {
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Runtime.CompilerServices;
+    using System.Runtime.InteropServices;
+    using Buffer = System.Runtime.CompilerServices.InlineArrayAttribute;
+    [Buffer(Words.Count * 2)] struct Words { public const int Count = 2; short item; }
+    [InlineArray(Words.Count + 1)] struct Ints { int item; }
+    [InlineArray(5)] struct Rows { Ints row; }
+    [InlineArray(3)] struct Flags { bool item; }
+    [InlineArrayAttribute(3)] struct Letters { char item; }
+    [StructLayout(LayoutKind.Sequential,Size=5)] struct Odd { int item; }
+    [InlineArray(3)] struct Normal { Odd item; }
+    [InlineArray(3), StructLayout(LayoutKind.Sequential, Pack=1)] struct Packed { Odd item; }
+    struct Wrapper { byte before; Packed values; byte after; }
+    class Probe {
+      int[] Sizes() => new int[] { Marshal.SizeOf<Words>(), Marshal.SizeOf<Ints>(),
+        Marshal.SizeOf(typeof(Rows)), Marshal.SizeOf<Flags>(), Marshal.SizeOf<Letters>(),
+        Marshal.SizeOf<Normal>(), Marshal.SizeOf<Packed>(), Marshal.SizeOf<Wrapper>() };
+      int Value() => Marshal.SizeOf(new Ints());
+    }
+  `,'Probe');
+  t.after(()=>script.dispose());
+  assert.deepEqual(script.invoke('Sizes'),[8,12,60,12,3,24,15,17]);
+  assert.equal(script.invoke('Value'),12);
+});
+
+test('Marshal.SizeOf rejects invalid inline array layouts without evaluating lengths or initializers',async t=>{
+  let calls = 0;
+  const script = await new CSharpInterpreter({globals:{Touch:()=>{ calls++; return 3; }}}).createAsync(`
+    using System.Runtime.CompilerServices;
+    using System.Runtime.InteropServices;
+    [InlineArray(1 << 4)] struct Safe { int item; static int s = Touch(); int Prop => Touch(); }
+    [InlineArray(Touch())] struct Dynamic { int item; }
+    [InlineArray(0)] struct Empty { int item; }
+    [InlineArray(2)] struct Extra { int item; int other; }
+    [InlineArray(2)] struct Property { public int Item {get;set;} }
+    [InlineArray(2), StructLayout(LayoutKind.Sequential,Size=10)] struct Sized { int item; }
+    [InlineArray(100000)] struct Large { int item; }
+    [InlineArray(100000)] struct Excess { Large item; }
+    class Probe {
+      int Good() => Marshal.SizeOf<Safe>();
+      int BadLength() => Marshal.SizeOf<Dynamic>();
+      int Zero() => Marshal.SizeOf<Empty>();
+      int Fields() => Marshal.SizeOf<Extra>();
+      int Auto() => Marshal.SizeOf<Property>();
+      int ExplicitSize() => Marshal.SizeOf<Sized>();
+      int Overflow() => Marshal.SizeOf<Excess>();
+    }
+  `,'Probe');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Good'),64);
+  for (const name of ['BadLength','Zero','Fields','Auto','ExplicitSize','Overflow'])
+    assert.throws(()=>script.invoke(name),error=>error.value?.Name === 'ArgumentException',name);
+  assert.equal(calls,0);
+});
+
 test('Marshal.SizeOf never runs initializers, getters or attribute argument expressions', async () => {
   let calls = 0;
   const engine = new CSharpInterpreter({globals: {Touch: () => { calls++; return 1; }}});

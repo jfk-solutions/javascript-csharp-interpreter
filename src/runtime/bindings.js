@@ -13,8 +13,17 @@ export function scope(parent,receiver = parent?.receiver) {
   return {parent,receiver,owner:parent?.owner,declaring:parent?.declaring,bindings:new Map(),result:parent?.result,
     referenceResult:parent?.referenceResult,yields:parent?.yields,checked:parent?.checked};
 }
+const storedValue = Symbol('converted value');
+export function replaceCell(ref,value,boxedType) {
+  ref.set(value,storedValue);
+  ref.boxedType = boxedType;
+}
 export function cell(value,type,convertValue = convert) {
-  const ref = {type,get:()=>value,set:(v,sourceType)=>{ value = convertValue(v,ref.type,'implicit',false,sourceType); }};
+  const ref = {type,get:()=>value,set:(v,sourceType)=>{
+    const next = sourceType === storedValue ? v : convertValue(v,ref.type,'implicit',false,sourceType);
+    if (value && typeof value === 'object' && convertValue.overwrite?.(value,next,ref.type)) return;
+    value = next;
+  }};
   return ref;
 }
 
@@ -241,6 +250,10 @@ function lambdaRank(lambda,signature,isType,owner,locals,targetOwner) {
 // keep passing untyped objects to methods declared against its interfaces.
 function conversion(value,source,target,type,isType,hint,nullableSource,nullableTarget,definition) {
   const declared = hint?.type;
+  if (!definition && /^(?:System\.)?(?:ReadOnly)?Span</.test(target)) {
+    const element = isType.inlineElement?.(value);
+    if (element) return canonical(element) === typeArguments(type)[0] ? 1 : undefined;
+  }
   const allowed = isType.hostTypes?.get(value);
   if (allowed?.includes(target.replace(/\?$/,'')))
     return allowed[0] === target.replace(/\?$/,'') ? 0 : 1;
@@ -314,6 +327,10 @@ function elementType(type,isType,owner) {
   // The iteration type can differ from a custom collection's own generic
   // arguments, or be supplied by a non-generic class implementing IEnumerable<T>.
   const cls = isType?.lookupType?.(type,owner);
+  if (cls?.attributes?.length) {
+    const builder = isType.collectionBuilder?.(type,owner);
+    if (builder) return builder.element;
+  }
   const sequence = cls?.bases?.find(base=>simple(base)==='IEnumerable' && base.includes('<'));
   return typeArguments(sequence ?? type)[0] ?? 'object';
 }
@@ -361,7 +378,7 @@ export function candidate(method,args,names,isType,scriptType,owner) {
   if (!rest && args.length > params.length) return;
   const values = [], supplied = new Set(), conversions = [];
   const hints = args[hintsTag];
-  let displaced = false, expanded = false, sourceTypes, boxes;
+  let displaced = false, expanded = false, sourceTypes, boxes, collectionElements;
   for (let i=0;i<args.length;i++) {
     const value = args[i], name = names?.[i], hint = hints?.[i];
     if (displaced && !name) return;
@@ -397,7 +414,12 @@ export function candidate(method,args,names,isType,scriptType,owner) {
     const nullableTarget = target.endsWith('?') && valueType(target,isType);
     if (byRef && source && (source !== type || nullableSource !== nullableTarget)) return;
     const signature = !byRef && hint?.lambda && delegateSignature(target,isType.lookupType,owner);
-    let rank = byRef ? 0 : signature ? lambdaRank(hint.lambda,signature,isType,hint.lambdaOwner,isType.lambdaLocals?.(value),owner)
+    // A literal has no independent collection type. Keep its evaluated
+    // elements until the winning method's parameter is materialized.
+    const builder = !expanded && !byRef && hint?.collectionLiteral && Array.isArray(value) &&
+      definition && isType.collectionBuilder?.(target,owner);
+    if (builder) (collectionElements ??= [])[index] = builder.element;
+    let rank = byRef ? 0 : builder ? 1 : signature ? lambdaRank(hint.lambda,signature,isType,hint.lambdaOwner,isType.lambdaLocals?.(value),owner)
       : conversion(value,source,target,type,isType,hint,nullableSource,nullableTarget,definition);
     if (rank == null) {
       if (signature) return;
@@ -443,7 +465,7 @@ export function candidate(method,args,names,isType,scriptType,owner) {
   const defaults = supplied.size < params.length;
   if (defaults && params.some((p,i)=>!supplied.has(i) && !p.init)) return;
   const caller = defaults ? callerInfo(args,params) : undefined;
-  return {method,values,supplied,conversions,expanded,sourceTypes,boxes,isType,defaults,caller,declaringType};
+  return {method,values,supplied,conversions,expanded,sourceTypes,boxes,isType,defaults,caller,declaringType,collectionElements};
 }
 
 // When inference produced equivalent parameter lists, compare their original
@@ -541,7 +563,7 @@ export function bind(locals,selection,evaluate,define = declare) {
       locals.bindings.set(name,aliasCell(type,value,readonly || modifier === 'in',define.copyValue));
     } else {
       const element = selection.expanded && modifier === 'params' && define !== declare
-        ? elementType(type,selection.isType,locals.owner) : undefined;
+        ? elementType(type,selection.isType,locals.owner) : selection.collectionElements?.[i];
       const source = info == null ? selection.sourceTypes?.[i] : typeof info === 'number' ? 'int' : 'string';
       const boxes = selection.boxes?.[i];
       // HashSet<object> needs boxed identities before inserting an element:

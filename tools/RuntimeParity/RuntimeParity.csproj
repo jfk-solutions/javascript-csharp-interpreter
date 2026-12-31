@@ -36,6 +36,9 @@
     <Compile Include="../../test/parity/DtoQueries.cs" Link="DtoQueries.cs" />
     <Compile Include="../../test/parity/NamespaceLookup.cs" Link="NamespaceLookup.cs" />
     <Compile Include="../../test/parity/CallerInfo.cs" Link="CallerInfo.cs" />
+    <Compile Include="../../test/parity/InterpolationHandlers.cs" Link="InterpolationHandlers.cs" />
+    <Compile Include="../../test/parity/CollectionBuilders.cs" Link="CollectionBuilders.cs" />
+    <Compile Include="../../test/parity/InlineArrays.cs" Link="InlineArrays.cs" />
     <Compile Include="../../test/parity/ModuleAndCollections.cs" Link="ModuleAndCollections.cs" />
     <Compile Include="../../test/parity/PriorityCases.cs" Link="PriorityCases.cs" />
     <Compile Include="../../test/parity/ConversionChains.cs" Link="ConversionChains.cs" />

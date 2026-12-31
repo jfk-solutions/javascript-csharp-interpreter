@@ -1,6 +1,8 @@
 import {deferred} from '../clr/sequence.js';
 import {simple,convert,primitiveMatch,defaultValue} from './types.js';
 import {Thrown} from './errors.js';
+import {markBox} from './boxing.js';
+import {withCallContext} from './host.js';
 
 const elements = new Set(['bool','char','sbyte','byte','short','ushort','int','uint',
   'long','ulong','nint','nuint','float','double','decimal']);
@@ -23,7 +25,6 @@ export function stackElement(node,type) {
 // A slice retains its backing store. Neither a pointer nor a writable
 // JavaScript array is exposed through the span's public members.
 export function managedSpan(p,items,element,type,initialized,arrayBacked = false) {
-  const initial = p.defaultValue(element);
   // An array view can reference host storage. Never follow inherited slots
   // or invoke host accessors, including after a view has been constructed.
   function read(index) {
@@ -47,6 +48,25 @@ export function managedSpan(p,items,element,type,initialized,arrayBacked = false
     p.tick();
     items[i] = store(items[i]);
   }
+  return spanViews({length:items.length,element,read,write,store,tick:p.tick,defaultValue:p.defaultValue},
+    simple(type)==='ReadOnlySpan');
+}
+
+// Inline arrays own typed storage cells. Keep the cells live through slices;
+// only ToArray materializes a detached copy of their values.
+export function inlineSpan(access,readonly=false) {
+  const {length,element,at,tick,copyValue,defaultValue} = access;
+  const boxed = ['object','dynamic'].includes(simple(element));
+  function write(index,value,hint) {
+    const cell = at(index);
+    cell.set(value,hint?.type);
+    if (boxed) cell.boxedType = hint?.boxedType ?? hint?.type;
+  }
+  return spanViews({length,element,at,tick,copyValue,defaultValue,read:index=>at(index).get(),write},readonly);
+}
+
+function spanViews(storage,readonly) {
+  const {length:size,element,read,write,store,at:slot,tick,copyValue,defaultValue:initial=defaultValue} = storage;
   function view(start,length,readonly) {
     const value = deferred(function*() {
       for (let i=0;i<length;i++) yield read(start+i);
@@ -63,13 +83,22 @@ export function managedSpan(p,items,element,type,initialized,arrayBacked = false
       function at(index) {
         if (!Number.isSafeInteger(index) || index<0 || index>=length)
           throw new Thrown({Name:'IndexOutOfRangeException',Message:'Span index outside bounds.'});
+        if (slot) {
+          const cell = slot(start+index);
+          if (!readOnly) return cell;
+          return {
+            type:element,typeOwner:cell.typeOwner,readonly:true,
+            get:()=>copyValue ? copyValue(cell.get(),element) : cell.get(),
+            get boxedType() { return cell.boxedType; }
+          };
+        }
         const ref = {type:element,get:()=>read(start+index)};
         if (!readOnly) ref.set = v=>write(start+index,store(v));
         return ref;
       }
-      function fill(item) {
-        const stored = store(item);
-        for (let i=0;i<length;i++) { p.tick(); write(start+i,stored); }
+      function fill(item,hint) {
+        const stored = store ? store(item) : item;
+        for (let i=0;i<length;i++) { tick?.(); write(start+i,stored,hint); }
       }
       function member(name) {
         switch (name) {
@@ -78,12 +107,20 @@ export function managedSpan(p,items,element,type,initialized,arrayBacked = false
           case 'Slice': return {result:type,get:()=>slice};
           case 'ToArray': return {result:element+'[]',get:()=>()=>{
             const copy = [];
-            for (let i=0;i<length;i++) { p.tick(); copy.push(read(start+i)); }
+            for (let i=0;i<length;i++) {
+              tick?.();
+              const cell = slot?.(start+i);
+              const value = cell ? cell.get() : read(start+i);
+              copy.push(copyValue ? copyValue(value,element) : value);
+              if (cell?.boxedType) markBox(copy,i,cell.boxedType);
+            }
             return Object.defineProperty(copy,arrayType,{value:element+'[]'});
           }};
           case 'Fill': case 'Clear':
             if (readOnly) throw new TypeError('Read-only span');
-            return {get:()=>name==='Fill' ? fill : ()=>fill(initial)};
+            if (slot && name==='Fill')
+              return {get:()=>withCallContext(item=>fill(item),(_,[hint],item)=>fill(item,hint))};
+            return {get:()=>name==='Fill' ? fill : ()=>fill(initial(element))};
         }
       }
       return {type,length,at,slice,member};
@@ -93,7 +130,7 @@ export function managedSpan(p,items,element,type,initialized,arrayBacked = false
     views.set(value,receiverType=>simple(receiverType)==='ReadOnlySpan' ? readOnly : writable);
     return value;
   }
-  return view(0,items.length,simple(type)==='ReadOnlySpan');
+  return view(0,size,readonly);
 }
 
 export function spanAccess(value,type) {

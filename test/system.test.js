@@ -6,6 +6,39 @@ import { CSharpInterpreter } from '../src/index.js';
 const { globals, classes, member } = system();
 const method = (value, name) => member(value, name).get();
 
+test('handler overloads forward the evaluated receiver and prior named arguments exactly once',t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System.Runtime.CompilerServices;
+    [InterpolatedStringHandler]
+    struct IntLog {
+      public string Text;
+      public IntLog(int length,int count,App app,int level,string tag) { Text=app.Prefix+level+tag; }
+      public void AppendFormatted(int value) => Text+="="+value;
+    }
+    [InterpolatedStringHandler]
+    struct StringLog {
+      public string Text;
+      public StringLog(int length,int count,string tag) { Text=tag; }
+      public void AppendFormatted(int value) => Text+=":"+value;
+    }
+    class App {
+      public string Prefix="P";
+      int reads;
+      App Current() { reads++; return this; }
+      int Level() => ++reads;
+      string Emit(string tag,int level,
+        [InterpolatedStringHandlerArgument("",nameof(level),nameof(tag))] IntLog body) => body.Text;
+      string Emit(string tag,string level,
+        [InterpolatedStringHandlerArgument(nameof(tag))] StringLog body) => body.Text;
+      public string Run(){
+        var first=Current().Emit(level:Level(),tag:"t",body:$"{++reads}");
+        return first+"/"+Emit("s","info",$"{reads}")+"/"+reads;
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'P2t=3/s:3/3');
+});
+
 test('String.CopyTo and TryCopyTo respect UTF-16 offsets and check bounds before writing', () => {
   const instance = new CSharpInterpreter().create(`
     using System;

@@ -906,6 +906,107 @@ test('incomparable conversion inputs are ambiguous without running either operat
   assert.equal(script.invoke('Count'),0);
 });
 
+test('collection builders run only for selected params calls and receive a read-only span',t=>{
+  const script = create(`
+    [CollectionBuilder(typeof(Factory), nameof(Factory.Make))]
+    class Packet : IEnumerable<int> {
+      public int Total;
+      public Packet(int total) { Total = total; }
+      public IEnumerator<int> GetEnumerator() { yield return Total; }
+      IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+    static class Factory {
+      public static int Calls;
+      public static Packet Make(int[] items) => throw new Exception("wrong overload");
+      public static Packet Make(ReadOnlySpan<string> items) => throw new Exception("wrong element");
+      public static Packet Make(ReadOnlySpan<int> items) {
+        Calls++;
+        int sum = 0;
+        foreach (int value in items) sum += value;
+        return new Packet(sum);
+      }
+    }
+    int Read(params Packet values) => values.Total;
+    int Read(int exact) => -exact;
+    int Exact() => Read(4);
+    int Empty() => Read();
+    int Expanded() => Read(4,5);
+    int Literal() => Read([2,4,6]);
+    int Existing() => Read(new Packet(7));
+    int Count() => Factory.Calls;
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Exact'),-4);
+  assert.equal(script.invoke('Existing'),7);
+  assert.equal(script.invoke('Count'),0);
+  assert.equal(script.invoke('Empty'),0);
+  assert.equal(script.invoke('Expanded'),9);
+  assert.equal(script.invoke('Literal'),12);
+  assert.equal(script.invoke('Count'),3);
+});
+
+test('inline array arguments select compatible span overloads and keep writable storage live',t=>{
+  const script = create(`
+    [InlineArray(3)]
+    struct Buffer { int first; }
+    void Change(Span<int> values) { values[1] = 17; }
+    void Change(Span<long> values) { throw new Exception("wrong element"); }
+    int Read(ReadOnlySpan<int> values) => values[1];
+    int Read(object value) => -1;
+    int Run() {
+      Buffer values = default;
+      Change(values);
+      return Read(values);
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),17);
+});
+
+test('aliased collection builder attributes close generic methods over the target arguments',t=>{
+  const script = new CSharpInterpreter().create(`
+    using Builder = System.Runtime.CompilerServices.CollectionBuilderAttribute;
+    [Builder(typeof(Factory), "Create")]
+    class Box<T> : IEnumerable<T> {
+      public T[] Items;
+      public Box(T[] items) { Items = items; }
+      public IEnumerator<T> GetEnumerator() { foreach (T item in Items) yield return item; }
+      IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+    static class Factory {
+      internal static Box<T> Create<T>(System.ReadOnlySpan<T> span) => new Box<T>(span.ToArray());
+    }
+    class Sample {
+      string Run() {
+        Box<string> left = ["x","y"];
+        Box<int> right = [1,2];
+        return left.Items[1] + right.Items[0];
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'y1');
+});
+
+test('invalid builders cannot reach a writable span, private method or fallback constructor',t=>{
+  const script = create(`
+    [CollectionBuilder(typeof(Factory), "Create")]
+    class Bag : IEnumerable<int> {
+      public Bag() { throw new Exception("unexpected constructor"); }
+      public IEnumerator<int> GetEnumerator() { yield break; }
+      IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+    static class Factory {
+      static Factory() { throw new Exception("unexpected initializer"); }
+      public static Bag Create(Span<int> values) => new Bag();
+      private static Bag Create(ReadOnlySpan<int> values) => new Bag();
+    }
+    void Run() { Bag values = [1]; }
+  `);
+  t.after(()=>script.dispose());
+  assert.throws(()=>script.invoke('Run'),/accessible collection builder/);
+});
+
 test('named and expanded arguments retain the source type used to choose a conversion', t=>{
   const script = create(`
     class Token {

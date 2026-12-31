@@ -2,6 +2,7 @@ import { Thrown } from '../runtime/errors.js';
 import { withArgumentTypes } from '../runtime/host.js';
 import { simple } from '../runtime/types.js';
 import { isDecimal } from '../decimal.js';
+import { inlineLength } from '../language/inline-layout.js';
 import { platform } from './platform.js';
 
 // Unmanaged sequential layout with default packing 8 and ANSI char fields.
@@ -26,18 +27,19 @@ function scalar(name) {
 }
 
 function attributeName(attribute) {
-  return attribute.name.split('.').at(-1).replace(/Attribute$/, '');
+  return (attribute.aliasTarget ?? attribute.name).split('.').at(-1).replace(/Attribute$/, '');
 }
 
 // Inspect the attribute AST directly. Layout settings may not execute script
 // methods, invoke getters or require a static initializer to run.
-function settings(type, tick) {
+function settings(type, tick, lookupType) {
   let found = false;
+  const length = inlineLength(type,lookupType);
+  if (Number.isNaN(length)) invalid('Invalid inline array length');
   const options = new Map();
   for (const attr of type.attributes) {
     tick();
     const name = attributeName(attr);
-    if (name === 'InlineArray') invalid('Inline arrays are unsupported');
     if (name !== 'StructLayout') continue;
     if (found) invalid('Duplicate StructLayout');
     found = true;
@@ -58,7 +60,8 @@ function settings(type, tick) {
   }
   const pack = options.get('Pack') || 8;
   if (pack > 128 || (pack & (pack - 1))) invalid('Invalid packing size');
-  return {pack, size:options.get('Size') ?? 0};
+  if (length && options.get('Size')) invalid('Inline arrays cannot have an explicit size');
+  return {pack, size:options.get('Size') ?? 0,length};
 }
 
 function layouts({lookupType, tick}) {
@@ -86,12 +89,13 @@ function layouts({lookupType, tick}) {
     if (active.size >= 64) throw new RangeError('Struct layout nesting limit');
     active.add(type);
     try {
-      const options = settings(type, tick);
+      const options = settings(type, tick, lookupType);
       let offset = 0, alignment = 1;
       for (const field of type.fields) {
         tick();
         if (field.static || (field.property && !field.auto)) continue;
-        if (field.event || field.refReturn || field.modifiers.includes('fixed'))
+        if (options.length && (offset || field.property)) invalid('Inline arrays require one instance field');
+        if (field.event || field.refReturn || field.bufferSize || field.modifiers?.includes('fixed'))
           invalid('Unsupported field storage');
         for (const attr of field.attributes) {
           tick();
@@ -104,8 +108,13 @@ function layouts({lookupType, tick}) {
         offset = align(offset, boundary) + item.size;
         if (offset > intMax) invalid('Struct size exceeds Int32');
       }
-      const size = options.size ? Math.max(offset, options.size) : Math.max(1, align(offset, alignment));
-      if (size > intMax) invalid('Struct size exceeds Int32');
+      if (options.length && !offset) invalid('Inline arrays require one instance field');
+      // Repeated elements use the aligned unmanaged stride, including for
+      // packed and nested arrays. Never materialize the individual elements.
+      const stride = options.size ? Math.max(offset, options.size) : Math.max(1, align(offset, alignment));
+      const count = options.length ?? 1;
+      if (stride > Math.floor(intMax/count)) invalid('Struct size exceeds Int32');
+      const size = stride * count;
       const result = {size, alignment};
       cache.set(type, result);
       return result;

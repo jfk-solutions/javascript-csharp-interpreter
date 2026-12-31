@@ -155,6 +155,10 @@ export const catalog = [
     name:'System.Collections.Immutable',
     description:'Create read-only dictionaries from sequences of key-value pairs.',
     types:[
+      type('ImmutableArray', 'Create CreateRange CreateBuilder ToImmutableArray'),
+      type('ImmutableArray<T>', 'Empty IsDefault IsDefaultOrEmpty IsEmpty Length Count ToArray ToBuilder Add AddRange Insert InsertRange SetItem Remove RemoveAt RemoveRange Replace Clear Slice Contains IndexOf LastIndexOf',
+        'Each edit returns a new array. An empty collection expression creates an initialized empty array.'),
+      type('ImmutableArray<T>.Builder', 'Capacity Count Add AddRange Clear Contains CopyTo IndexOf Insert InsertRange LastIndexOf Remove RemoveAt RemoveRange Reverse Sort ToArray GetEnumerator ToImmutable MoveToImmutable DrainToImmutable'),
       type('ImmutableDictionary', 'CreateRange ToImmutableDictionary GetValueOrDefault'),
       type('ImmutableDictionary<TKey, TValue>', 'Count Keys Values ContainsKey TryGetValue GetValueOrDefault GetEnumerator Add SetItem Remove Clear',
         'The indexer supports reads only.'),
@@ -438,13 +442,14 @@ export const catalog = [
     description:'Inspect type layouts and track object identity within a session.',
     types:[
       type('RuntimeHelpers','GetHashCode IsReferenceOrContainsReferences','Unknown host types are treated conservatively as containing references.'),
+      type('DefaultInterpolatedStringHandler','AppendLiteral AppendFormatted ToString ToStringAndClear Clear','Accepts typed values, alignment, format strings and character spans.'),
     ],
   },
   {
     name:'System.Runtime.InteropServices',
     description:'Calculate sequential layout sizes and read virtual platform values supplied by the host.',
     types:[
-      type('Marshal','SizeOf','Supports fixed-width primitives and sequential structs with literal Pack and Size. No native memory access.'),
+      type('Marshal','SizeOf','Computes layouts of fixed-width primitives, sequential structs and inline arrays without accessing native memory.'),
       type('LayoutKind','Sequential Explicit Auto','Only sequential layouts support size calculations.'),
       type('RuntimeInformation','IsOSPlatform OSDescription OSArchitecture ProcessArchitecture FrameworkDescription RuntimeIdentifier',
         'Supply environment options when creating the interpreter. Missing platform details raise an error.'),

@@ -1,4 +1,8 @@
-import { genericMethod } from '../runtime/host.js';
+import { genericMethod, withCallContext } from '../runtime/host.js';
+import { spanAccess } from '../runtime/spans.js';
+import { isDecimal } from '../decimal.js';
+import { format, registerFormatter } from './system/strings.js';
+import { formatDate, formatTimeSpan, isTimeSpan } from './system/dates.js';
 import { tupleFields } from '../runtime/tuples.js';
 import { simple, typeArguments } from '../runtime/types.js';
 
@@ -10,7 +14,106 @@ const plain = new Set([
   'PlatformID','EnvironmentVariableTarget','Base64FormattingOptions',
 ]);
 
-export function compilerServices({tick,lookupType}) {
+const limit = 1048576;
+const charSpan = /^(?:ReadOnly)?Span<(?:char|(?:System\.)?Char)>$/;
+
+function readChars(span,count,tick) {
+  if (!charSpan.test(span.type)) throw new TypeError('Expected a character span');
+  if (count > limit) throw new RangeError('Interpolated string length limit');
+  let text = '';
+  for (let i=0;i<count;i++) {
+    tick();
+    const item = span.at(i).get();
+    if (typeof item !== 'string' || item.length !== 1) throw new TypeError('Expected a character');
+    text += item;
+  }
+  return text;
+}
+
+// Only consume the interpreter's scalar format data. Custom providers must
+// never implicitly dispatch arbitrary host getters or formatting callbacks.
+function formatted(value,spec,type,provider) {
+  if (provider != null) {
+    if (value instanceof Date) return formatDate(value,spec,provider);
+    if (isTimeSpan(value)) return formatTimeSpan(value,spec,provider);
+    if (typeof value === 'number' || typeof value === 'bigint' || isDecimal(value)) {
+      const info = Object.getOwnPropertyDescriptor(provider,'NumberFormat')?.value ?? provider;
+      const decimal = Object.getOwnPropertyDescriptor(info,'NumberDecimalSeparator')?.value;
+      const group = Object.getOwnPropertyDescriptor(info,'NumberGroupSeparator')?.value;
+      if (typeof decimal === 'string' && decimal.length === 1 && typeof group === 'string' && group.length <= 1)
+        return format(value,spec,type).replace(/[.,]/g,c=>c==='.' ? decimal : group);
+    }
+  }
+  return format(value,spec,type);
+}
+
+function handlerFactory(tick,tag,isType) {
+  return function DefaultInterpolatedStringHandler(...args) {
+    // The counts are compiler estimates, never allocation requests.
+    if (args.length === 1 || args.length > 4 || args.slice(0,2).some(n=>!Number.isInteger(n) || n<0 || n>2147483647))
+      throw new TypeError('Expected literal length and formatted count');
+    const types = isType?.hostTypes?.get(args[2]);
+    let provider = types?.includes('IFormatProvider') ? args[2] : undefined;
+    let buffer = spanAccess(args[3]), text = '', length = 0;
+    if (args.length === 4 && (!buffer || buffer.type.startsWith('ReadOnly') || !charSpan.test(buffer.type)))
+      throw new TypeError('Expected a writable character span');
+    function ToString() {
+      return buffer ? readChars(buffer,length,tick) : text;
+    }
+    function Clear() {
+      buffer = provider = undefined;
+      text = '';
+      length = 0;
+    }
+    function append(value,alignment) {
+      tick();
+      const width = Math.abs(alignment);
+      if (length + Math.max(width,value.length) > limit) throw new RangeError('Interpolated string length limit');
+      const part = alignment < 0 ? value.padEnd(width) : value.padStart(width);
+      if (buffer && length + part.length > buffer.length) {
+        text = ToString();
+        buffer = undefined;
+      }
+      if (buffer) {
+        for (let i=0;i<part.length;i++) {
+          tick();
+          buffer.at(length+i).set(part[i]);
+        }
+      } else text += part;
+      length += part.length;
+    }
+    function appendFormatted(_,hints,...values) {
+      const [value,second,third] = values;
+      const alignment = typeof second === 'number' ? second : 0;
+      const spec = typeof second === 'number' ? third : second;
+      if (!values.length || values.length > 3 || values.length === 3 && typeof second !== 'number' ||
+          !Number.isInteger(alignment) || spec != null && typeof spec !== 'string')
+        throw new TypeError('Invalid AppendFormatted arguments');
+      if (Math.abs(alignment) > limit-length || spec?.length > 1024) throw new RangeError('Interpolated string format limit');
+      const type = hints[0]?.boxedType ?? hints[0]?.type;
+      const span = spanAccess(value,type);
+      append(span ? readChars(span,span.length,tick) : formatted(value,spec,type,provider),alignment);
+    }
+    const result = Object.freeze({
+      AppendLiteral(value) {
+        if (typeof value !== 'string') throw new TypeError('Expected a literal string');
+        append(value,0);
+      },
+      AppendFormatted:withCallContext((...values)=>appendFormatted(null,[],...values),appendFormatted),
+      ToString, Clear,
+      ToStringAndClear() {
+        const output = ToString();
+        Clear();
+        return output;
+      },
+    });
+    registerFormatter(result,ToString);
+    tag?.(result,'DefaultInterpolatedStringHandler','System.Runtime.CompilerServices.DefaultInterpolatedStringHandler');
+    return result;
+  };
+}
+
+export function compilerServices({tick,lookupType,tag,isType}) {
   const identities = new WeakMap(), layouts = new WeakMap(), active = new Set();
   let next = 0;
 
@@ -84,6 +187,7 @@ export function compilerServices({tick,lookupType}) {
   });
   return {
     globals:{RuntimeHelpers},
+    classes:{DefaultInterpolatedStringHandler:handlerFactory(tick,tag,isType)},
     member(value,key,info = {}) {
       if (value !== RuntimeHelpers) return;
       if (key === 'GetHashCode') return {result:'int',get:()=>GetHashCode};

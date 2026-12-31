@@ -5,6 +5,116 @@ import { scriptAssignable } from '../src/runtime/assignability.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
 
+test('inline arrays alias the declared field and preserve element refs across other writes',()=>{
+  assert.equal(run(`
+    using System.Runtime.CompilerServices;
+    [InlineArray(Buffer.Size + 1)]
+    struct Buffer {
+      public const int Size = 2;
+      private int first;
+      public int First { get => first; set => first = value; }
+    }
+    class Test {
+      int Run() {
+        Buffer b = default;
+        b.First = 3;
+        ref int start = ref b[0];
+        ref int end = ref b[2];
+        start++;
+        b[1] = 5;
+        end += 6;
+        return 100 * b.First + 10 * b[1] + b[2];
+      }
+    }`),456);
+});
+
+test('nested generic inline arrays copy struct elements independently and retain shared class references',()=>{
+  assert.equal(run(`
+    [System.Runtime.CompilerServices.InlineArrayAttribute(2)]
+    struct Pair<T> { private T first; }
+    struct Point { public int X; }
+    class Box { public int X; }
+    class Test {
+      int Run() {
+        Pair<Pair<Point>> grid = default;
+        grid[1][1].X = 7;
+        var copy = grid;
+        copy[1][1].X++;
+        copy[0][1].X = 3;
+        Pair<Box> refs = default;
+        refs[1] = new Box();
+        var refsCopy = refs;
+        refsCopy[1].X = 9;
+        return grid[1][1].X * 1000 + copy[1][1].X * 100 +
+               (copy[0][1].X + grid[0][1].X) * 10 + refs[1].X;
+      }
+    }`),7839);
+});
+
+test('inline copies preserve boxed numeric types at the first and final element',()=>{
+  assert.equal(run(`
+    using System.Runtime.CompilerServices;
+    [InlineArray(2)] struct Pair { private object first; }
+    class Test {
+      string Run() {
+        Pair a = default;
+        a[0] = 1;
+        a[1] = 1L;
+        var b = a;
+        a[1] = null;
+        return b[0].GetType().Name + ":" + b[1].GetType().Name;
+      }
+    }`),'Int32:Int64');
+});
+
+test('built-in struct equality and hashing reject inline arrays as in .NET 9 and later',()=>{
+  assert.equal(run(`
+    using System;
+    using System.Runtime.CompilerServices;
+    [InlineArray(2)] struct Pair { private int first; }
+    class Test {
+      int Run() {
+        Pair a = default, b = default;
+        int failures = 0;
+        try { a.Equals(b); } catch (NotSupportedException) { failures++; }
+        try { a.GetHashCode(); } catch (NotSupportedException) { failures++; }
+        return failures;
+      }
+    }`),2);
+});
+
+test('inline array bounds are catchable and invalid lengths cannot call host functions',()=>{
+  assert.equal(run(`
+    using System;
+    using System.Runtime.CompilerServices;
+    [InlineArray(2)] struct Pair { private int first; }
+    class Test {
+      int Read(int index) {
+        Pair p = default;
+        try { return p[index]; }
+        catch (IndexOutOfRangeException) { return 1; }
+      }
+      int Run() => Read(-1) + Read(0) + Read(2);
+    }`),2);
+  let calls = 0;
+  for (const length of ['0','100001','Probe()']) {
+    const runtime = new CSharpInterpreter({globals:{Probe:()=>++calls}});
+    assert.throws(()=>runtime.create(`
+      using System.Runtime.CompilerServices;
+      [InlineArray(${length})] struct Buffer { int first; }
+      class Test { int Run() { Buffer b = default; return b[0]; } }`,'Test').invoke('Run'),
+      /Invalid inline array length/);
+  }
+  assert.equal(calls,0);
+  for (const fields of ['', 'int a, b;', 'int Value { get; set; }']) {
+    assert.throws(()=>run(`
+      using System.Runtime.CompilerServices;
+      [InlineArray(2)] struct Buffer { ${fields} }
+      class Test { int Run() { Buffer b = default; return b[0]; } }`),
+      /requires one instance field/);
+  }
+});
+
 test('script indexers take object keys and reserved property strings as data',()=>{
   const key = {};
   const script = new CSharpInterpreter({globals:{key}}).create(`

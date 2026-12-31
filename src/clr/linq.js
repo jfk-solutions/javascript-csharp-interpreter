@@ -86,7 +86,7 @@ function sequenceElement(value,declared) {
   if (typeof listType === 'string') return listType;
   const type = typeof actual === 'string' ? actual : declared;
   if (type?.endsWith(']')) return type.replace(/\[,*\]$/,'');
-  return /^(?:[\w.]+\.)?(?:List|LinkedList|IEnumerable|IList|HashSet|IReadOnlyList|Stack|Queue|ConcurrentQueue|BlockingCollection)<(.+)>$/.exec(type)?.[1];
+  return /^(?:[\w.]+\.)?(?:List|LinkedList|ImmutableArray|IEnumerable|IList|HashSet|IReadOnlyList|Stack|Queue|ConcurrentQueue|BlockingCollection)<(.+)>$/.exec(type)?.[1];
 }
 
 function compareScalar(x,y) {
@@ -173,6 +173,8 @@ export function linq(runtime) {
     };
   }
   const elementTypes = new WeakMap();
+  runtime.linqElement = value => elementTypes.get(value);
+  const knownElement = value => elementTypes.get(value) ?? runtime.immutableArrayType?.(value);
   const lookups = new WeakMap();
   const groupKeys = new WeakMap();
   function boxedScalar(value,declared,actual) {
@@ -206,7 +208,7 @@ export function linq(runtime) {
   }
   // Reading T copies value types. Preserve the declared source type so boxed
   // values in object and interface sequences can keep their reference identity.
-  function* values(source, element = elementTypes.get(source) ?? sequenceElement(source), box,
+  function* values(source, element = knownElement(source) ?? sequenceElement(source), box,
     rank = source[Symbol.for('csharp.dimensions')]?.length ?? 1) {
     if (rank > 1) {
       for (const row of iterate(source,tick)) yield* values(row,element,box,rank-1);
@@ -318,6 +320,11 @@ export function linq(runtime) {
       return;
     }
     if (!isSequence(value)) return pairTypes(value) && generic.member(value,key,context);
+    // Namespace order must not let an extension mask an instance member.
+    if (runtime.immutableArrayType?.(value)) {
+      const instance = runtime.immutableArrayMember(value,key,context);
+      if (instance) return instance;
+    }
     if (key === 'Key') {
       const hint = groupKeys.get(value);
       if (hint) return {type:hint.declared,boxedType:hint.type,get:()=>value.Key};
@@ -364,7 +371,7 @@ export function linq(runtime) {
 
   function operator(value,context,key) {
     const type = context.types?.[0];
-    const sourceType = elementTypes.get(value) ?? sequenceElement(value,context.receiverType);
+    const sourceType = knownElement(value) ?? sequenceElement(value,context.receiverType);
     const element = type ?? sourceType;
     context.element = element;
     const items = box => values(value,sourceType ?? type,box);
