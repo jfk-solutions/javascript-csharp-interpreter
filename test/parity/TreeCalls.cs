@@ -4,6 +4,33 @@ using System.Linq.Expressions;
 public class TreeCalls
 {
     private static int Scale(int value, int factor) => value * factor;
+    private static T Echo<T>(T value) => value;
+    private static int Prefer<T>(T value) => -1;
+    private static int Prefer(int value) => value;
+
+    public int InferredType()
+    {
+        Expression<Func<int, int>> tree = x => Echo(x + 1);
+        var changed = (Expression<Func<int, int>>)new IncrementCallVisitor().Visit(tree);
+        var method = ((MethodCallExpression)changed.Body).Method;
+        if (!method.IsGenericMethod || method.GetGenericArguments()[0] != typeof(int)) return -1;
+        return changed.Compile()(7);
+    }
+
+    public int OverloadPreference()
+    {
+        Expression<Func<int, int>> tree = x => Prefer(x + 5);
+        var changed = (Expression<Func<int, int>>)new IncrementCallVisitor().Visit(tree);
+        return changed.Compile()(2);
+    }
+
+    public int ClampAndSign()
+    {
+        Expression<Func<int, int>> tree = x => Math.Sign(x - 3) * Math.Clamp(x, 0, 6);
+        var changed = (Expression<Func<int, int>>)new IncrementCallVisitor().Visit(tree);
+        var run = changed.Compile();
+        return run(3) * 10 + run(15);
+    }
     private int bias;
     private int Score(string label, int amount) => bias + label.Length + amount;
     private int Score(object label, int amount) => -1;

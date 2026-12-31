@@ -337,7 +337,7 @@ class ChangeRate : ExpressionVisitor
 }
 ```
 
-The [method call examples](test/parity/TreeCalls.cs) cover rewritten lambdas with captured instances, nested calls and virtual dispatch through bound methods. The supported calls include script methods with matching signatures, selected string operations and numeric overloads of `Math.Abs`, `Math.Min` and `Math.Max`. A rewritten call keeps its original overload even if a replacement argument has a more specific type. You can reuse its `.Method` in another `Expression.Call` within the same session. Copied descriptors, arbitrary reflection metadata and methods from other sessions are rejected.
+The [method call examples](test/parity/TreeCalls.cs) cover rewritten lambdas with captured instances, nested calls and virtual dispatch through bound methods. The supported calls include script methods with matching signatures, selected string operations and numeric overloads of `Math.Abs`, `Math.Sign`, `Math.Min`, `Math.Max` and `Math.Clamp`. Source lambdas can infer generic script method arguments from the declared types of their operands. A rewritten call keeps its original overload even if a replacement argument has a more specific type. You can reuse its `.Method` in another `Expression.Call` within the same session. Copied descriptors, arbitrary reflection metadata and methods from other sessions are rejected.
 
 Captured locals appear as symbolic closure members. Closure names and constant folding can differ from Roslyn. Calls without a supported binding can still appear in the inspected tree. Recompiling a rewritten tree containing such calls and translating queries for external providers remain outside this subset.
 

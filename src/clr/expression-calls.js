@@ -56,6 +56,7 @@ const staticStringMethods = [
   ...[2,3,4].map(count=>['Concat','string',...Array(count).fill('string')])
 ];
 const absTypes = new Set(['sbyte','short','int','long','float','double','decimal']);
+const mathMethods = [['Abs',1],['Sign',1],['Min',2],['Max',2],['Clamp',3]];
 
 export function expressionCalls(api) {
   const {runtime,make,info,immutable,typeName,list,error} = api;
@@ -86,12 +87,9 @@ export function expressionCalls(api) {
   function builtin(owner,key,isStatic,args) {
     const parameters = args.map(arg=>arg.Type);
     const input = parameters.map(type=>canonical(typeName(type)));
-    if (owner === 'System.Math' && isStatic && key === 'ABS' && input.length === 1 && absTypes.has(input[0]))
-      return {name:'Abs',parameters,result:parameters[0],native:()=>math.Abs};
-    if (owner === 'System.Math' && isStatic && (key === 'MIN' || key === 'MAX') &&
-        input.length === 2 && input[0] === input[1] && absTypes.has(input[0])) {
-      const name = key === 'MIN' ? 'Min' : 'Max';
-      return {name,parameters,result:parameters[0],native:()=>math[name]};
+    if (owner === 'System.Math' && isStatic && absTypes.has(input[0]) && input.every(t=>t===input[0])) {
+      const name = mathMethods.find(([method,arity])=>key===method.toUpperCase() && input.length===arity)?.[0];
+      if (name) return {name,parameters,result:name==='Sign' ? runtime.describe('int') : parameters[0],native:()=>math[name]};
     }
     if (owner !== 'System.String') return;
     const methods = isStatic ? staticStringMethods : stringMethods;
@@ -103,6 +101,9 @@ export function expressionCalls(api) {
       native:target=>isStatic ? stringStatics[name] : stringMember(target,name,runtime.tick)};
   }
   function script(owner,key,isStatic,types,args,sourceName) {
+    // Infer only from declared argument types. Visiting a call must never
+    // evaluate its arguments to discover the method's type parameters.
+    let placeholders;
     for (let depth=0;owner;depth++) {
       if (depth>=64) throw error('Invalid inheritance chain');
       let found,ambiguous = false;
@@ -111,24 +112,31 @@ export function expressionCalls(api) {
         if (!!method.static !== isStatic || method.explicitInterface || method.refReturn ||
             method.name === owner.name || method.name === '~'+owner.name || blocked.has(method.name) ||
             (sourceName ? method.name !== sourceName : method.name.toUpperCase() !== key) ||
-            (method.generic?.length ?? 0) !== types.length ||
+            ((!sourceName || types.length) && (method.generic?.length ?? 0) !== types.length) ||
             method.parameters.length !== args.length || method.parameters.some(p=>['ref','out','in'].includes(p.modifier)))
           continue;
         const modifiers = method.modifiers ?? [];
         const visible = modifiers.includes('public') || owner.kind==='interface';
         if (depth && !(visible || modifiers.includes('internal') || modifiers.includes('protected'))) continue;
         if (!method.body && owner.kind!=='interface' && !modifiers.includes('abstract')) continue;
-        const closed = runtime.isType.resolveMethod(method,[],[],types,owner);
-        if (!closed) continue;
+        const infer = sourceName && !types.length && method.generic?.length;
+        if (infer && !placeholders) {
+          placeholders = Array(args.length).fill(null);
+          Object.defineProperty(placeholders,Symbol.for('csharp.hints'),{
+            value:args.map(arg=>({type:typeName(arg.Type)}))
+          });
+        }
+        const closed = runtime.isType.resolveMethod(method,infer ? placeholders : [],[],types,owner);
+        if (!closed || infer && !closed.closedTypes) continue;
         const parameters = closed.parameters.map(p=>runtime.describe(p.type,closed.lexical ?? owner));
         if (!parameters.every((type,i)=>compatible(args[i],type))) continue;
         if (sourceName) {
           // Prefer the exact declared signature of a source lambda. A
           // name-based factory call still uses reflection's ambiguity rules.
-          const exact = parameters.every((type,i)=>type === args[i].Type);
-          if (found && exact === found.exact) ambiguous = true;
-          if (!found || exact && !found.exact) {
-            found = {owner,method,name:method.name,visible,parameters,exact,
+          const rank = (parameters.every((type,i)=>type === args[i].Type) ? 2 : 0) + (infer ? 0 : 1);
+          if (found && rank === found.rank) ambiguous = true;
+          if (!found || rank > found.rank) {
+            found = {owner,method,name:method.name,visible,parameters,rank,inferred:infer && closed.closedTypes,
               result:runtime.describe(closed.result,closed.lexical ?? owner)};
             ambiguous = false;
           }
@@ -184,6 +192,7 @@ export function expressionCalls(api) {
     const match = typeof owner === 'object' ? script(owner,key,isStatic,types,args,source ? name : undefined)
       : !types.length && builtin(owner,key,isStatic,args);
     if (!match || source && match.name !== name) return;
+    if (match.inferred) types = match.inferred;
     const Method = immutable({Name:match.name,DeclaringType:match.owner ? runtime.describe(match.owner) : descriptor,
       IsStatic:isStatic,IsPublic:match.visible ?? true,ReturnType:match.result,IsGenericMethod:!!types.length,
       GetGenericArguments:()=>types.map(t=>runtime.describe(t)),
