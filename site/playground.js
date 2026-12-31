@@ -510,6 +510,33 @@ class Product
     public int Price { get; set; }
     public Product(int id) { Id = id; }
 }`
+  },
+  {
+    title: 'Virtual files · publish a report',
+    file: 'Report.cs',
+    source: `using System;
+using System.IO;
+
+// The playground gives each run a fresh file tree in memory.
+Directory.CreateDirectory("/reports");
+using var watch = new FileSystemWatcher("/reports");
+watch.Created += (s, e) => Console.WriteLine($"Created   {e.Name}");
+watch.Renamed += (s, e) => Console.WriteLine($"Renamed   {e.OldName} → {e.Name}");
+watch.Deleted += (s, e) => Console.WriteLine($"Deleted   {e.Name}");
+watch.EnableRaisingEvents = true;
+
+using (var writer = new StreamWriter("/reports/draft.tmp"))
+{
+    writer.WriteLine("City,Orders");
+    writer.WriteLine("Oslo,24");
+    writer.WriteLine("Berlin,37");
+}
+File.Move("/reports/draft.tmp", "/reports/orders.csv");
+File.Copy("/reports/orders.csv", "/reports/archive.csv");
+File.Delete("/reports/orders.csv");
+
+Console.WriteLine();
+Console.Write(File.ReadAllText("/reports/archive.csv"));`
   }
 ];
 

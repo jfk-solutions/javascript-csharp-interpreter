@@ -574,7 +574,7 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 
 ### Waiting without blocking the browser
 
-Use `await Task.Delay(ms)` in asynchronous code. For ordinary methods with direct `Thread.Sleep` calls, opt into cooperative waiting and await the invocation.
+Use `await Task.Delay(ms)` in asynchronous code. Pass `Timeout.Infinite` or `Timeout.InfiniteTimeSpan` with a cancellation token to wait for cancellation. For ordinary methods with direct `Thread.Sleep` calls, opt into cooperative waiting and await the invocation.
 
 ```js
 import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
@@ -717,7 +717,7 @@ try {
 
 ### Virtual files and session-local writes
 
-Use `FileSystemWatcher` with a mounted directory to observe changes in this session. Set `Path`, optionally set a file name `Filter` and `IncludeSubdirectories`, subscribe to `Created` or `Changed`, then enable `EnableRaisingEvents`. Notifications run synchronously after a successful change. Writing identical text produces no event. Dispose the watcher to unsubscribe. No operating system watcher is created.
+Use `FileSystemWatcher` with a mounted directory to observe changes in this session. Set `Path`, optionally set a file name `Filter` and `IncludeSubdirectories`, subscribe to `Created`, `Changed`, `Deleted` or `Renamed`, then enable `EnableRaisingEvents`. Notifications run synchronously after a successful change. Writing identical text produces no event. A move inside the watched tree raises `Renamed` with both `OldFullPath` and `FullPath`. A move into or out of scope raises `Created` or `Deleted`. Dispose the watcher to unsubscribe. No operating system watcher is created.
 
 For example, mount `[['/reports/']]` with `virtualWritable: true` and run the following method. The observer sees the committed content. A handler that writes another file runs inside the same call depth and step limits.
 
@@ -742,7 +742,7 @@ Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs.
 
 To expose selected roots through `DriveInfo.GetDrives()`, add `virtualDrives: [['/media', 'Removable']]` alongside `virtualFiles: [['/media/report.txt', 'Ready']]`. Each root must be an existing absolute virtual directory. This option labels the directory and grants no additional access.
 
-Use `File.ReadLines` to enumerate lines lazily or `File.ReadAllLines` for a string array. `File.ReadAllBytes` returns a fresh UTF-8 byte array. `File.OpenRead` and `FileInfo.OpenRead` open independent read-only streams. Use `new StreamReader(path)`, `File.OpenText(path)` or `FileInfo.OpenText()` to read text. All these operations require mounted text content.
+Use `File.ReadLines` to enumerate lines lazily or `File.ReadAllLines` for a string array. `File.ReadAllBytes` returns a fresh byte array. Mounted text uses UTF-8. `File.OpenRead` and `FileInfo.OpenRead` open independent read-only streams. Use `new StreamReader(path)`, `File.OpenText(path)` or `FileInfo.OpenText()` to read text. These operations require supplied content or data written by the current session.
 
 ```js
 import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
@@ -789,7 +789,11 @@ Generated async iterators support `[EnumeratorCancellation]` and `WithCancellati
 
 Stream readers and writers accept a `MemoryStream` created in the same interpreter session. Readers also accept `new FileStream(path, FileMode.Open, FileAccess.Read)` for a mounted file with supplied text. Each handle reads UTF-8 bytes from an independent cursor. Missing files raise `FileNotFoundException`. Missing permissions raise `UnauthorizedAccessException`. Pass an encoding and `leaveOpen` set to true to reuse a stream after disposing its reader or writer. A stream holds up to 1 MiB and the normal execution budget still applies. A supplied byte array provides fixed-size backing storage. The text reader decodes the remaining buffer on first access, so the stream position can advance ahead of the characters returned.
 
-The writable overlay accepts up to 1 MiB of UTF-8 per file and 16 MiB across active writes. Replacing a metadata-only entry makes the newly supplied text readable without revealing its previous contents.
+With writes enabled, `File.Copy`, `File.Move`, `File.Delete` and `Directory.Delete` operate on the session copy. Copying or moving requires readable source content. An existing destination requires the overwrite flag. Recursive deletion protects the virtual root, working directory and alias targets. The playground starts with a fresh writable virtual tree on every run.
+
+Use `File.WriteAllBytes` for binary data or `File.Create(path)` to create or truncate a file. The returned stream publishes buffered bytes on flush or close. Readers already open keep their original bytes. A stream cannot restore a file that another operation moved, replaced or deleted. The path overload of `StreamWriter` supports UTF-8 without a BOM, including append mode.
+
+The writable overlay accepts up to 1 MiB per file and 16 MiB across active writes. Replacing a metadata-only entry makes the newly supplied text readable without revealing its previous contents.
 
 `Task.WaitAsync` supports cancellation tokens, timeouts up to 2,147,483,647 milliseconds and combinations of both. Canceling a wait leaves the original task running. Custom time providers are unavailable.
 
