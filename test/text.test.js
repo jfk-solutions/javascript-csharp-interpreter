@@ -4,6 +4,7 @@ import { CSharpInterpreter } from '../src/index.js';
 import { format, system } from '../src/clr/system.js';
 import { stringComparerKey } from '../src/clr/system/strings.js';
 import { text } from '../src/clr/text.js';
+import { decimal } from '../src/decimal.js';
 
 test('StringBuilder.AppendLine follows the configured platform', async () => {
   const engine = new CSharpInterpreter({environment:{platform:'Win32NT'}});
@@ -95,6 +96,65 @@ test('Int64 and UInt64 formatting never rounds through a floating-point conversi
   assert.equal(globals.String.Format('{0,22:D} {1:X}', max, min), '  18446744073709551615 8000000000000000');
   assert.throws(() => format(max,'G101'), RangeError);
   assert.throws(() => format(max + 1n), RangeError);
+});
+
+test('Decimal keeps scale by default and rounds display digits without a binary conversion', () => {
+  const max = decimal('79228162514264337593543950335');
+  const precise = decimal('1.230000');
+  assert.equal(format(precise), '1.230000');
+  assert.equal(format(precise,'G'), '1.230000');
+  assert.equal(format(precise,'G0'), '1.23');
+  assert.equal(format(precise,'R'), '1.230000');
+  assert.equal(format(decimal('0.00009995'),'G3'), '0.0001');
+  assert.equal(format(decimal('0.0000099900'),'g3'), '9.99e-06');
+  assert.equal(format(decimal('999.5'),'E2'), '1.00E+003');
+  assert.equal(format(decimal('0.0000000000000000000000000001'),'E2'), '1.00E-028');
+  assert.equal(format(decimal('-1.225'),'F2'), '-1.23');
+  assert.equal(format(decimal('-0.0001'),'F2'), '0.00');
+  assert.equal(format(max,'N1'), '79,228,162,514,264,337,593,543,950,335.0');
+  assert.equal(format(max,'P2'), '7,922,816,251,426,433,759,354,395,033,500.00 %');
+  assert.equal(format(decimal('-1.225'),'C2'), '(¤1.23)');
+  assert.equal(format(decimal('1000.000'),'#,##0.###'), '1,000');
+  assert.equal(format(decimal('0.01'),'#.##'), '.01');
+  assert.equal(format(decimal('0.125'),'0.##%'), '12.5%');
+  assert.equal(format(decimal('-1.225'),'0.00;(0.00);zero'), '(1.23)');
+  assert.equal(format(decimal('-0.0001'),'0.00;(0.00);zero'), 'zero');
+  assert.throws(() => format(max,'X'), e => e.value?.Name === 'FormatException');
+  assert.throws(() => format(max,'N101'), RangeError);
+});
+
+test('Decimal instance methods compare normalized values and never coerce host objects', () => {
+  const amount = decimal('1.230000');
+  const other = decimal('1.23');
+  const host = { valueOf() { throw Error('host call'); }, toString() { throw Error('host call'); } };
+  assert.equal(method(amount,'ToString')('F3'),'1.230');
+  assert.equal(method(amount,'CompareTo')(other),0);
+  assert.equal(method(amount,'Equals')(other),true);
+  assert.equal(method(amount,'GetHashCode')(),131195);
+  assert.equal(method(other,'GetHashCode')(),131195);
+  assert.equal(method(amount,'CompareTo')(decimal('1.231')),-1);
+  assert.equal(method(amount,'CompareTo')(null),1);
+  assert.equal(method(amount,'Equals')(host),false);
+  assert.throws(() => method(amount,'CompareTo')(host),e => e.value?.Name === 'ArgumentException');
+});
+
+test('Decimal constructor, interpolation, ToString and composite formats share exact values', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Globalization;
+    class App {
+      string Render() {
+        var amount = new decimal(1225, 0, 0, true, 3);
+        var rounded = decimal.Round(amount, 2, MidpointRounding.ToEven);
+        return $"{amount:F2}/{rounded}/{amount.CompareTo(rounded)}/" +
+          amount.ToString("G", CultureInfo.InvariantCulture) + "/" +
+          string.Format("{0:N0}", decimal.MaxValue);
+      }
+    }
+  `);
+  try {
+    assert.equal(instance.invoke('Render'),'-1.23/-1.22/-1/-1.225/79,228,162,514,264,337,593,543,950,335');
+  } finally { instance.dispose(); }
 });
 
 test('formatting APIs preserve declared integer widths even for compact values', async () => {

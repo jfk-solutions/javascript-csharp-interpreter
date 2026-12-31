@@ -1,10 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
+import {decimal} from '../src/decimal.js';
 
 function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
+
+test('decimal overloads preserve exact values and never accept implicit binary fractions', t => {
+  const script = create(`
+    string Kind(System.Decimal amount) => "M";
+    string Kind(double amount) => "D";
+    string Kind(object amount) => "O";
+    string Only(decimal amount) => "M";
+    string Only(object amount) => "O";
+    string Check(double? amount) => "D";
+    string Check(string amount) => "S";
+    string Check(object amount) => "O";
+    string Run(decimal? amount) => Check(amount) + Only(1.0) + Only(1);
+  `);
+  t.after(()=>script.dispose());
+  const amount = decimal('1.0000000000000000000000000001');
+  assert.equal(script.invoke('Kind',amount),'M');
+  assert.equal(script.invoke('Kind',0.25),'D');
+  assert.equal(script.invoke('Kind',{toString(){ throw new Error('Untrusted conversion'); }}),'O');
+  assert.throws(()=>script.invoke('Kind',1),/Ambiguous/);
+  assert.equal(script.invoke('Run',amount),'OOM');
+  assert.equal(script.invoke('Run',null),'OOM');
+});
 
 test('host bigint selects signed and unsigned 64-bit overloads by range', () => {
   const script = create(`

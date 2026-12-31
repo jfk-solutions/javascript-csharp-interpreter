@@ -1,5 +1,6 @@
 import { formatDate, isTimeSpan, formatTimeSpan } from './dates.js';
-import { isException } from '../../runtime/errors.js';
+import { Thrown, isException } from '../../runtime/errors.js';
+import { isDecimal, decimalParts, decimalText } from '../../decimal.js';
 import { formatVersion } from '../version.js';
 import { isArray, isDeferred, iterate } from '../sequence.js';
 import { withArgumentTypes } from '../../runtime/host.js';
@@ -27,12 +28,12 @@ function integerWidth(type) {
 const groupDigits = text => text.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
 // Keep all input digits until rounding. Converting even just the mantissa to
-// Number loses the last few digits of Int64 and UInt64 near their limits.
-function scientificInteger(text, code, digits) {
+// Number loses the last few digits of Int64, UInt64 and Decimal.
+function significantDigits(text, scale, code, digits) {
   const fixed = code.toUpperCase() === 'E';
-  if (!fixed && (!digits || text.length <= digits)) return text;
+  if (!fixed && scale === 0 && (!digits || text.length <= digits)) return text;
   const significant = fixed ? digits + 1 : digits;
-  let exponent = text.length - 1;
+  let exponent = text === '0' ? 0 : text.length - 1 - scale;
   let rounded = text.slice(0, significant);
   if (text[significant] >= '5') {
     rounded = String(BigInt(rounded) + 1n);
@@ -42,9 +43,16 @@ function scientificInteger(text, code, digits) {
     }
   }
   const fraction = fixed ? rounded.slice(1).padEnd(digits,'0') : rounded.slice(1).replace(/0+$/, '');
+  if (!fixed && exponent >= -4 && exponent < digits) {
+    const compact = rounded[0] + fraction;
+    if (exponent < 0) return '0.' + '0'.repeat(-exponent - 1) + compact;
+    const point = exponent + 1;
+    return compact.length <= point ? compact.padEnd(point,'0') :
+      compact.slice(0,point) + '.' + compact.slice(point);
+  }
   const letter = code === code.toLowerCase() ? 'e' : 'E';
   return rounded[0] + (fraction ? '.' + fraction : '') +
-    letter + '+' + String(exponent).padStart(fixed ? 3 : 2,'0');
+    letter + (exponent < 0 ? '-' : '+') + String(Math.abs(exponent)).padStart(fixed ? 3 : 2,'0');
 }
 
 function formatInteger(value, spec, width) {
@@ -73,7 +81,7 @@ function formatInteger(value, spec, width) {
   if (kind === 'D') return sign + whole.padStart(digits,'0');
   if (digits > 100) throw new RangeError('Format precision limit');
   if (kind === 'G' || kind === 'R' || kind === 'E')
-    return sign + scientificInteger(whole,code,kind === 'E' && !precision ? 6 : digits);
+    return sign + significantDigits(whole,0,code,kind === 'E' && !precision ? 6 : digits);
   const places = precision ? digits : 2;
   const fraction = places ? '.' + '0'.repeat(places) : '';
   if (kind === 'F') return sign + whole + fraction;
@@ -81,6 +89,69 @@ function formatInteger(value, spec, width) {
   const grouped = groupDigits(scaled) + fraction;
   if (kind === 'C') return sign ? '(¤' + grouped + ')' : '¤' + grouped;
   return sign + grouped + (kind === 'P' ? ' %' : '');
+}
+
+// For fixed-point formats the display scale is independent of Decimal's
+// 96-bit storage. In particular P must also work for decimal.MaxValue.
+function fixedDecimal(coefficient, scale, places, minimum, percent, grouping, zeroes) {
+  if (places > 100) throw new RangeError('Format precision limit');
+  const shift = places + (percent ? 2 : 0) - scale;
+  const factor = 10n ** BigInt(Math.abs(shift));
+  // Decimal display rounds midpoints away from zero (unlike Math.Round).
+  const units = shift < 0 ? (coefficient + factor / 2n) / factor : coefficient * factor;
+  const digits = units.toString().padStart(places + 1,'0');
+  const point = digits.length - places;
+  let whole = digits.slice(0,point);
+  if (!zeroes && whole === '0') whole = '';
+  whole = whole.padStart(zeroes,'0');
+  const fraction = digits.slice(point).replace(/0+$/,'').padEnd(minimum,'0');
+  const text = (grouping ? groupDigits(whole) : whole) + (fraction ? '.' + fraction : '');
+  return {text,zero:units === 0n};
+}
+
+function customDecimal(magnitude, scale, negative, spec) {
+  const sections = spec.split(';');
+  if (sections.length > 3) throw new RangeError('Too many numeric format sections');
+  const literal = s => s.replace(/'([^']*)'|"([^"]*)"|\\(.)/g,'$1$2$3');
+  const render = (section, value, minus, zeroSection) => {
+    const match = /^([^0#]*)([#0,]+)(?:\.(0*)(#*))?([^0#]*)$/.exec(section);
+    if (!match) {
+      if (section === sections[2] && !/[#0]/.test(section)) return literal(section);
+      throw new Thrown({Name:'FormatException', Message:'Unsupported decimal format'});
+    }
+    const [,prefix,whole,required = '',optional = '',suffix] = match;
+    const places = required.length + optional.length;
+    const group = whole.includes(',');
+    const zeroes = whole.replace(/[^0]/g,'').length;
+    const result = fixedDecimal(value,scale,places,required.length,section.includes('%'),group,zeroes);
+    if (result.zero && zeroSection) return render(zeroSection,0n,false);
+    return (minus && !result.zero ? '-' : '') + literal(prefix) + result.text + literal(suffix);
+  };
+  const customNegative = negative && sections[1];
+  return render(customNegative || sections[0],magnitude,negative && !customNegative,sections[2]);
+}
+
+function formatDecimal(value, spec) {
+  if (!spec || /^[gGrR]$/.test(spec)) return decimalText(value);
+  const {coefficient,scale} = decimalParts(value);
+  const negative = coefficient < 0n;
+  const magnitude = negative ? -coefficient : coefficient;
+  const match = /^([a-zA-Z])(\d*)$/.exec(spec);
+  if (!match) return customDecimal(magnitude,scale,negative,spec);
+  const [,code,precision] = match;
+  const kind = code.toUpperCase();
+  const digits = Number(precision);
+  if (digits > 100) throw new RangeError('Format precision limit');
+  if (kind === 'G' || kind === 'R' || kind === 'E') {
+    const count = kind === 'E' ? (precision ? digits : 6) : digits || 29;
+    return (negative ? '-' : '') + significantDigits(magnitude.toString(),scale,code,count);
+  }
+  if (!['F','N','P','C'].includes(kind))
+    throw new Thrown({Name:'FormatException', Message:'Unsupported decimal format'});
+  const places = precision ? digits : 2;
+  const {text,zero} = fixedDecimal(magnitude,scale,places,places,kind === 'P',kind !== 'F',1);
+  if (kind === 'C') return negative && !zero ? '(¤' + text + ')' : '¤' + text;
+  return (negative && !zero ? '-' : '') + text + (kind === 'P' ? ' %' : '');
 }
 
 // Convert the rounded significand back to plain notation for exponents
@@ -162,6 +233,7 @@ export function format(value, spec, receiverType) {
   if (value == null) return '';
   if (typeof value === 'string') return checked(value);
   if (typeof value === 'boolean') return value ? 'True' : 'False';
+  if (isDecimal(value)) return checked(formatDecimal(value,spec));
   if (typeof value === 'bigint') return formatInteger(value,spec,integerWidth(receiverType) ?? 64);
   if (spec && Number.isSafeInteger(value) && !Object.is(value,-0)) {
     const width = integerWidth(receiverType);

@@ -102,7 +102,8 @@ export function instantiate(unit,className,options,extra) {
     return clr.convert(value,type) ?? convert(value,type);
   }
   function local(frame,key,value,type,constant) {
-    const initial = options.hostConversions.get(value) ? coerce(value,type) : clr.convert(value,type) ?? value;
+    const initial = options.hostConversions.get(value) || simple(type) === 'decimal'
+      ? coerce(value,type) : clr.convert(value,type) ?? value;
     return declare(frame,key,initial,type,constant,coerce);
   }
   const p = {...execution,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,
@@ -119,7 +120,8 @@ export function instantiate(unit,className,options,extra) {
     if (body.async) return asyncBody(p,body,locals);
     if (body.iterator) return iteratorBody(p,body,locals);
     const result = statement(body,locals)?.value;
-    return options.hostConversions.get(result) ? coerce(result,locals.result) : result;
+    return options.hostConversions.get(result) || simple(locals.result) === 'decimal'
+      ? coerce(result,locals.result) : result;
   }
   function invokeBody(body,locals) {
     return run(()=>bodyValue(body,locals));

@@ -1,6 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
+import {decimal,isDecimal,decimalText} from '../src/decimal.js';
+
+test('expanded decimal arguments and inferred parameters use exact decimal values', t => {
+  const script = new CSharpInterpreter().create(`
+    class Handler {
+      object First<T>(T a,T b) => a;
+      object Lift(decimal? amount) => First(5,amount);
+      object Last(params System.Decimal[] amounts) => amounts[amounts.Length - 1];
+      string Name<T>(T value) => typeof(T).Name;
+      object Code() => Last('A');
+      object Literal<T>(T value) => 1.2300m;
+    }`);
+  t.after(()=>script.dispose());
+  const amount = decimal('12345678901234567890.123400');
+  assert.equal(script.invoke('Name',amount),'Decimal');
+  assert.equal(decimalText(script.invoke('First',amount,1)),'12345678901234567890.123400');
+  assert.equal(decimalText(script.invoke('First',18446744073709551615n,amount)),'18446744073709551615');
+  assert.equal(decimalText(script.invoke('Lift',null)),'5');
+  assert.equal(decimalText(script.invoke('Last',amount,9007199254740993n)),'9007199254740993');
+  assert.ok(isDecimal(script.invoke('Last',amount,42)));
+  assert.equal(decimalText(script.invoke('Code')),'65');
+  assert.equal(decimalText(script.invoke('Literal',amount)),'1.2300');
+});
 
 test('host bigint arguments retain integer precision and use compact values when safe', () => {
   const instance = new CSharpInterpreter().create(`

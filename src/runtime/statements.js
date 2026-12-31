@@ -179,7 +179,8 @@ export function statements(p) {
           if (label.fallback) fallback = section;
           else if (!defaultOnly) {
             const frame = scope(locals);
-            if (match(label.pattern,value,frame,hint.boxedType ?? hint.type) && (!label.guard || evaluate(label.guard,frame))) {
+            if (match(label.pattern,value,frame,hint.boxedType ?? hint.type,hint.type) &&
+                (!label.guard || evaluate(label.guard,frame))) {
               selected = {body:section.body,frame};
               break search;
             }

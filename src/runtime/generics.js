@@ -1,6 +1,7 @@
 import {simple,typePath,typeArguments} from './types.js';
 import {promotion} from './integral.js';
 import {isReference} from './references.js';
+import {isDecimal} from '../decimal.js';
 
 // Overload conversion and inference must agree on implicit numeric widening.
 export const widening = new Map(Object.entries({
@@ -31,6 +32,7 @@ export function scalarType(value) {
   }
   if (typeof value === 'number') return !Number.isSafeInteger(value) ? 'double'
     : value >= -2147483648 && value <= 2147483647 ? 'int' : 'long';
+  if (isDecimal(value)) return 'decimal';
   if (value instanceof Date) return 'DateTime';
 }
 
@@ -41,8 +43,14 @@ function bestBound(bounds) {
   if (bounds.size === 1) return bounds.values().next().value;
   if (bounds.has('object')) return 'object';
   const choices = [...bounds];
-  if (choices.every(type=>widening.has(type)))
-    return choices.find(type=>choices.every(other=>other === type || widening.get(other).has(type)));
+  if (choices.every(type=>widening.has(type.replace(/\?$/,'')))) {
+    const lifted = choices.some(type=>type.endsWith('?'));
+    return choices.find(type=>{
+      if (lifted && !type.endsWith('?')) return false;
+      const target = simple(type);
+      return choices.every(other=>simple(other) === target || widening.get(simple(other)).has(target));
+    });
+  }
 }
 
 const dictionaries = new Set(['Dictionary','SortedList','SortedDictionary','ConcurrentDictionary',

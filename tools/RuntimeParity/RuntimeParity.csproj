@@ -11,5 +11,8 @@
     <Compile Include="../../test/parity/IntegerConversions.cs" Link="IntegerConversions.cs" />
     <Compile Include="../../test/parity/IntegerLiterals.cs" Link="IntegerLiterals.cs" />
     <Compile Include="../../test/parity/IntegerSources.cs" Link="IntegerSources.cs" />
+    <Compile Include="../../test/parity/DecimalArithmetic.cs" Link="DecimalArithmetic.cs" />
+    <Compile Include="../../test/parity/DecimalConversions.cs" Link="DecimalConversions.cs" />
+    <Compile Include="../../test/parity/DecimalFormatting.cs" Link="DecimalFormatting.cs" />
   </ItemGroup>
 </Project>

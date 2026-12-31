@@ -510,3 +510,77 @@ test('TimeSpan preserves signed tick limits, addition, components and exact frac
   assert.throws(() => script.invoke('Add', max, 1), error => error.value.Name === 'OverflowException');
   assert.throws(() => script.invoke('Add', min, -1), error => error.value.Name === 'OverflowException');
 });
+
+test('Decimal.GetBits preserves signed words, scale, negative zero and 96-bit limits', () => {
+  const { Decimal } = globals;
+  const max = '79228162514264337593543950335';
+  assert.equal(Decimal.MaxValue.toString(), max);
+  assert.equal(Decimal.MinValue.toString(), '-' + max);
+  assert.deepEqual(Decimal.GetBits(Decimal.MaxValue), [-1,-1,-1,0]);
+  assert.deepEqual(Decimal.GetBits(Decimal.MinValue), [-1,-1,-1,-2147483648]);
+  const words = [123400,-1,42,-2147221504];
+  assert.deepEqual(Decimal.GetBits(classes.Decimal(words)), words);
+  assert.deepEqual(Decimal.GetBits(classes.decimal(0,0,0,true,2)), [0,0,0,-2147352576]);
+  assert.equal(classes.decimal(123400,0,0,true,4).toString(), '-12.3400');
+  assert.equal(classes.decimal().toString(), '0');
+  assert.throws(() => classes.Decimal([0,0,0,1]), e => e.value.Name === 'ArgumentException');
+  assert.throws(() => classes.Decimal([0,0,0,29<<16]), e => e.value.Name === 'ArgumentException');
+  assert.throws(() => classes.decimal(0,0,0,true,29), e => e.value.Name === 'ArgumentOutOfRangeException');
+  assert.throws(() => Decimal.Add(Decimal.MaxValue, Decimal.One), e => e.value.Name === 'OverflowException');
+});
+
+test('Decimal conversions distinguish truncation from nearest-even rounding without precision loss', () => {
+  const { Decimal, Convert, Math } = globals;
+  const exact = '18,446,744,073,709,551,615.49';
+  const value = Convert.ToDecimal(exact);
+  assert.equal(value.toString(), '18446744073709551615.49');
+  assert.equal(Convert.ToUInt64(value), 18446744073709551615n);
+  assert.equal(Convert.ToDecimal(18446744073709551615n).toString(), '18446744073709551615');
+  assert.equal(Decimal.ToUInt64(Decimal.Parse('18446744073709551615.9')), 18446744073709551615n);
+  assert.throws(() => Convert.ToUInt64(Decimal.Parse('18446744073709551615.5')), e => e.value.Name === 'OverflowException');
+  assert.equal(Decimal.ToInt32(Decimal.Parse('-3.9')), -3);
+  assert.equal(Convert.ToInt32(Decimal.Parse('-3.5')), -4);
+  assert.equal(Convert.ToInt32(Decimal.Parse('-2.5')), -2);
+  assert.equal(Decimal.Subtract(Decimal.One, Decimal.MinusOne).toString(), '2');
+  assert.equal(Decimal.Divide(Decimal.One, Decimal.Parse('4')).toString(), '0.25');
+  assert.equal(Math.Sign(Decimal.Parse('-0.00')), 0);
+  assert.equal(Math.Abs(Decimal.Parse('-1.2300')).toString(), '1.2300');
+  assert.equal(Math.Ceiling(Decimal.Parse('-1.0001')).toString(), '-1');
+  assert.equal(Math.Floor(Decimal.Parse('-1.0001')).toString(), '-2');
+  assert.equal(Math.Truncate(Decimal.Parse('-2.01')).toString(), '-2');
+  assert.equal(Math.Max(Decimal.MinValue, Decimal.MaxValue).toString(), Decimal.MaxValue.toString());
+  assert.equal(Math.Max(Decimal.Parse('1.0'), Decimal.Parse('1.000')).toString(), '1.0');
+  assert.equal(Math.Min(Decimal.Parse('1.0'), Decimal.Parse('1.000')).toString(), '1.000');
+  assert.equal(Math.Clamp(value, Decimal.Zero, Decimal.One).toString(), '1');
+  assert.equal(Convert.ToDouble(Decimal.Parse('1.125')), 1.125);
+  assert.equal(Convert.ToDecimal(true).toString(), '1');
+  assert.equal(Convert.ToBoolean(Decimal.Zero), false);
+});
+
+test('Decimal.TryParse, constructors and midpoint overloads dispatch in interpreted C#', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Scaled {
+      decimal Parse(string s) {
+        decimal.TryParse(s, out decimal amount);
+        return amount;
+      }
+      decimal Rounded() => Math.Round(decimal.Parse("-2.5"), MidpointRounding.AwayFromZero);
+      decimal Directed() => decimal.Round(Decimal.Parse("-2.31"), 1, MidpointRounding.ToNegativeInfinity);
+      decimal Even() => decimal.Round(decimal.Parse("12.345"), 2);
+      decimal Rebuild() => new decimal(Decimal.GetBits(new Decimal(23450,0,0,true,3)));
+      int Truncated() => decimal.ToInt32(Decimal.Parse("-3.75"));
+      int RoundedInteger() => Convert.ToInt32(Decimal.Parse("-3.75"));
+      double Floating() => Math.Round(-2.5, MidpointRounding.AwayFromZero);
+    }`);
+  assert.equal(script.invoke('Parse',' 1,234.5600- ').toString(), '-1234.5600');
+  assert.equal(script.invoke('Parse','79228162514264337593543950336').toString(), '0');
+  assert.equal(script.invoke('Parse','1E2').toString(), '0');
+  assert.equal(script.invoke('Rounded').toString(), '-3');
+  assert.equal(script.invoke('Directed').toString(), '-2.4');
+  assert.equal(script.invoke('Even').toString(), '12.34');
+  assert.equal(script.invoke('Rebuild').toString(), '-23.450');
+  assert.equal(script.invoke('Truncated'), -3);
+  assert.equal(script.invoke('RoundedInteger'), -4);
+  assert.equal(script.invoke('Floating'), -3);
+});

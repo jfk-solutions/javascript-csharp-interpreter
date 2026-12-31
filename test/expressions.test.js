@@ -402,3 +402,28 @@ test('nested property and list patterns preserve element and member types',()=>{
   `,'Demo');
   assert.equal(instance.invoke('Run'),true);
 });
+
+test('decimal switch comparisons disregard scale while preserving precision',()=>{
+  assert.equal(run(`
+    decimal amount = 9007199254740993.00001m;
+    if (amount is not (> 9007199254740993m and < 9007199254740993.00002m)) return false;
+    switch (amount) {
+      case 9007199254740993.00002m: return false;
+      case 9007199254740993.000010m: return true;
+      default: return false;
+    }
+  `),true);
+  assert.equal(run('decimal d = 4.00m; return d is 4 && d is > 3;'),true);
+});
+
+test('boxed decimal patterns distinguish equal-looking integers and floating values',()=>{
+  assert.equal(run(`
+    object boxed = 1.00m;
+    if (boxed is double || boxed is 1 || boxed is 1.0) return false;
+    if (boxed is not decimal || boxed is not 1m) return false;
+    if (!(boxed is decimal and > 0 and < 2)) return false;
+    return boxed switch { 1 => false, 1.0m => true, _ => false };
+  `),true);
+  assert.equal(run('object boxed = 1; return boxed is 1m;'),false);
+  assert.equal(run('decimal? missing = null; return missing is null && missing is not 0m;'),true);
+});

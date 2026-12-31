@@ -1,3 +1,13 @@
+declare const decimalBrand: unique symbol;
+export interface DecimalValue {
+  readonly [decimalBrand]: true;
+  toString(): string;
+}
+/** Use decimal text to retain all significant digits and trailing zeros. */
+export function createDecimal(value: string | number | bigint | DecimalValue): DecimalValue;
+export function isDecimal(value: unknown): value is DecimalValue;
+export function decimalText(value: DecimalValue): string;
+
 export interface Reference<T = unknown> {
   readonly type: string;
   readonly modifier: 'ref' | 'out' | 'in';

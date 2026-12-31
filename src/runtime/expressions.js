@@ -6,6 +6,7 @@ import { scalar, bounded } from './operators.js';
 import {checked,narrow,arithmetic,arithmeticResult,promotion} from './integral.js';
 import {simple} from './types.js';
 import {fit64} from '../integer.js';
+import {decimal,isDecimal,decimalParts,makeDecimal} from '../decimal.js';
 
 const skipped = Symbol('null chain');
 const fromEnd = Symbol('from end');
@@ -240,7 +241,7 @@ export function expressions(p) {
         context.constant = node.constant ?? true;
         if (node.lambda) context.lambda = node.lambda;
         context.type = node.numericType ?? (Number.isInteger(node.value) ? 'int' : undefined);
-        return node.value;
+        return node.decimalText !== undefined ? decimal(node.decimalText) : node.value;
       case 'name': return read(reference(node,locals));
       case 'member': case 'index': {
         const receiver = {chain:true};
@@ -371,14 +372,14 @@ export function expressions(p) {
       case 'is': {
         const source = {};
         const value = evaluate(node.arg,locals,undefined,source);
-        return match(node.pattern,value,locals,source.boxedType ?? source.type);
+        return match(node.pattern,value,locals,source.boxedType ?? source.type,source.type);
       }
       case 'switch': {
         const source = {};
         const value = evaluate(node.arg,locals,undefined,source);
         for (const arm of node.arms) {
           const inner = scope(locals);
-          if (match(arm.pattern,value,inner,source.boxedType ?? source.type) && (!arm.guard || evaluate(arm.guard,inner)))
+          if (match(arm.pattern,value,inner,source.boxedType ?? source.type,source.type) && (!arm.guard || evaluate(arm.guard,inner)))
             return evaluate(arm.expr,inner,expectedType,context);
         }
         throw new Thrown({Message:'No matching switch arm',Name:'SwitchExpressionException'});
@@ -455,7 +456,7 @@ export function expressions(p) {
           context.type = ref.type;
           const previous = overloaded ? old : p.operand(old,context,'int');
           context.type = integerType(previous,context.type);
-          const next = overloaded ? overloaded.value : arithmeticResult(node.op[0],scalar(previous),1,
+          const next = overloaded ? overloaded.value : arithmeticResult(node.op[0],isDecimal(previous) ? previous : scalar(previous),1,
             format,simple(context.type),locals);
           const value = write(ref,narrow(next,context.type,locals));
           return node.postfix ? previous : value;
@@ -466,6 +467,14 @@ export function expressions(p) {
         const overloaded = p.operator?.(node.op,locals.checked,false,value);
         if (overloaded) return overloaded.value;
         value = p.operand(value,context,node.op === '!' ? 'bool' : 'int');
+        if (isDecimal(value)) {
+          if (node.op === '+') return value;
+          if (node.op === '-') {
+            const {coefficient,scale,negative} = decimalParts(value);
+            return makeDecimal(-coefficient,scale,!negative);
+          }
+          throw new TypeError('Invalid decimal operator '+node.op);
+        }
         context.type = integerType(value,context.type);
         if (node.op === '!') { context.type = 'bool'; return !value; }
         if (node.op === '-') {
@@ -512,7 +521,9 @@ export function expressions(p) {
           context.type = commonType(integerType(a,left.type,b),integerType(b,right.type,a),node);
           context.constant = left.constant && right.constant;
         }
-        return arithmeticResult(node.op,a,b,format,context.type,locals);
+        const result = arithmeticResult(node.op,a,b,format,context.type,locals);
+        if (isDecimal(result)) context.type = 'decimal';
+        return result;
       }
       default: throw new Error('Unsupported expression ' + node.kind);
     }

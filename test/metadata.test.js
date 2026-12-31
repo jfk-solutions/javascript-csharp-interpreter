@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
+import { decimal } from '../src/decimal.js';
 
 test('assembly metadata is local to one script and reads literal versions without loading an assembly',()=>{
   const instance = new CSharpInterpreter().create(`
@@ -227,6 +228,21 @@ test('namespace aliases and methods returning small 64-bit values retain declare
       && ulong.Parse("1").GetType() == typeof(UInt64)
       && Convert.ToUInt64(1).GetType() == typeof(ulong);
   `,'using Identifier = System.Int64;'),true);
+});
+
+test('decimal metadata preserves the value type and verifies host values by identity',()=>{
+  const options = {globals:{
+    Amount:decimal('9007199254740993.00001'),
+    Imitation:{get coefficient(){throw new Error('unexpected observation');},scale:5}
+  }};
+  assert.equal(run(`
+    object boxed = 1.2300m;
+    return boxed.GetType() == typeof(decimal) && Amount.GetType() == typeof(System.Decimal)
+      && typeof(decimal).IsValueType && !typeof(decimal).IsPrimitive
+      && Type.GetTypeCode(Amount.GetType()) == TypeCode.Decimal
+      && typeof(decimal?).GetGenericArguments()[0] == typeof(Decimal)
+      && Imitation.GetType() == typeof(object);
+  `,'',options),true);
 });
 
 test('wide enums parse the full signed and unsigned ranges and preserve exact flag combinations',()=>{

@@ -12,7 +12,11 @@ if (args is not ([] or ["--update"]))
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 var output = new JsonObject();
 const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
-foreach (object fixture in new object[] { new IntegerArithmetic(), new IntegerConversions(), new IntegerLiterals(), new IntegerSources() })
+object[] fixtures = [
+    new IntegerArithmetic(), new IntegerConversions(), new IntegerLiterals(), new IntegerSources(),
+    new DecimalArithmetic(), new DecimalConversions(), new DecimalFormatting()
+];
+foreach (object fixture in fixtures)
 {
     var type = fixture.GetType();
     var methods = new JsonObject();
@@ -20,9 +24,12 @@ foreach (object fixture in new object[] { new IntegerArithmetic(), new IntegerCo
     {
         try
         {
-            // Text preserves all digits of Int64 and UInt64 across JSON.parse.
+            // Text preserves all integer digits and the scale of decimals.
             var value = method.Invoke(fixture, null);
-            methods.Add(method.Name, Convert.ToString(value, CultureInfo.InvariantCulture));
+            if (value is int[] bits)
+                methods.Add(method.Name, JsonSerializer.SerializeToNode(bits));
+            else
+                methods.Add(method.Name, Convert.ToString(value, CultureInfo.InvariantCulture));
         }
         catch (TargetInvocationException e) when (e.InnerException is OverflowException or DivideByZeroException)
         {

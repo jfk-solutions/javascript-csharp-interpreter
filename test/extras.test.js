@@ -8,6 +8,64 @@ test('invariant provider for numeric conversions',async () => {
   assert.equal(script.invoke('Run','123.50'),'123.5');
 });
 
+test('JSON decimal reads retain exact significands, scale and exponent shifts',async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Text.Json;
+    class Test {
+      string Read(string text) => JsonSerializer.Serialize(JsonDocument.Parse(text).RootElement.GetDecimal());
+      string Try(string text) {
+        var element = JsonDocument.Parse(text).RootElement;
+        bool ok = element.TryGetDecimal(out var number);
+        return JsonSerializer.Serialize(new { ok, number });
+      }
+      string Typed(string text) => JsonSerializer.Serialize(JsonSerializer.Deserialize<System.Decimal>(text));
+      string Optional(string text) => JsonSerializer.Serialize(JsonSerializer.Deserialize<System.Nullable<decimal>>(text));
+    }`);
+  for (const [input,expected] of [
+    ['0.3000000000000000000000000001','0.3000000000000000000000000001'],
+    ['1.2300e+2','123.00'],
+    ['-0.00','0.00'],
+    ['-79228162514264337593543950335','-79228162514264337593543950335'],
+    ['79228162514264337593543950335.4','79228162514264337593543950335'],
+    ['1e-100','0.0000000000000000000000000000'],
+    ['1.5e-28','0.0000000000000000000000000002'],
+  ]) {
+    assert.equal(instance.invoke('Read',input),expected,input);
+    assert.equal(instance.invoke('Typed',input),expected,input);
+    assert.equal(instance.invoke('Try',input),'{"ok":true,"number":'+expected+'}',input);
+  }
+  for (const input of ['79228162514264337593543950335.5','-79228162514264337593543950336','1e+100']) {
+    assert.equal(instance.invoke('Try',input),'{"ok":false,"number":0}');
+    assert.throws(()=>instance.invoke('Read',input),/outside decimal range/);
+    assert.throws(()=>instance.invoke('Typed',input),/outside System.Decimal range/);
+  }
+  assert.throws(()=>instance.invoke('Typed','"1.0"'),/Unexpected scalar/);
+  assert.equal(instance.invoke('Optional','null'),'null');
+  assert.equal(instance.invoke('Optional','0.00012300'),'0.00012300');
+});
+
+test('JSON decimal properties, nullable defaults and arrays emit exact unquoted UTF-8 numbers',async () => {
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Text.Json;
+    using System.Text.Json.Serialization;
+    class Sample {
+      public decimal Price {get;set;}
+      public decimal? Discount {get;set;}
+      public decimal[] Amounts {get;set;}
+    }
+    class Test {
+      byte[] Run(string text) {
+        var data = JsonSerializer.Deserialize<Sample>(text);
+        var options = new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault };
+        return JsonSerializer.SerializeToUtf8Bytes(data,options);
+      }
+    }`,'Test');
+  const run = text=>new TextDecoder().decode(Uint8Array.from(script.invoke('Run',text)));
+  const text = '{"Price":123456789012345678901234.56789,"Discount":0.00,"Amounts":[1.2300,79228162514264337593543950335]}';
+  assert.equal(run(text),text);
+  assert.equal(run('{"Price":0.000,"Discount":null,"Amounts":[]}'),'{"Amounts":[]}');
+});
+
 test('JSON document reads exact signed and unsigned 64-bit tokens and rejects overflow',async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Text.Json;

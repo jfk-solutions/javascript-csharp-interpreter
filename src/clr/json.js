@@ -1,5 +1,6 @@
 import { Thrown } from '../runtime/errors.js';
 import { fit64 } from '../integer.js';
+import { decimal, decimalParts, decimalText, isDecimal } from '../decimal.js';
 import { isReference } from '../runtime/references.js';
 import { compositeKinds } from '../runtime/composites.js';
 import { defaultValue, primitiveMatch, simple, typeArguments } from '../runtime/types.js';
@@ -39,14 +40,17 @@ function output(ref,value) {
   ref.set(value);
 }
 
-// Parse only validated JSON integer tokens and cap the number of digits before
-// allocating a bigint. A signed minimum and an unsigned maximum both fit in 20.
-function integer64(text,type) {
-  if (text.length > 20 || (type === 'ulong' && text.startsWith('-')) || !/^-?\d+$/.test(text))
-    return undefined;
-  try { return fit64(BigInt(text),type,true); }
-  catch (error) {
-    if (error instanceof Thrown && error.value?.Name === 'OverflowException') return undefined;
+// Consume validated JSON number spans directly to retain all significant
+// digits and the decimal scale. Both 64-bit integer bounds fit in 20 chars.
+function exactNumber(text,type) {
+  try {
+    if (type === 'decimal') return decimal(text);
+    if (text.length > 20 || (type === 'ulong' && text.startsWith('-')) || !/^-?\d+$/.test(text))
+      return undefined;
+    return fit64(BigInt(text),type,true);
+  } catch (error) {
+    if (error instanceof Thrown && ['OverflowException','FormatException'].includes(error.value?.Name))
+      return undefined;
     throw error;
   }
 }
@@ -97,12 +101,15 @@ function parseTree(text,tick) {
     }
     function numeric(type,ref) {
       expect(JsonValueKind.Number);
-      const wide = type === 'long' || type === 'ulong';
-      const n = wide ? integer64(text.slice(from,to),type) : type === 'float' ? Math.fround(value) : value;
-      const ok = wide ? n !== undefined : Number.isFinite(n) &&
+      const exact = type === 'long' || type === 'ulong' || type === 'decimal';
+      const n = exact ? exactNumber(text.slice(from,to),type) : type === 'float' ? Math.fround(value) : value;
+      const ok = exact ? n !== undefined : Number.isFinite(n) &&
         (type !== 'int' || (Number.isSafeInteger(n) && n >= numbers.int.MinValue &&
           n <= numbers.int.MaxValue && !/[.eE]/.test(text.slice(from,to))));
-      if (ref !== undefined) { output(ref,ok ? n : 0); return ok; }
+      if (ref !== undefined) {
+        output(ref,ok ? n : type === 'decimal' ? decimal(0) : 0);
+        return ok;
+      }
       if (!ok) throw new Thrown({Name:'FormatException',Message:'JSON number outside ' + type + ' range'});
       return n;
     }
@@ -224,6 +231,10 @@ export function json({tick, scriptType, lookupType, construct, member}) {
         append(quote(value));
         return;
       }
+      if (isDecimal(value)) {
+        append(decimalText(value));
+        return;
+      }
       if (typeof value === 'bigint') {
         if (value < -9223372036854775808n || value > 18446744073709551615n)
           invalid('Integer outside 64-bit range');
@@ -270,7 +281,11 @@ export function json({tick, scriptType, lookupType, construct, member}) {
           tick();
           const field = member(value,name).get();
           if (ignore === JsonIgnoreCondition.WhenWritingNull && field === null) continue;
-          if (ignore === JsonIgnoreCondition.WhenWritingDefault && field === defaultValue(type)) continue;
+          if (ignore === JsonIgnoreCondition.WhenWritingDefault) {
+            const fallback = defaultValue(type);
+            if (field === fallback || (isDecimal(field) && fallback !== null && simple(type) === 'decimal' &&
+                decimalParts(field).coefficient === 0n)) continue;
+          }
           separate(first);
           first = false;
           append(quote(jsonName) + (pretty ? ': ' : ':'));
@@ -289,17 +304,18 @@ export function json({tick, scriptType, lookupType, construct, member}) {
     if (node.kind === JsonValueKind.Null && defaultValue(type) === null &&
         (type.endsWith('?') || simple(type) !== 'JsonElement')) return null;
     type = type.replace(/\?$/,'');
+    if (/^(System\.)?Nullable<.*>$/.test(type)) type = typeArguments(type)[0];
     const name = simple(type);
     if (name === 'JsonElement' && !type.endsWith('[]')) return node();
     const array = node.kind === JsonValueKind.Array;
     if (!array && node.kind !== JsonValueKind.Object) {
       const value = node.value;
       if (typeof value === 'number') {
-        if (name === 'long' || name === 'ulong')
-          return integer64(node.raw(),name) ?? invalid('Number outside ' + type + ' range');
+        if (name === 'long' || name === 'ulong' || name === 'decimal')
+          return exactNumber(node.raw(),name) ?? invalid('Number outside ' + type + ' range');
         if ((name === 'object' || name === 'dynamic') && !Number.isSafeInteger(value) &&
             !/[.eE]/.test(node.raw()))
-          return integer64(node.raw(),value < 0 ? 'long' : 'ulong') ?? invalid('Integer outside 64-bit range');
+          return exactNumber(node.raw(),value < 0 ? 'long' : 'ulong') ?? invalid('Integer outside 64-bit range');
         const numeric = Object.hasOwn(numbers,name) ? numbers[name] : null;
         if (!Number.isFinite(value) || value < numeric?.MinValue || value > numeric?.MaxValue)
           invalid('Number outside ' + type + ' range');
@@ -378,8 +394,10 @@ export function json({tick, scriptType, lookupType, construct, member}) {
     member(target,key,{types,index} = {}) {
       if (target === JsonSerializer && key === 'Deserialize')
         return {get: () => (text,options) => deserialize(text,types?.[0],options),result:types?.[0]};
-      if (!index && rawElements.has(target) && (key === 'GetInt64' || key === 'GetUInt64'))
-        return {get:()=>target[key],result:key === 'GetInt64' ? 'long' : 'ulong'};
+      if (!index && rawElements.has(target)) {
+        const results = {GetInt64:'long',GetUInt64:'ulong',GetDecimal:'decimal'};
+        if (Object.hasOwn(results,key)) return {get:()=>target[key],result:results[key]};
+      }
       if (index && rawElements.has(target)) return {get:()=>rawElements.get(target)(key)};
     }
   };

@@ -1,4 +1,5 @@
 import { Thrown } from './errors.js';
+import {isDecimal,decimalOp} from '../decimal.js';
 import { temporalBinary } from '../clr/system/dates.js';
 import { versionBinary } from '../clr/version.js';
 
@@ -43,6 +44,8 @@ function delegate(op, a, b) {
 }
 
 export function binary(op,a,b,format,integral = false) {
+  if ((isDecimal(a) || isDecimal(b)) && a != null && b != null &&
+      typeof a !== 'string' && typeof b !== 'string') return decimalOp(op,a,b);
   const time = temporalBinary(op,a,b);
   if (time !== undefined) return time;
   const version = versionBinary(op,a,b);

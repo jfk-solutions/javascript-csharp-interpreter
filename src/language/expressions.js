@@ -196,13 +196,46 @@ export function expressions(p) {
     if (!items.length) fail('Expected expression');
     return items.length === 1 ? items[0] : {kind:'tuple', items};
   }
+  function decimalValue(text) {
+    const [mantissa, exponent = '0'] = text.split(/[eE]/);
+    const point = mantissa.indexOf('.');
+    const fraction = point < 0 ? 0 : mantissa.length - point - 1;
+    const digits = mantissa.replace('.', '').replace(/^0+/, '');
+    if (!digits) return 0;
+    const scale = fraction - Number(exponent);
+    const whole = digits.length - scale;
+    if (whole > 29) fail('Decimal literal out of range');
+    if (whole < -28) return 0;
+
+    // Decimal has a 96-bit coefficient and at most 28 fractional digits.
+    // Round directly from the source at each candidate scale: rounding a
+    // previous result again can change a midpoint. Never expand an exponent
+    // into an unbounded BigInt or allocate more than 29 coefficient digits.
+    const places = Math.min(28, Math.max(scale, 0), 29 - whole);
+    for (let n = places; n >= 0; n--) {
+      const keep = whole + n;
+      let coefficient = BigInt(digits.slice(0, keep).padEnd(keep, '0') || '0');
+      const next = digits[keep];
+      if (next > '5' || (next === '5' && (coefficient % 2n || /[1-9]/.test(digits.slice(keep + 1)))))
+        coefficient++;
+      if (coefficient <= 0xffff_ffff_ffff_ffff_ffff_ffffn)
+        return Number(coefficient + 'e-' + n);
+    }
+    fail('Decimal literal out of range');
+  }
+
   function number(text) {
-    const raw = text.replaceAll('_','').toLowerCase();
+    const spelling = text.replaceAll('_','');
+    if (/[mM]$/.test(spelling)) {
+      const decimalText = spelling.slice(0, -1);
+      return {...literal(decimalValue(decimalText)), numericType:'decimal', decimalText};
+    }
+    const raw = spelling.toLowerCase();
     const prefix = /^0[xb]/.exec(raw)?.[0] ?? '';
-    if (!prefix && /[.efdm]/.test(raw)) {
-      const value = Number(raw.replace(/[fdm]$/, ''));
+    if (!prefix && /[.efd]/.test(raw)) {
+      const value = Number(raw.replace(/[fd]$/, ''));
       if (!Number.isFinite(value)) fail('Numeric literal out of range');
-      const numericType = raw.endsWith('f') ? 'float' : raw.endsWith('m') ? 'decimal' : 'double';
+      const numericType = raw.endsWith('f') ? 'float' : 'double';
       return {...literal(value), numericType};
     }
 

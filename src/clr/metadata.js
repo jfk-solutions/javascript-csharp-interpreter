@@ -2,6 +2,7 @@ import { Thrown, exceptionBase, exceptionNames, exceptionTypeName, isException }
 import { isReference } from '../runtime/references.js';
 import { assemblyMetadata } from './assembly.js';
 import { typeArguments } from '../runtime/types.js';
+import { isDecimal } from '../decimal.js';
 
 const aliases = new Map(Object.entries({
   object:'Object', string:'String', int:'Int32', uint:'UInt32', short:'Int16', ushort:'UInt16',
@@ -373,6 +374,7 @@ export function metadata(context = {}) {
       }
     }
     if (key === 'GetType' && value != null) {
+      if (isDecimal(value)) return read(()=>describe('System.Decimal'));
       if (isException(value)) return read(()=>describe('System.'+exceptionTypeName(value)));
       if (codes.has(value)) return read(()=>describe('System.Type'));
       const actualArray = Array.isArray(value) && value[Symbol.for('csharp.arrayType')];

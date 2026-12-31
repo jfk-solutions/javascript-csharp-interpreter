@@ -314,6 +314,41 @@ test('overflowing integers fail at the literal before any lossy conversion', () 
   }
 });
 
+test('decimal literals preserve the invariant spelling independently of their approximate value', () => {
+  const [m] = parse('class C { object M() => F(' + [
+    '9_007_199_254_740_993.00M', '.050_0E+00_2m', '000_042m', '1e-2M',
+    '79228162514264337593543950335.49m', '-1.250m', '1.25d',
+  ].join(',') + '); }').classes[0].methods;
+  const args = m.body.expr.args;
+  assert.deepEqual(args.slice(0, 5).map(a => [a.numericType, a.decimalText, a.value]), [
+    ['decimal', '9007199254740993.00', 9007199254740992],
+    ['decimal', '.0500E+002', 5],
+    ['decimal', '000042', 42],
+    ['decimal', '1e-2', 0.01],
+    ['decimal', '79228162514264337593543950335.49', Number('79228162514264337593543950335')],
+  ]);
+  assert.equal(args[5].op, '-');
+  assert.equal(args[5].arg.decimalText, '1.250');
+  assert.equal(args[6].decimalText, undefined);
+});
+
+test('decimal literal rounding and overflow follow Roslyn at scale 28 and the 96-bit limit', () => {
+  const parseValue = token => parse('class C { decimal M() => ' + token + '; }')
+    .classes[0].methods[0].body.expr.value;
+  const cases = [
+    ['5e-29m', 0], ['5.0000000000000000001e-29m', 1e-28],
+    ['15e-29M', 2e-28], ['25e-29m', 2e-28], ['35e-29m', 4e-28],
+    ['0e9999999999999999999m', 0], ['1e-9999999999999999999m', 0],
+    ['7922816251426433759354395033.55m', Number('7922816251426433759354395034')],
+    ['1' + '0'.repeat(50000) + 'e-50000m', 1],
+  ];
+  for (const [token, expected] of cases) assert.equal(parseValue(token), expected);
+  for (const token of ['79228162514264337593543950335.5m', '79228162514264337593543950336M',
+    '1e29m', '1e9999999999999999999m', '9'.repeat(50000) + 'm']) {
+    assert.throws(() => parseValue(token), /Decimal literal out of range/);
+  }
+});
+
 test('contextual keywords in lambdas, declarations and constant patterns', () => {
   const methods = parse(`class C {
     int Sum(int nameof, int await) => nameof + await;

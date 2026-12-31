@@ -4,6 +4,9 @@ import { isReference } from '../../runtime/references.js';
 import { compact, fit64 } from '../../integer.js';
 import { withArgumentTypes } from '../../runtime/host.js';
 import { simple } from '../../runtime/types.js';
+import { isDecimal, decimal, decimalInteger, decimalNumber, roundDecimal } from '../../decimal.js';
+import { Decimal, parseDecimal, decimalSign } from './decimal.js';
+export { decimalConstructor, MidpointRounding } from './decimal.js';
 
 import {math,mathResult,round} from './math.js';
 export {math};
@@ -49,11 +52,13 @@ function parseChar(value) {
 
 function numeric(value) {
   if (value == null) return 0;
+  if (isDecimal(value)) return decimalNumber(value);
   if (!['number','bigint','boolean'].includes(typeof value)) throw new TypeError('Invalid number');
   return Number(value);
 }
 
 export const numbers = {
+  decimal: Decimal, Decimal,
   bool: parser(parseBool, false),
   char: { ...parser(parseChar, '\0'), IsWhiteSpace: c => isWhiteSpace(parseChar(c)),
     IsDigit: c => /^\p{Nd}$/u.test(parseChar(c)), IsLetter: c => /^\p{L}$/u.test(parseChar(c)),
@@ -63,13 +68,15 @@ numbers.Boolean = numbers.bool;
 numbers.Char = numbers.char;
 export const Convert = {
   ToString: withArgumentTypes((v, radix) => convertString([], v, radix), convertString),
-  ToBoolean: v => typeof v === 'string' ? parseBool(v) : numeric(v) !== 0,
+  ToBoolean: v => isDecimal(v) ? decimalSign(v) !== 0 : typeof v === 'string' ? parseBool(v) : numeric(v) !== 0,
+  ToDecimal: withArgumentTypes(v => convertDecimal([], v), convertDecimal),
   ToChar: v => typeof v === 'string' ? parseChar(v) : String.fromCharCode(Convert.ToUInt16(v)),
 };
 
 const numericTypes = new WeakMap();
 numericTypes.set(numbers.bool, 'bool');
 numericTypes.set(numbers.char, 'char');
+numericTypes.set(Decimal, 'decimal');
 const conversionObjects = new WeakSet([Convert]);
 const resultTypes = new Map(Object.entries({
   ToByte:'byte', ToSByte:'sbyte', ToInt16:'short', ToUInt16:'ushort', ToInt32:'int', ToUInt32:'uint',
@@ -78,13 +85,19 @@ const resultTypes = new Map(Object.entries({
 }));
 export function numericResult(target, key) {
   if (target === math) return mathResult(key);
+  if (target === Decimal && Object.hasOwn(target,key) && typeof target[key] === 'function') {
+    if (key === 'GetBits') return 'int[]';
+    if (key === 'Equals' || key === 'TryParse') return 'bool';
+    if (key === 'Compare' || key === 'Sign') return 'int';
+    return resultTypes.get(key) ?? 'decimal';
+  }
   if (key === 'Parse') return numericTypes.get(target);
   if ((target === BitConverter || conversionObjects.has(target)) && Object.hasOwn(target,key))
     return resultTypes.get(key);
 }
 export function numericConstant(target,key) {
   const type = numericTypes.get(target);
-  if (type && Object.hasOwn(target,key) && ['number','bigint'].includes(typeof target[key]))
+  if (type && Object.hasOwn(target,key) && (['number','bigint'].includes(typeof target[key]) || isDecimal(target[key])))
     return {type,get:()=>target[key]};
 }
 
@@ -107,15 +120,27 @@ for (const [alias, name, bits, signed] of [
   numbers[alias] = numbers[name] = { MinValue:min, MaxValue:max, ...parser(parse, 0) };
   numericTypes.set(numbers[alias],alias);
   const convert = (v, radix) => {
+    // Decimal.ToInt32 truncates. Convert.ToInt32 rounds to the nearest even integer.
+    if (isDecimal(v)) return checked(decimalInteger(roundDecimal(v)));
     if (typeof v === 'string') return checked(parseInteger(v, radix, bits, signed, name));
     if (v == null && typeof radix === 'number') checkRadix(radix);
     return checked(typeof v === 'bigint' ? v : round(numeric(v)));
   };
   Convert['To' + name] = withArgumentTypes(convert, ([hint], v, radix) =>
     simple(hint) === 'char' ? checked(parseChar(v).charCodeAt(0)) : convert(v, radix));
+  Decimal['To' + name] = v => checked(decimalInteger(decimal(v)));
 }
 
-for (const [alias, name] of [['float','Single'], ['double','Double'], ['decimal','Decimal']]) {
+function convertDecimal([hint], value) {
+  if (value == null) return Decimal.Zero;
+  if (typeof value === 'boolean') return value ? Decimal.One : Decimal.Zero;
+  if (typeof value === 'string') return parseDecimal(value);
+  if (typeof value === 'number' && simple(hint) === 'float' && Number.isFinite(value))
+    return decimal(Number(value.toPrecision(7)));
+  return decimal(value);
+}
+
+for (const [alias, name] of [['float','Single'], ['double','Double']]) {
   const narrow = alias === 'float' ? Math.fround : v => v;
   const parse = v => narrow(parseNumber(v));
   numbers[alias] = numbers[name] = {

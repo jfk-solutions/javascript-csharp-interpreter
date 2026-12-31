@@ -3,6 +3,7 @@ import { makeKeySelector } from './keys.js';
 import { isReference } from '../runtime/references.js';
 import { stringComparerKey } from './system/strings.js';
 import { typeArguments } from '../runtime/types.js';
+import { decimalOp, isDecimal } from '../decimal.js';
 
 const lists = new WeakSet();
 const setSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
@@ -29,12 +30,17 @@ function keyIndex(comparer, tick) {
 }
 
 function compare(a, b) {
+  if (a === b) return 0;
+  if (a == null || b == null) return a == null ? -1 : 1;
+  if (isDecimal(a) || isDecimal(b)) {
+    if (decimalOp('==', a, b)) return 0;
+    return decimalOp('<', a, b) ? -1 : 1;
+  }
   for (const value of [a, b]) {
-    if (value != null && !['string','number','boolean'].includes(typeof value))
+    if (!['string','number','bigint','boolean'].includes(typeof value))
       throw new TypeError('Expected a scalar ordering key');
   }
-  if (a === b) return 0;
-  return a == null ? -1 : b == null ? 1 : a < b ? -1 : 1;
+  return a < b ? -1 : 1;
 }
 
 class KeyedMap extends Map {
@@ -232,7 +238,11 @@ export function collections({ tick, defaultValue = () => null }) {
       }
       return -1;
     }
-    function indexOf(item) { return find(v => v === item); }
+    function indexOf(item) {
+      const canonical = makeKeySelector(tick);
+      const expected = canonical(item);
+      return find(v => canonical(v, false) === expected || (Number.isNaN(v) && Number.isNaN(expected)));
+    }
     if (views.has(value)) {
       return method({
         Contains: item => indexOf(item) >= 0,

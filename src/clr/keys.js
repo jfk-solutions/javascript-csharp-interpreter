@@ -1,11 +1,18 @@
 import { compositeKinds } from '../runtime/composites.js';
+import { decimalKey, isDecimal } from '../decimal.js';
 
 const tuple = Symbol('tuple'), anonymous = Symbol('anonymous'), end = Symbol('end');
+const decimal = Symbol('decimal');
 
 // Only interpreter-created composite values participate. Ordinary reference
 // objects remain Map keys by identity, without reading their fields or invoking
 // host conversion hooks. Tuple labels are aliases, anonymous field names matter.
 function parts(value, path, tick, depth = 0) {
+  if (isDecimal(value)) {
+    // Keep a decimal distinct from the same digits in an ordinary string.
+    path.push(decimal, decimalKey(value));
+    return;
+  }
   const kind = compositeKinds.get(value);
   if (!kind) {
     path.push(value);
@@ -28,7 +35,7 @@ function parts(value, path, tick, depth = 0) {
 export function makeKeySelector(tick) {
   const root = new Map();
   function select(value, insert = true) {
-    if (!compositeKinds.has(value)) return value;
+    if (!compositeKinds.has(value) && !isDecimal(value)) return value;
     const path = [];
     parts(value,path,tick);
     let node = root;
@@ -43,7 +50,7 @@ export function makeKeySelector(tick) {
     return node.get(end) ?? value;
   }
   select.delete = value => {
-    if (!compositeKinds.has(value)) return;
+    if (!compositeKinds.has(value) && !isDecimal(value)) return;
     const path = [], nodes = [root];
     parts(value,path,tick);
     for (const part of path) {

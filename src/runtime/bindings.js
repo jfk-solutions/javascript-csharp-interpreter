@@ -97,6 +97,7 @@ function conversion(value,source,target,isType,hint) {
   if (type === 'object' || type === 'dynamic') return 3;
   if (value == null) {
     if (!target.endsWith('?') && (widening.has(type) || type === 'bool' || type === 'DateTime')) return;
+    if (nullableSource && !(nullableTarget && widening.get(source)?.has(type))) return;
     return 1;
   }
   if (widening.has(type)) {
@@ -157,10 +158,13 @@ function candidate(method,args,names,isType,scriptType) {
     const type = bindingType(target);
     conversions.push({rank,type,nullable:target.endsWith('?') && widening.has(type),implicitIn:readOnly && !mode});
     let bound = value;
-    if (typeof value === 'bigint' && widening.has(type)) bound = convert(value,type);
-    else if (source === 'char' && typeof value === 'string' && widening.get('char').has(type)) {
+    if (source === 'char' && typeof value === 'string' && widening.get('char').has(type)) {
       bound = value.charCodeAt(0);
     }
+    // Expanded params elements never pass through a typed local. Apply the
+    // same numeric conversion here without invoking host object conversions.
+    if (typeof bound === 'bigint' && widening.has(type) || typeof bound === 'number' && type === 'decimal')
+      bound = convert(bound,type);
     if (expanded) values[last].push(bound);
     else values[index] = bound;
     supplied.add(index);

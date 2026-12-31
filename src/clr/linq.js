@@ -4,6 +4,7 @@ import { makeKeySelector } from './keys.js';
 import { stringComparerKey } from './system/strings.js';
 import { Thrown } from '../runtime/errors.js';
 import { compact, fit64 } from '../integer.js';
+import { decimal, decimalOp, isDecimal } from '../decimal.js';
 
 const identity = item => item;
 const ordering = new WeakMap();
@@ -20,12 +21,20 @@ function selectorType(selector, element) {
   if (typeof selector !== 'function') return;
   const result = Object.getOwnPropertyDescriptor(selector,resultType)?.value;
   if (result === 'identity') return element;
-  if (typeof result === 'string' && (integerWidth(result) || result === 'double')) return result;
+  if (typeof result === 'string' && (integerWidth(result) || decimalType(result) || result === 'double')) return result;
+}
+
+function underlying(type) {
+  if (typeof type !== 'string') return;
+  return /^(?:System\.)?Nullable<(.+)>$/.exec(type)?.[1] ?? type?.replace(/\?$/,'');
+}
+
+function decimalType(type) {
+  return ['decimal','Decimal','System.Decimal'].includes(underlying(type));
 }
 
 function integerWidth(type) {
-  const name = /^(?:System\.)?Nullable<(.+)>$/.exec(type)?.[1] ?? type?.replace(/\?$/,'');
-  switch (name) {
+  switch (underlying(type)) {
     case 'long': case 'Int64': case 'System.Int64': return 'long';
     case 'ulong': case 'UInt64': case 'System.UInt64': return 'ulong';
     case 'int': case 'Int32': case 'System.Int32': return 'int';
@@ -46,6 +55,8 @@ function compareScalar(x,y) {
   if (x === y || Number.isNaN(x) && Number.isNaN(y)) return 0;
   if (x == null || Number.isNaN(x)) return -1;
   if (y == null || Number.isNaN(y)) return 1;
+  if (isDecimal(x) || isDecimal(y))
+    return decimalOp('==',x,y) ? 0 : decimalOp('<',x,y) ? -1 : 1;
   return x < y ? -1 : 1;
 }
 
@@ -61,7 +72,7 @@ function* sorted(order, tick) {
     for (const row of rows) {
       tick();
       const key = normalized(selector(row.item));
-      if (!compare && key != null && !['string','number','bigint','boolean'].includes(typeof key))
+      if (!compare && key != null && !isDecimal(key) && !['string','number','bigint','boolean'].includes(typeof key))
         throw new TypeError('Expected a scalar ordering key');
       row.keys.push(key);
     }
@@ -129,8 +140,15 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
     if (value === Enumerable) {
       if (context.types?.length && key === 'Empty') return read(() => typed([],context.types[0]));
       if (context.types?.length && key === 'Repeat') return read((v,count) => typed(Enumerable.Repeat(v,count),context.types[0]));
-      if (extensions.has(key)) return {...read(staticMethod(key,context)),
-        result:hints=>resultOf(key,context.types?.[0] ?? sequenceElement(null,hints[0]?.type),hints[1])};
+      if (extensions.has(key)) {
+        // A qualified call receives its source as the first argument. Remember
+        // its declared type even when the sequence contains no values.
+        const call = {types:context.types};
+        return {...read(staticMethod(key,call)),result(hints) {
+          call.receiverType = hints[0]?.type;
+          return resultOf(key,call.types?.[0] ?? sequenceElement(null,call.receiverType),hints[1]);
+        }};
+      }
       return;
     }
     if (!isSequence(value)) return;
@@ -142,12 +160,11 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
   }
   function resultOf(key,element,hint) {
     if (key === 'Count') return 'int';
-    if (key === 'Average') return 'double';
     if (['First','FirstOrDefault','Last','LastOrDefault','Single','SingleOrDefault','ElementAt','ElementAtOrDefault'].includes(key))
       return element;
-    if (['Sum','Min','Max'].includes(key)) {
-      if (!hint || hint.selector === 'identity') return element;
-      return hint.selector;
+    if (['Sum','Average','Min','Max'].includes(key)) {
+      const selected = !hint || hint.selector === 'identity' ? element : hint.selector;
+      return key === 'Average' && !decimalType(selected) ? 'double' : selected;
     }
   }
 
@@ -202,20 +219,25 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
     }
 
     function aggregate(operation, selector = identity) {
-      let result = 0, count = 0;
       const output = selectorType(selector,element);
+      let decimals = decimalType(output);
+      let result = decimals ? decimal(0) : 0, count = 0;
       const nullable = output?.endsWith('?') || /^(?:System\.)?Nullable</.test(output);
       const width = integerWidth(output);
       let wide = width === 'long' || width === 'ulong' ? width : undefined;
       const checkedInt = operation === 'Sum' && width === 'int';
       for (const item of items()) {
-        const number = normalized(selector(item));
+        let number = normalized(selector(item));
         if (number == null && nullable) continue;
-        if (typeof number !== 'number' && typeof number !== 'bigint') throw new TypeError('Expected numeric sequence');
+        if (isDecimal(number)) decimals = true;
+        else if (typeof number !== 'number' && typeof number !== 'bigint') throw new TypeError('Expected numeric sequence');
+        else if (decimals) number = decimal(number);
         if (operation === 'Min' || operation === 'Max') {
           // Double.CompareTo orders NaN before all numeric values.
           const direction = operation === 'Min' ? -1 : 1;
           if (!count || compareScalar(number,result) === direction) result = number;
+        } else if (decimals) {
+          result = decimalOp('+',result,number);
         } else if (wide || typeof number === 'bigint') {
           // Widen *before* addition, check each partial sum, and divide only
           // after the exact integral accumulation for Average.
@@ -232,7 +254,8 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
       }
       if (!count && nullable && operation !== 'Sum') return null;
       if (!count && operation !== 'Sum') throw error('InvalidOperationException','Sequence contains no elements');
-      return operation === 'Average' ? Number(result) / count : result;
+      if (operation !== 'Average') return result;
+      return decimals ? decimalOp('/',result,count) : Number(result) / count;
     }
 
     function except(other) {

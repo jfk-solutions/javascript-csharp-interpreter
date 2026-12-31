@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { parse } from '../src/parser.js';
+import { decimal, decimalKey, decimalText } from '../src/decimal.js';
 
 async function run(query, ...args) {
   const instance = await new CSharpInterpreter().createAsync(`
@@ -368,5 +369,70 @@ test('64-bit aggregations throw on intermediate overflow, including Average and 
     const high = (1n << 63n)-1n;
     assert.equal(instance.invoke('Check',[high,1,-1],[high+1n,high,1]),4);
     assert.equal(instance.invoke('Check',[-high-1n,-1,1],[high+1n,high+1n]),4);
+  } finally { instance.dispose(); }
+});
+
+test('decimal aggregation retains exact digits, including nullable and empty cases', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      object[] Measure(decimal?[] a) => new object[] {
+        a.Sum(), a.Average(), a.Min(), a.Max(), a.Select(x => x).Sum()
+      };
+      decimal Average(int[] source) => source.Average(x => (decimal)x);
+      decimal Empty() => Enumerable.Empty<decimal>().Sum();
+      decimal? StaticAverage(decimal?[] a) => Enumerable.Average(a);
+    }`);
+  try {
+    const a = decimal("9007199254740993.01"), b = decimal("9007199254740993.03");
+    const result = instance.invoke('Measure',[a,null,b]);
+    assert.deepEqual(result.map(decimalKey),[
+      '18014398509481986.04','9007199254740993.02','9007199254740993.01',
+      '9007199254740993.03','18014398509481986.04'
+    ]);
+    assert.deepEqual(instance.invoke('Measure',[null]).map(x => x == null ? x : decimalKey(x)),
+      ['0',null,null,null,'0']);
+    assert.equal(decimalKey(instance.invoke('Average',[1,0,0])),'0.3333333333333333333333333333');
+    assert.equal(decimalKey(instance.invoke('Empty')),'0');
+    assert.equal(instance.invoke('StaticAverage',[null]),null);
+  } finally { instance.dispose(); }
+});
+
+test('decimal keys compare numerically, retain the first scale and preserve stable ordering', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      decimal[] Order(decimal[] a) => a.OrderBy(x => x).ToArray();
+      decimal[] Keys(decimal[] a) => a.GroupBy(x => x).Select(g => g.Key).ToArray();
+      int[] Match(decimal[] a, decimal[] b) => new[] {
+        a.Distinct().Count(), a.Except(b).Count(), a.Contains(b.First()) ? 1 : 0,
+        (from x in a join y in b on x equals y select x).Count()
+      };
+    }`);
+  try {
+    const a = ['9007199254740993.02','10.00','2','10.0','9007199254740993.01'].map(decimal);
+    assert.deepEqual(instance.invoke('Order',a).map(decimalText),
+      ['2','10.00','10.0','9007199254740993.01','9007199254740993.02']);
+    assert.deepEqual(instance.invoke('Keys',a).map(decimalText),
+      ['9007199254740993.02','10.00','2','9007199254740993.01']);
+    assert.deepEqual(instance.invoke('Match',a,[decimal('10')]),[4,3,1,2]);
+  } finally { instance.dispose(); }
+});
+
+test('decimal Sum and Average both check intermediate overflow', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      int Run(decimal[] values) {
+        int failures = 0;
+        try { values.Sum(); } catch (OverflowException) { failures++; }
+        try { values.Average(); } catch (OverflowException) { failures++; }
+        return failures;
+      }
+    }`);
+  try {
+    const max = decimal('79228162514264337593543950335');
+    assert.equal(instance.invoke('Run',[max,decimal(1),decimal(-1)]),2);
   } finally { instance.dispose(); }
 });

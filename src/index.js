@@ -3,6 +3,7 @@ import { captureEnvironment, loadNamespaces } from './clr/index.js';
 import { instantiate } from './runtime/instance.js';
 
 export { parse };
+export { decimal as createDecimal, isDecimal, decimalText } from './decimal.js';
 export { genericMethod, hostEvent } from './runtime/host.js';
 export { createReference, isReference } from './references.js';
 export { createRectangularArray, arrayDimensions } from './arrays.js';

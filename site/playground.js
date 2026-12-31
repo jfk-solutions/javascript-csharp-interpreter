@@ -111,6 +111,27 @@ catch (OverflowException)
 {
     Console.WriteLine("Counter overflow detected");
 }`
+  },
+  {
+    title: 'Decimal rounding',
+    file: 'BatchCost.cs',
+    source: `using System;
+
+int parts = 25;
+decimal unitPrice = 0.125m;
+decimal exact = parts * unitPrice;
+
+// Rounding each part can change the total.
+decimal perPart = parts * decimal.Round(unitPrice, 2);
+decimal toEven = decimal.Round(exact, 2);
+decimal away = decimal.Round(exact, 2,
+    MidpointRounding.AwayFromZero);
+
+Console.WriteLine($"{parts} parts at {unitPrice:F3} USD each");
+Console.WriteLine($"Exact cost: {exact:F3} USD");
+Console.WriteLine($"Round each part: {perPart:F2} USD");
+Console.WriteLine($"Round batch to even: {toEven:F2} USD");
+Console.WriteLine($"Round batch away from zero: {away:F2} USD");`
   }
 ];
 

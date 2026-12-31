@@ -1,9 +1,11 @@
 import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
   dateMember, newDate, temporalBinary, formatDate, isTimeSpan } from './system/dates.js';
-import { numbers, numericConstant, numericResult, math, BitConverter, conversions } from './system/numbers.js';
+import { numbers, numericConstant, numericResult, math, BitConverter, conversions,
+  decimalConstructor, MidpointRounding } from './system/numbers.js';
 import { Thrown, exceptionNames, isException, makeException } from '../runtime/errors.js';
 import { isReference } from '../runtime/references.js';
 import { withArgumentTypes } from '../runtime/host.js';
+import { decimal, decimalKey, decimalOp, decimalParts, isDecimal } from '../decimal.js';
 import { format, composite, typedComposite, strings, StringComparison, StringSplitOptions,
   MemoryExtensions, stringMember, newString, StringComparer } from './system/strings.js';
 import { random } from './system/random.js';
@@ -13,6 +15,7 @@ export { format, composite };
 
 const emptyObject = () => Object.create(null);
 const classes = { Random: random, DateTime: newDate, TimeSpan: TimeSpan.FromTicks,
+  Decimal:decimalConstructor, decimal:decimalConstructor,
   object: emptyObject, Object: emptyObject };
 const messages = {
   ArgumentException:'Value does not fall within the expected range.',
@@ -66,8 +69,40 @@ const Guid = {
   },
 };
 
+function decimalHash(value) {
+  // Equal values with different scales share a hash. Fold the three 32-bit
+  // coefficient words and the flags of the normalized decimal.
+  const {coefficient,scale} = decimalParts(decimal(decimalKey(value)));
+  if (!coefficient) return 0;
+  const magnitude = coefficient < 0n ? -coefficient : coefficient;
+  const flags = (scale << 16) | (coefficient < 0n ? 0x80000000 : 0);
+  return flags ^ Number(BigInt.asIntN(32,magnitude ^ (magnitude >> 32n) ^ (magnitude >> 64n)));
+}
+
+function decimalMember(value,key) {
+  const method = (result,fn) => ({result,get:() => fn});
+  if (key === 'ToString') return method('string',spec => format(value,spec));
+  if (key === 'GetHashCode') return method('int',() => decimalHash(value));
+  if (key === 'GetTypeCode') return method('TypeCode',() => 15);
+  if (key !== 'CompareTo' && key !== 'Equals') return;
+  const compare = (types,other) => {
+    const integral = (typeof other === 'bigint' || Number.isSafeInteger(other)) &&
+      !['object','Object','System.Object','float','double','Single','Double'].includes(types[0]);
+    const comparable = isDecimal(other) || integral;
+    if (key === 'Equals') return comparable && decimalOp('==',value,other);
+    if (other == null) return 1;
+    if (!comparable)
+      throw new Thrown({Name:'ArgumentException', Message:'Expected a Decimal value'});
+    return decimalOp('==',value,other) ? 0 : decimalOp('<',value,other) ? -1 : 1;
+  };
+  return method(key === 'Equals' ? 'bool' : 'int',withArgumentTypes(other => compare([],other),compare));
+}
+
 function member(value, key, tick, receiverType) {
   if (typeof key !== 'string') return;
+  if (isDecimal(value)) return decimalMember(value,key);
+  if (value === MidpointRounding && Object.hasOwn(value,key))
+    return {type:'MidpointRounding', get:() => value[key]};
   const numeric = numericResult(value,key);
   if (key === 'Ticks' && (value instanceof Date || isTimeSpan(value)))
     return {type:'long',get:()=>value instanceof Date ? dateMember(value,key) : value.Ticks};
@@ -88,7 +123,7 @@ function member(value, key, tick, receiverType) {
 }
 
 const types = {
-  ...numbers, StringComparison, StringSplitOptions, MemoryExtensions, StringComparer,
+  ...numbers, MidpointRounding, StringComparison, StringSplitOptions, MemoryExtensions, StringComparer,
   Math: math, MathF: math, BitConverter, DateTime, DateTimeKind, TimeSpan, DateTimeOffset, TimeZoneInfo, Guid,
   DayOfWeek: { Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6 },
   Random: { Shared: Object.freeze(random()) },

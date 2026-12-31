@@ -1,6 +1,60 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CSharpInterpreter, isReference, createRectangularArray, arrayDimensions } from '../src/index.js';
+import { CSharpInterpreter, isReference, createRectangularArray, arrayDimensions,
+  createDecimal, decimalText, isDecimal } from '../src/index.js';
+
+test('decimal host wrappers preserve precision through mixed operands and write-through updates', t=>{
+  const box = {}, writes = [];
+  let amount = createDecimal('9007199254740993.125');
+  const sensor = {
+    get Value(){ return box; },
+    set Value(value){ writes.push(decimalText(value)); amount = value; }
+  };
+  const app = new CSharpInterpreter({
+    globals:{sensor,echo:x=>x},
+    hostConversions:new WeakMap([[box,type=>type === 'decimal' ? amount : undefined]]),
+    hostScalarTypes:new WeakMap([[box,'decimal']])
+  }).create(`
+    class App {
+      object Sum() => echo(2 + sensor.Value);
+      object Difference() => sensor.Value - 9007199254740993L;
+      bool Equal() => sensor.Value == 9007199254740993.125m;
+      object Update() { sensor.Value += 0.001m; return sensor.Value++; }
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(decimalText(app.invoke('Sum')),'9007199254740995.125');
+  assert.equal(decimalText(app.invoke('Difference')),'0.125');
+  assert.equal(app.invoke('Equal'),true);
+  assert.equal(decimalText(app.invoke('Update')),'9007199254740993.126');
+  assert.ok(isDecimal(amount));
+  assert.deepEqual(writes,['9007199254740993.126','9007199254740994.126']);
+});
+
+test('decimal operands guide registered conversions in either order without reading foreign objects', t=>{
+  const inferred = {}, declared = {}, malformed = {};
+  const fake = {toString(){ throw new Error('Untrusted conversion'); }};
+  const amount = createDecimal('0.001');
+  const app = new CSharpInterpreter({
+    globals:{inferred,declared,amount,malformed},
+    hostScalarTypes:new WeakMap([[declared,'decimal']]),
+    hostConversions:new WeakMap([
+      [inferred,type=>type === 'decimal' ? 9007199254740993n : undefined],
+      [declared,type=>type === 'decimal' ? 0.5 : undefined],
+      [malformed,()=>fake]
+    ])
+  }).create(`
+    class App {
+      object Left() => inferred + amount;
+      object Right() => amount + inferred;
+      object Both() => inferred + declared;
+      object Reverse() => declared + inferred;
+      object Invalid() => malformed + amount;
+    }`);
+  t.after(()=>app.dispose());
+  for (const name of ['Left','Right']) assert.equal(decimalText(app.invoke(name)),'9007199254740993.001');
+  for (const name of ['Both','Reverse']) assert.equal(decimalText(app.invoke(name)),'9007199254740993.5');
+  assert.throws(()=>app.invoke('Invalid'),/Expected a decimal host operand/);
+});
 
 test('host operands and callbacks preserve integers above the safe Number range',()=>{
   const box = {value:9007199254740993n};

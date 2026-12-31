@@ -145,6 +145,29 @@ try {
 
 Calling `createReference(type, initialValue)` supplies a `ref` argument. Omitting the initial value supplies an `out` argument. To populate an array, pass a flat, row-major iterable as the third argument to `createRectangularArray`.
 
+### Pass decimal values without losing digits
+
+Use text for exact inputs. The interpreter represents C# `decimal` with a 96-bit magnitude, a sign and a scale from 0 to 28. Returned values are immutable objects. Use `decimalText` or `.toString()` to preserve trailing zeros.
+
+```js
+import { CSharpInterpreter, createDecimal, decimalText, isDecimal }
+  from '@jfk-solutions/javascript-csharp-interpreter';
+
+const engine = new CSharpInterpreter({
+  globals: { Price: createDecimal('9007199254740993.0100') }
+});
+const invoice = engine.create(`
+  class Invoice {
+    public decimal Total(decimal fee) => Price + fee;
+  }
+`, 'Invoice');
+const total = invoice.invoke('Total', createDecimal('0.2'));
+if (isDecimal(total)) console.log(decimalText(total)); // 9007199254740993.2100
+invoice.dispose();
+```
+
+For native JavaScript JSON, use a replacer such as `(_, v) => isDecimal(v) ? decimalText(v) : v` to store decimals as strings. The interpreter's JSON module writes them as numeric tokens. Decimal parsing uses invariant formatting. Custom number formats and parsing styles have partial support.
+
 ### Generic host calls and events
 
 Use `genericMethod` to receive explicit C# type arguments as a frozen array of strings before the regular arguments. It also works on factories in `classes`. Use `hostEvent` to expose a subscription. The returned cleanup function runs on `-=` or when the instance is disposed.
@@ -222,7 +245,7 @@ Core types also include `Version` and `Uri`. URI parsing uses the JavaScript URL
 
 ### Compatibility limits
 
-- Signed and unsigned 64-bit integer operations use exact integer arithmetic. Values inside the JavaScript safe integer range use `number`. Wider integers use `bigint`, including in host callbacks and literal syntax nodes. Supply a `bigint` for wide inputs because rounding that has already occurred in a JavaScript number cannot be undone. Native `JSON.stringify` requires a replacer for `bigint`. The interpreter's JSON module can write these values directly. Floating-point and decimal arithmetic use JavaScript numbers.
+- Signed and unsigned 64-bit integer operations use exact integer arithmetic. Values inside the JavaScript safe integer range use `number`. Wider integers use `bigint`, including in host callbacks and literal syntax nodes. Supply a `bigint` for wide inputs because rounding that has already occurred in a JavaScript number cannot be undone. Native `JSON.stringify` requires a replacer for `bigint`. The interpreter's JSON module can write these values directly. Binary floating-point arithmetic use JavaScript numbers.
 - Type checks, generic binding, overload resolution and metadata are incomplete. Attributes do not load assemblies. Unsafe pointer operations are rejected at execution.
 - LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
 - The package supplies no filesystem, `System.IO.Path`, socket or process access. An application must explicitly register any external service it wants to expose.

@@ -2,12 +2,23 @@ import { binary } from './operators.js';
 import { referenceArgument } from './references.js';
 import { simple, typeArguments } from './types.js';
 import { scalarType } from './generics.js';
+import { decimalOp, isDecimal } from '../decimal.js';
 
 const sequences = new Set([
   'List','IList','IReadOnlyList','Span','ReadOnlySpan','IEnumerable','ICollection',
   'IReadOnlyCollection','Queue','Stack','HashSet','LinkedList','SortedSet','ISet',
   'ConcurrentQueue','ConcurrentStack','BlockingCollection'
 ]);
+
+// Each successive and-pattern inherits the most recent explicit type test.
+const narrowings = new WeakMap();
+function narrowedType(pattern) {
+  if (pattern.kind !== 'and') return pattern.name;
+  if (!narrowings.has(pattern))
+    narrowings.set(pattern,narrowedType(pattern.right) ?? narrowedType(pattern.left));
+  return narrowings.get(pattern);
+}
+
 export function itemType(type) {
   if (typeof type !== 'string') return;
   if (simple(type) === 'string') return 'char';
@@ -21,9 +32,9 @@ export function patterns(p,evaluate) {
   // Keep bindings provisional until the whole pattern succeeds. A failed
   // alternative must leave no names behind for the following alternative.
   const patternCells = new WeakSet();
-  function match(pattern,value,locals,sourceType) {
+  function match(pattern,value,locals,sourceType,declaredType = sourceType) {
     const staged = scope(locals);
-    if (!matches(pattern,value,staged,sourceType)) return false;
+    if (!matches(pattern,value,staged,sourceType,declaredType)) return false;
     for (const [name,cell] of staged.bindings) {
       if (locals.bindings.has(name) && !patternCells.has(locals.bindings.get(name)))
         throw new Error('Duplicate local ' + name);
@@ -67,7 +78,32 @@ export function patterns(p,evaluate) {
     }
     return items;
   }
-  function matches(pattern,value,locals,sourceType) {
+  function compare(pattern,value,locals,sourceType,declaredType) {
+    const op = pattern.kind === 'constant' ? '==' : pattern.op;
+    if (value == null && op !== '==') return false;
+    const hint = {};
+    const constant = evaluate(pattern.expr,locals,undefined,hint);
+    const boxed = ['object','dynamic'].includes(simple(declaredType));
+    if (isDecimal(value) || isDecimal(constant)) {
+      if (!isDecimal(value)) return false;
+      // An integral constant has an implicit conversion to decimal when
+      // matching a decimal input. Boxed inputs require the exact runtime type.
+      if (!boxed && simple(hint.type) === 'char' && typeof constant === 'string')
+        return decimalOp(op,value,constant.charCodeAt(0));
+      if (!isDecimal(constant) && (
+        boxed ||
+        ['double','float'].includes(simple(hint.type)) ||
+        !Number.isSafeInteger(constant) && typeof constant !== 'bigint'
+      )) return false;
+      return decimalOp(op,value,constant);
+    }
+    if (boxed && (typeof value === 'number' || typeof value === 'bigint') &&
+        simple(sourceType) !== simple(hint.type ?? scalarType(constant))) return false;
+    if (op === '==' && Number.isNaN(value) && Number.isNaN(constant)) return true;
+    return binary(op,value,constant,format);
+  }
+
+  function matches(pattern,value,locals,sourceType,declaredType = sourceType) {
     tick();
     // Test a union's payload for case patterns, retaining the wrapper when
     // the pattern explicitly requests the union itself or its Value property.
@@ -78,22 +114,22 @@ export function patterns(p,evaluate) {
       const payload = member(value,'Value');
       value = payload.get();
       sourceType = payload.boxedType ?? payload.type;
+      declaredType = payload.type;
     }
     // Script types preserve distinctions (e.g. 1L and 1UL) erased by JS
     // numbers. Infer only when the host provided no more specific type.
-    if (!sourceType || ['object','dynamic','var'].includes(simple(sourceType)))
+    if (isDecimal(value)) sourceType = 'decimal';
+    else if (!sourceType || ['object','dynamic','var'].includes(simple(sourceType)))
       sourceType = scalarType(value) ?? sourceType;
-    const test = node=>matches(node,value,locals,sourceType);
+    const test = node=>matches(node,value,locals,sourceType,declaredType);
     switch (pattern.kind) {
       case 'discard': return true;
-      case 'constant': {
-        const constant = evaluate(pattern.expr,locals);
-        return Number.isNaN(value) && Number.isNaN(constant) || binary('==',value,constant,format);
-      }
-      case 'relational': return value != null && binary(pattern.op,value,evaluate(pattern.expr,locals),format);
-      case 'and': return test(pattern.left) && test(pattern.right);
-      case 'or': return match(pattern.left,value,locals,sourceType) || test(pattern.right);
-      case 'not': return !matches(pattern.pattern,value,scope(locals),sourceType);
+      case 'constant': case 'relational': return compare(pattern,value,locals,sourceType,declaredType);
+      case 'and':
+        // The right side sees the type narrowed by the left pattern.
+        return test(pattern.left) && matches(pattern.right,value,locals,sourceType,narrowedType(pattern.left) ?? declaredType);
+      case 'or': return match(pattern.left,value,locals,sourceType,declaredType) || test(pattern.right);
+      case 'not': return !matches(pattern.pattern,value,scope(locals),sourceType,declaredType);
       case 'list': {
         if (value == null) return false;
         const length = (member(value,'Length',{optional:true}) ?? member(value,'Count',{optional:true}))?.get();
@@ -113,7 +149,7 @@ export function patterns(p,evaluate) {
           } else {
             const pos = rest >= 0 && i > rest ? i+extra : i;
             const field = member(value,pos,{index:true});
-            if (!matches(sub,field.get(),locals,field.boxedType ?? field.type ?? element)) return false;
+            if (!matches(sub,field.get(),locals,field.boxedType ?? field.type ?? element,field.type ?? element)) return false;
           }
         }
         break;
@@ -124,21 +160,22 @@ export function patterns(p,evaluate) {
         if (!fields) return false;
         for (const [i,sub] of pattern.items.entries()) {
           const field = fields[i];
-          if (!field || !matches(sub,field.get(),locals,field.boxedType ?? field.type)) return false;
+          if (!field || !matches(sub,field.get(),locals,field.boxedType ?? field.type,field.type)) return false;
         }
         break;
       }
       case 'property': case 'type':
         if (value == null || pattern.name && !isType(value,pattern.name,sourceType)) return false;
         for (const {key,pattern:sub} of pattern.properties ?? []) {
-          let current = value, currentType = sourceType;
+          let current = value, currentType = sourceType, fieldType = declaredType;
           for (const part of key.split('.')) {
             if (current == null) return false;
             const field = member(current,part,{receiverType:currentType});
             current = field.get();
             currentType = field.boxedType ?? field.type;
+            fieldType = field.type;
           }
-          if (!matches(sub,current,locals,currentType)) return false;
+          if (!matches(sub,current,locals,currentType,fieldType)) return false;
         }
         break;
       case 'var': break;

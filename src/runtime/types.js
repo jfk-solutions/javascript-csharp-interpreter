@@ -1,5 +1,7 @@
 import { isSequence } from '../clr/sequence.js';
 import {fit64} from '../integer.js';
+import {decimal,isDecimal,decimalInteger,decimalNumber} from '../decimal.js';
+import {Thrown} from './errors.js';
 import { newDate, duration, isTimeSpan } from '../clr/system/dates.js';
 
 const aliases = new Map(Object.entries({
@@ -48,6 +50,7 @@ export function defaultValue(type) {
   if (type?.endsWith('?') || /^(System\.)?Nullable</.test(type)) return null;
   const name = simple(type);
   if (name === 'TimeSpan') return duration(0);
+  if (name === 'decimal') return decimal(0);
   if (name === 'DateTime') return newDate(0);
   if (name === 'Guid') return '00000000-0000-0000-0000-000000000000';
   if (integers.has(name) || floating.has(name)) return 0;
@@ -56,8 +59,22 @@ export function defaultValue(type) {
   return null;
 }
 export function convert(value,type) {
-  if (value == null || typeof value === 'object' || typeof value === 'function') return value;
+  if (value == null) return value;
   const name = simple(type);
+  if (name === 'decimal') return decimal(value);
+  if (isDecimal(value)) {
+    if (name === 'double') return decimalNumber(value);
+    if (name === 'float') return Math.fround(decimalNumber(value));
+    if (!integers.has(name) && name !== 'char') return value;
+    const n = decimalInteger(value);
+    if (name === 'long' || name === 'ulong') return fit64(n,name,true);
+    const bits = {byte:8,sbyte:8,char:16,short:16,ushort:16,int:32,uint:32}[name] ?? 64;
+    const unsigned = name === 'byte' || name === 'char' || name.startsWith('u') || name === 'nuint';
+    if ((unsigned ? BigInt.asUintN(bits,n) : BigInt.asIntN(bits,n)) !== n)
+      throw new Thrown({Name:'OverflowException',Message:'Decimal outside '+name+' range.'});
+    return name === 'char' ? String.fromCharCode(Number(n)) : Number(n);
+  }
+  if (typeof value === 'object' || typeof value === 'function') return value;
   if (integers.has(name)) {
     if (name === 'long' || name === 'ulong') {
       if (typeof value !== 'number' && typeof value !== 'bigint') {
@@ -95,6 +112,7 @@ function arrayElementName(name) {
 export function primitiveMatch(value,type,sourceType) {
   const name = simple(type);
   if (value == null) return false;
+  if (isDecimal(value)) return ['object','dynamic','decimal','ValueType'].includes(name);
   const array = /^(.*)\[(,*)\]\??$/.exec(type);
   if (array) {
     if (!Array.isArray(value)) return false;

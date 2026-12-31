@@ -1,7 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CSharpInterpreter, parse } from '@jfk-solutions/javascript-csharp-interpreter';
+import { CSharpInterpreter, parse, createDecimal, isDecimal, decimalText, createRectangularArray } from '@jfk-solutions/javascript-csharp-interpreter';
 import { parse as standalone } from '@jfk-solutions/javascript-csharp-interpreter/parser';
+
+test('decimal values retain precision and scale across the public API', () => {
+  const price = createDecimal('9007199254740993.0100');
+  const script = new CSharpInterpreter({globals:{price}}).create(
+    'class Invoice { public decimal Total(decimal fee) => price + fee; }','Invoice');
+  const total = script.invoke('Total',createDecimal('0.2'));
+  assert.ok(isDecimal(total) && Object.isFrozen(total));
+  assert.equal(decimalText(total),'9007199254740993.2100');
+  assert.equal(String(price),'9007199254740993.0100');
+  assert.equal(decimalText(createRectangularArray('decimal',[1,1])[0][0]),'0');
+  assert.equal(isDecimal({toString:price.toString}),false);
+  assert.throws(()=>createDecimal({valueOf:()=>7}),TypeError);
+  assert.throws(()=>createDecimal('1e100'));
+  script.dispose();
+});
 
 test('the ESM package entry initializes the core runtime in a fresh process', async () => {
   const {execFileSync} = await import('node:child_process');
