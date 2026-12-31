@@ -42,7 +42,9 @@ export function expressionFactories(runtime,metadata,make,list,immutable) {
         (value == null ? descriptor.IsValueType && !type.endsWith('?') && !type.includes('Nullable<') :
           descriptor !== runtime.describe(actual) && !runtime.isType(value,type,actual))))
       throw error('Argument types do not match');
-    return make('Constant',type,{Value:runtime.copyValue(value,actual)});
+    const node = make('Constant',type,{Value:runtime.copyValue(value,actual)});
+    info(node).boxedType = actual;
+    return node;
   }
   const compile = (body,args,type)=>compileExpression(runtime.expressionContext(),body,args,type,metadata);
   const api = {runtime,metadata,info,make,list,immutable,compile,typeName,error};

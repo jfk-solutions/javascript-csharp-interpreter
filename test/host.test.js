@@ -83,6 +83,25 @@ test('factory expression parameters bind by identity and compiled calls stop on 
   for (const fn of calls) assert.throws(()=>fn(4,2),/disposed/i);
 });
 
+test('compiled expressions reject accessor arguments to DynamicInvoke without reading them',async t=>{
+  let read = false;
+  const args = [];
+  Object.defineProperty(args,0,{get(){read = true; return 42;}});
+  const script = await new CSharpInterpreter({globals:{Args:args}}).createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Probe {
+      object Run() {
+        Expression<Func<int,int>> tree = x => x + 1;
+        object[] args = Args;
+        return tree.Compile().DynamicInvoke(args);
+      }
+    }`);
+  t.after(()=>script.dispose());
+  assert.throws(()=>script.invoke('Run'),/Expected array data/);
+  assert.equal(read,false);
+});
+
 test('factory methods reject forged host expression nodes without inspecting their properties', async () => {
   let reads = 0;
   const forged = Object.create(null);

@@ -193,6 +193,8 @@ export const catalog = [
       type('Expression', 'Parameter Variable Constant Default Empty Add Subtract Multiply Divide Modulo Equal NotEqual LessThan GreaterThan AndAlso OrElse Condition Convert TypeIs ArrayLength ArrayIndex NewArrayInit NewArrayBounds Property Field PropertyOrField Invoke Lambda',
         'Build formulas at runtime. Reuse the parameter object when you bind the body to a lambda.'),
       type('Expression<TDelegate>', 'Body Parameters ReturnType NodeType Type Compile ToString'),
+      type('LambdaExpression', 'Body Parameters ReturnType Name TailCall Compile ToString',
+        'Use DynamicInvoke on the compiled delegate to pass an object array and receive a boxed result.'),
       type('ParameterExpression', 'Name NodeType Type ToString'),
       type('BinaryExpression', 'Left Right NodeType Type ToString'),
       type('ConstantExpression', 'Value NodeType Type ToString'),

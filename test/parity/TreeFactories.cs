@@ -157,6 +157,41 @@ public class TreeFactories
         return first(2) * 10 + second(3);
     }
 
+    public bool BoxedConstant()
+    {
+        var constant = Expression.Constant(1L, typeof(object));
+        var value = Expression.Lambda<Func<object>>(constant).Compile()();
+        return constant.Value is long && value is long && constant.Type == typeof(object);
+    }
+
+    public int DynamicArray()
+    {
+        var a = Expression.Parameter(typeof(int), "a");
+        var b = Expression.Parameter(typeof(int), "b");
+        var fn = Expression.Lambda(Expression.Subtract(a, b), a, b).Compile();
+        return (int)fn.DynamicInvoke(new object[] { 19, 7 })!;
+    }
+
+    public bool DynamicScalar()
+    {
+        Expression<Func<int, long>> expr = x => x + 1L;
+        var result = expr.Compile(true).DynamicInvoke(5);
+        return result is long n && n == 6L;
+    }
+
+    public int DynamicNoArguments()
+    {
+        return (int)Expression.Lambda(Expression.Constant(13)).Compile().DynamicInvoke()!;
+    }
+
+    public bool DynamicCount()
+    {
+        Expression<Func<int, int>> expr = x => x;
+        try { expr.Compile().DynamicInvoke(2, 3); }
+        catch (System.Reflection.TargetParameterCountException) { return true; }
+        return false;
+    }
+
     public bool NamedLambda()
     {
         var p = Expression.Parameter(typeof(int), "p");

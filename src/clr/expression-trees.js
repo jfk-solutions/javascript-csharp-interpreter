@@ -4,6 +4,7 @@ import {decimal} from '../decimal.js';
 import {ExpressionType,expressionTypes,nodeKinds} from './expression-types.js';
 import {renderExpression} from './expression-render.js';
 import {expressionFactories} from './expression-factories.js';
+import {dynamicInvoker} from './expression-invocation.js';
 
 const binary = new Map(Object.entries({
   '+':'Add', '-':'Subtract', '*':'Multiply', '/':'Divide', '%':'Modulo',
@@ -20,9 +21,18 @@ function list(items) {
 export function expressionTrees(runtime) {
   const types = expressionTypes(runtime);
   const metadata = new WeakMap();
+  const compiled = new WeakMap();
   function create(kind,name,fields,className,owner,delegate) {
     runtime.tick();
     if (!Object.hasOwn(ExpressionType,kind)) throw new TypeError('Unsupported expression tree node');
+    if (kind === 'Lambda') {
+      const compile = fields.Compile;
+      fields = {...fields,Compile(...args) {
+        const fn = compile(...args);
+        compiled.set(fn,name);
+        return fn;
+      }};
+    }
     const result = immutable({NodeType:ExpressionType[kind],Type:types.describe(name ?? 'object',owner),
       CanReduce:false,...fields,ToString:()=>renderExpression(result,runtime.tick,runtime.descriptorType)});
     metadata.set(result,{kind,type:name,delegate});
@@ -30,10 +40,12 @@ export function expressionTrees(runtime) {
     return result;
   }
   function member(target,key,context) {
+    if (key === 'DynamicInvoke' && compiled.has(target))
+      return {get:()=>dynamicInvoker(runtime,target,compiled.get(target)),result:'object'};
     const info = metadata.get(target);
     if (info) {
       if (key === 'Value' && info.kind === 'Constant')
-        return {get:()=>target.Value,type:'object',boxedType:info.type};
+        return {get:()=>target.Value,type:'object',boxedType:info.boxedType ?? info.type};
       if (key === 'Compile' && info.kind === 'Lambda')
         return {get:()=>target.Compile,result:info.type};
     }

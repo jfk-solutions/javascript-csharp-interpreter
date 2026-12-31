@@ -314,6 +314,8 @@ Console.WriteLine(formula.Compile()(4)); // 14
 
 The [factory examples](test/parity/TreeFactories.cs) and [operator examples](test/parity/TreeOperators.cs) cover binding, invocation, arithmetic, conversions, conditions and one-dimensional arrays. The runtime validates node identity and translates supported operations to interpreter instructions. Captured locals appear as symbolic closure members when inspected. The delegate reads their live values. Closure names and constant folding can differ from Roslyn. Rewriting with `ExpressionVisitor` and query-provider translation remain outside this subset.
 
+If the delegate signature is known only at runtime, `Expression.Lambda(sum, x).Compile().DynamicInvoke(4)` returns a boxed result. This overload accepts individual arguments or an `object[]`. The interpreter supports it on delegates returned by expression tree compilation.
+
 ## Pass objects and classes from JavaScript
 
 ```js
