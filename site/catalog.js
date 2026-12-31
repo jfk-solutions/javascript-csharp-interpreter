@@ -153,7 +153,7 @@ export const catalog = [
     name:'System.Linq',
     description:'Queries such as Where and Select run when enumerated. ToList and ToArray collect the results immediately.',
     types:[
-      type('Enumerable', 'Empty Range Repeat Any All Count Contains First FirstOrDefault Last LastOrDefault ElementAt ElementAtOrDefault DefaultIfEmpty Where Select SelectMany Join GroupJoin OrderBy OrderByDescending ThenBy ThenByDescending OfType Cast GroupBy Skip Take Distinct Except Concat Sum Average Min Max ToDictionary ToList ToArray',
+      type('Enumerable', 'Empty Range Repeat Any All Count Contains First FirstOrDefault Last LastOrDefault Single SingleOrDefault ElementAt ElementAtOrDefault DefaultIfEmpty Where Select SelectMany Join GroupJoin OrderBy OrderByDescending ThenBy ThenByDescending OfType Cast GroupBy Skip Take Distinct Except Union Intersect Concat Aggregate Sum Average Min Max ToDictionary ToList ToArray',
         'Use Enumerable.Range to generate integers. Other operators such as Where work as static methods and as extensions on sequences.'),
     ],
   },

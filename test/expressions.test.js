@@ -541,6 +541,48 @@ test('array stores copy unboxed structs but preserve the identity of boxed value
   `),'True True True');
 });
 
+test('declared tuple labels follow local, nested and array storage',()=>{
+  assert.equal(run(`
+    (int X,int Y) p = (1,5);
+    (int Y,int X) q = p;
+    q.X++;
+    (int Key,(int Left,int Right) Point)[] rows = new (int Id,(int X,int Y) Pair)[2];
+    rows[0] = (1,p);
+    rows[0].Point.Right++;
+    return $"{p.Y} {q.Y} {q.Item2} {rows[0].Point.Item2} {rows[1].Point.Left}";
+  `),'5 1 6 6 0');
+});
+
+test('tuple parameter and result labels are independent of the source labels', t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Demo {
+      (int Left,int Right) Pair() => (1,5);
+      (int X,int Y) Change((int First,int Last) value) {
+        value.Last += 2;
+        return value;
+      }
+      void Edit(ref (int A,int B) value) { value.B++; }
+      int Read((int A,int B)[] values) => values[0].B;
+      string Run() {
+        var source = Pair();
+        var copy = Change(source);
+        Edit(ref copy);
+        (int X,int Y)[] entries = {copy};
+        return $"{source.Right} {copy.Y} {Read(entries)} {Change((3,4)).Y}";
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'5 8 8 6');
+});
+
+test('tuple equality compares values positionally regardless of labels',()=>{
+  assert.equal(run(`
+    (int Key,(int X,int Y) Value) first = (1,(2,3));
+    var same = (Id:1,Point:(A:2,B:3));
+    return first == same && first != (1,(3,2));
+  `),true);
+});
+
 test('named tuple members and Item aliases refer to the current tuple copy',()=>{
   assert.equal(counters(`
     var pair = (Left:s, Right:s);

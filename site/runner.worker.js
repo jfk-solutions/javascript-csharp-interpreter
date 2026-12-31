@@ -51,7 +51,8 @@ self.onmessage = async ({data:source}) => {
     flush();
     const message = (error instanceof Error ? error.message : 'Execution failed').slice(0,1024);
     const offset = error instanceof SyntaxError && / at offset (\d+)$/.exec(message);
-    self.postMessage({kind:'error',message,offset:offset ? Number(offset[1]) : null});
+    const path = Array.isArray(source) && source.some(file=>file.path === error?.path) ? error.path : undefined;
+    self.postMessage({kind:'error',message,path,offset:offset ? Number(offset[1]) : null});
   } finally {
     instance?.dispose();
   }

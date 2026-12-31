@@ -535,5 +535,29 @@
       5,
       7
     ]
+  },
+  "Tuples": {
+    "ArrayAssignment": "6",
+    "ArrayCopy": "2",
+    "DeclaredNames": "6",
+    "DeconstructReturn": "34",
+    "DefaultTuple": "0",
+    "FieldNames": "23",
+    "ForeachDeconstruction": "8",
+    "InferredNames": "21",
+    "LiteralNames": "25",
+    "LocalCopy": "34",
+    "NamedArray": "15",
+    "NestedDeconstruction": "63",
+    "NestedNames": "21",
+    "ParameterNames": "35",
+    "PositionAndName": "74",
+    "PositionalEquality": "True",
+    "RefParameter": "8",
+    "RenamedAssignment": "42",
+    "RenamedParameter": "56",
+    "ReturnedNames": "5",
+    "Swap": "21",
+    "ValueParameter": "1"
   }
 }

@@ -58,6 +58,11 @@ select{appearance:none;min-width:192px;padding:10px 37px 10px 14px;background:#1
 #stop:disabled,.tools:has(#stop:enabled) #run{display:none}
 kbd{font:11px var(--mono);color:#542419}
 #editor{height:361px}
+#source-files:not([hidden]){display:flex;height:40px;background:#1b1b1c;box-shadow:inset 0 -1px var(--line);overflow-x:auto}
+#source-files button{padding:0 20px;font:500 13px var(--mono);color:var(--muted);border-right:1px solid var(--line);outline-offset:-4px}
+#source-files button:hover{color:white;background:#222223}
+#source-files button[aria-pressed=true]{color:white;background:#151515;box-shadow:inset 0 2px var(--accent)}
+#source-files:not([hidden])+#editor{height:321px}
 #status{font:12px var(--mono);color:var(--muted)}
 #status[data-state=success]{color:#86dcb0}
 #status[data-state=error]{color:#ff826c}

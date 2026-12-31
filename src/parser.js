@@ -2,12 +2,17 @@ import { tokenize } from './language/lexer.js';
 import { expressions } from './language/expressions.js';
 import { statements } from './language/statements.js';
 import { declarations } from './language/declarations.js';
+import { queryKeyword } from './language/query.js';
+import { compilation } from './language/compilation.js';
 
 const reserved = new Set(('return if else while for foreach do break continue goto switch case try catch finally throw lock unsafe using namespace class struct interface delegate new true false null as is out ref in default typeof sizeof stackalloc public private protected internal static abstract sealed override const enum operator params readonly this').split(' '));
 
-export function parse(source, symbols) {
+export function parse(source, symbols, retainTupleNames = false) {
   let remaining = 100000;
   const qualified = new Set();
+  // Interpolation expressions get fresh tokens and contextual keywords,
+  // but share their containing lambda's range variable conflict scope.
+  const queryContext = { conflicts:new Set() };
   // Top-level statements can await. Each nested function has its own context,
   // including when its expression body contains an interpolated string.
   let asynchronous = true;
@@ -46,7 +51,7 @@ export function parse(source, symbols) {
       return /^@?[_\p{L}\p{Nl}][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]*$/u.test(t) && !reserved.has(t);
     }
     function id() {
-      if (!identifier()) fail('Expected identifier');
+      if (!identifier() || queryKeyword(p)) fail('Expected identifier');
       return next().replace(/^@/,'');
     }
     function typeArgs() {
@@ -82,8 +87,9 @@ export function parse(source, symbols) {
       } else if (take('(')) {
         const parts = [];
         do {
-          parts.push(type());
-          if (identifier()) id();
+          const element = type();
+          const label = identifier() ? id() : undefined;
+          parts.push(retainTupleNames && label ? element + ' ' + label : element);
         } while (take(','));
         expect(')');
         if (parts.length < 2) fail('Expected tuple type');
@@ -131,11 +137,14 @@ export function parse(source, symbols) {
     }
     // Late binding keeps mutually recursive grammar productions in separate modules.
     const p = {peek,take,expect,fail,enter,leave,id,identifier,type,typeArgs,mark,reset,next,parseExpression,parseInterpolation,
-      withAsync,isAsync:()=>asynchronous};
+      withAsync,isAsync:()=>asynchronous,queryContext,inQuery:false};
     for (const key of ['statement','parameters','methodBody','expression','args','pattern'])
       p[key] = (...args) => p[key](...args);
     for (const build of [expressions, statements, declarations]) Object.assign(p,build(p));
     return p;
   }
-  return {...parser(source).unit(),qualified};
+  const unit = Array.isArray(source)
+    ? compilation(source,text=>parser(text).unit())
+    : parser(source).unit();
+  return {...unit,qualified};
 }

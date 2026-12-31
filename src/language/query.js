@@ -5,12 +5,22 @@ const call = (target, name, args, typeArgs) => ({
   kind:'call', callee:{kind:'member', target, name, typeArgs}, args
 });
 const keywords = new Set('from let where join on equals into orderby ascending descending select group by'.split(' '));
-const ranges = new WeakMap();
 
 // Query words end the preceding expression only inside a clause. Testing
 // the original token also keeps escaped identifiers such as @select legal.
 export function queryKeyword(p) {
-  return ranges.has(p) && keywords.has(p.peek());
+  return p.inQuery && keywords.has(p.peek());
+}
+
+// An explicit lambda starts a fresh declaration space. Outer variables are
+// still captured, but only the new parameters conflict with a nested range.
+export function withQueryParameters(p,params,read) {
+  const previous = p.queryContext.conflicts;
+  const conflicts = new Set(params);
+  if (params.indexOf('_') !== params.lastIndexOf('_')) conflicts.delete('_');
+  p.queryContext.conflicts = conflicts;
+  try { return read(); }
+  finally { p.queryContext.conflicts = previous; }
 }
 
 function selector(names, expr, extra = []) {
@@ -31,26 +41,26 @@ function selector(names, expr, extra = []) {
 
 export function query(p, beforeColon = 0) {
   const {mark, reset, take, peek, expect, type, id, expression, fail} = p;
-  const outer = ranges.get(p);
+  const outer = p.queryContext.conflicts;
   function identifier() {
     if (keywords.has(peek())) fail('Expected range variable');
     return id();
   }
   function check(name, names = []) {
-    if (outer?.has(name) || names.includes(name)) fail('Duplicate range variable ' + name);
+    if (outer.has(name) || names.includes(name)) fail('Duplicate range variable ' + name);
     return name;
   }
-  // Nested queries have access to the variables in scope in the enclosing
-  // clause. A join's inner key sees only its own range variable and outer names.
-  function clause(visible = names, terminal = false) {
-    ranges.set(p,new Set([...(outer ?? []), ...visible]));
+  // A selector with several ranges receives one compiler-generated row.
+  // Its fields remain accessible, but are no longer parameter names.
+  const parameters = () => names.length === 1 ? names : [];
+  function clause(visible = parameters(), terminal = false) {
+    const previous = p.inQuery;
+    p.inQuery = true;
     // The final select or group key can end the true arm of a conditional.
     // Pass that context through so a trailing ?[index] stays an element access.
-    try { return expression(1, terminal ? beforeColon : 0); }
-    finally {
-      if (outer) ranges.set(p,outer);
-      else ranges.delete(p);
-    }
+    const read = () => expression(1, terminal ? beforeColon : 0);
+    try { return visible === null ? read() : withQueryParameters(p,visible,read); }
+    finally { p.inQuery = previous; }
   }
   function rangeVariable() {
     const cast = peek(1) === 'in' ? null : type();
@@ -58,7 +68,8 @@ export function query(p, beforeColon = 0) {
     expect('in');
     return {name,cast};
   }
-  function source({cast}, visible = []) {
+  // The initial source and join source are arguments, not selector bodies.
+  function source({cast}, visible = null) {
     const value = clause(visible);
     return cast ? call(value,'Cast',[],[cast]) : value;
   }
@@ -84,7 +95,7 @@ export function query(p, beforeColon = 0) {
     // A final select is the two-argument result selector. Avoid creating a
     // transparent row (and requiring another Select on a custom provider).
     if (!value && take('select')) {
-      append(method,...args,selector(names,clause([...names,name],true),[name]));
+      append(method,...args,selector(names,clause([...parameters(),name],true),[name]));
       return true;
     }
     const row = {kind:'array', queryRow:true, items:[...names.map(nameOf), value ?? nameOf(name)]};
@@ -102,7 +113,7 @@ export function query(p, beforeColon = 0) {
       extend(name,'Select',[],clause());
     } else if (take('from')) {
       const variable = rangeVariable();
-      projected = extend(variable.name,'SelectMany',[selector(names,source(variable,names))]);
+      projected = extend(variable.name,'SelectMany',[selector(names,source(variable,parameters()))]);
     } else if (take('join')) {
       const inner = rangeVariable(), sequence = source(inner);
       check(inner.name,names);
@@ -126,12 +137,12 @@ export function query(p, beforeColon = 0) {
       if (take('group')) {
         const element = clause();
         expect('by');
-        const key = selector(names,clause(names,true));
+        const key = selector(names,clause(parameters(),true));
         if (identity(element)) append('GroupBy',key);
         else append('GroupBy',key,selector(names,element));
       } else {
         expect('select');
-        const result = clause(names,true);
+        const result = clause(parameters(),true);
         if (stages === startStage || !identity(result)) append('Select',selector(names,result));
       }
       projected = true;

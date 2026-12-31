@@ -78,3 +78,28 @@ test('same short type name resolves against scope, aliases and static imports', 
     }`;
   assert.equal(new CSharpInterpreter().create(code,'Third.Test').invoke('Run'),5);
 });
+
+test('invokeWhere checks the actual declared overloads before selection and never caches approval',()=>{
+  const instance = new CSharpInterpreter().create(`
+    namespace Demo;
+    class App {
+      int calls;
+      [Export] public int Change(object x)=>1;
+      public int Change(int x)=>++calls+10;
+      public int Count()=>calls;
+      public int Property { get { calls++; return 42; } }
+      [Export] public static int Twice(int x)=>x*2;
+    }`);
+  const exported = (method,owner)=>owner==='Demo.App' &&
+    method.modifiers.includes('public') && method.attributes.some(a=>a.name==='Export');
+  assert.equal(instance.invoke('Change',7),11);
+  assert.equal(instance.invokeWhere('Change',exported,7),1);
+  assert.equal(instance.invokeWhere('Twice',exported,7),14);
+  assert.throws(()=>instance.invokeWhere('Property',()=>true),/Unknown method/);
+  assert.throws(()=>instance.invokeWhere('Change',()=>false,7),/No approved/);
+  assert.throws(()=>instance.invokeWhere('Change',async ()=>true,7),/No approved/);
+  assert.equal(instance.invoke('Count'),1);
+  assert.equal(instance.invoke('Change',7),12);
+  instance.dispose();
+  assert.throws(()=>instance.invokeWhere('Change',exported,7),/disposed/);
+});

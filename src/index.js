@@ -39,11 +39,11 @@ export class CSharpInterpreter {
   }
 
   create(source, className) {
-    return instantiate(this.parse(source), className, this, []);
+    return instantiate(parse(source,this.symbols,true), className, this, []);
   }
 
   async createAsync(source, className) {
-    const unit = this.parse(source);
+    const unit = parse(source,this.symbols,true);
     return instantiate(unit, className, this, await loadNamespaces(unit));
   }
 }

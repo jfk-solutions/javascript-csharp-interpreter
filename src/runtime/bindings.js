@@ -6,7 +6,7 @@ export const blocked = new Set(['constructor','prototype','__proto__','caller','
 export const own = (o,k) => o != null && !blocked.has(k) && Object.hasOwn(o,k);
 export const read = value => ({get:()=>value});
 export function scope(parent,receiver = parent?.receiver) {
-  return {parent,receiver,bindings:new Map(),result:parent?.result,yields:parent?.yields,checked:parent?.checked};
+  return {parent,receiver,owner:parent?.owner,bindings:new Map(),result:parent?.result,yields:parent?.yields,checked:parent?.checked};
 }
 export function cell(value,type,convertValue = convert) {
   return {type,get:()=>value,set:(v,sourceType)=>{ value = convertValue(v,type,'implicit',false,sourceType); }};
@@ -56,6 +56,11 @@ function betterNumericTarget(a,b) {
 // simple() deliberately returns the open type name for CLR dispatch. Binding
 // also needs the arguments, including those of nested constructed types.
 function bindingType(name) {
+  // Tuple labels name fields at the access site, not distinct CLR types.
+  if (name.includes('(')) {
+    name = name.replace(/ [\p{L}\p{M}\p{N}_]+(?=[,)])/gu,'');
+    if (name.startsWith('(')) return canonical(name.replace(/\?$/,''));
+  }
   const start = name.indexOf('<');
   if (start < 0) return simple(name);
   return simple(name) + canonical(name.slice(start).replace(/\?$/,''));

@@ -490,7 +490,7 @@ export function declarations(p) {
   function unit() {
     contents('',true);
     if (topLevel.length) classes.push({
-      name:'Program',kind:'class',namespace:'',usings:visibleUsings,fields:[],base:null,bases:[],
+      name:'Program',kind:'class',topLevel:true,namespace:'',usings:visibleUsings,fields:[],base:null,bases:[],
       partial:true,generic:[],constraints:[],arity:0,declaringArities:[],
       methods:[{name:'Main',result:'object',static:true,params:[],parameters:[],
         body:{kind:'block',items:topLevel,async:containsAwait(topLevel)}}],
@@ -515,15 +515,17 @@ function containsAwait(items) {
   return false;
 }
 
-function mergePartials(classes) {
+export function mergePartials(classes) {
   const partials = new Map();
   const merged = classes.filter(cls => {
     if (!cls.partial) return true;
-    const key = [cls.namespace,cls.declaringType,cls.declaringArities,cls.name,cls.generic.length].join(':');
+    const key = JSON.stringify([cls.fileLocal && cls.sourcePath,cls.namespace,cls.declaringType,cls.declaringArities,cls.name,cls.generic.length]);
     const first = partials.get(key);
     if (!first) { partials.set(key,cls); return true; }
     if (first.kind !== cls.kind) throw new SyntaxError('Conflicting partial declarations of ' + cls.name);
     first.base ??= cls.base;
+    if (cls.topLevel) first.topLevel = true;
+    if (cls.attributes?.length) (first.attributes ??= []).push(...cls.attributes);
     first.constraints.push(...cls.constraints);
     if (cls.caseTypes) first.caseTypes = cls.caseTypes;
     first.bases.push(...cls.bases);

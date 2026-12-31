@@ -20,6 +20,7 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
   }
 
   function visible(owner,scope) {
+    if (owner.fileLocal && owner.sourcePath !== scope?.sourcePath) return false;
     if (!owner.namespace || !scope || scope.namespace===owner.namespace ||
         scope.namespace?.startsWith(owner.namespace+'.')) return true;
     return imports(scope).some(u=>!u.alias && u.name===(u.static ? fullName(owner) : owner.namespace));

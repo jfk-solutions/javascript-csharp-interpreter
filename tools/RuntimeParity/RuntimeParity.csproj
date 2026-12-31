@@ -21,5 +21,6 @@
     <Compile Include="../../test/parity/ConditionalOperators.cs" Link="ConditionalOperators.cs" />
     <Compile Include="../../test/parity/NullableOperators.cs" Link="NullableOperators.cs" />
     <Compile Include="../../test/parity/QueryExpressions.cs" Link="QueryExpressions.cs" />
+    <Compile Include="../../test/parity/Tuples.cs" Link="Tuples.cs" />
   </ItemGroup>
 </Project>

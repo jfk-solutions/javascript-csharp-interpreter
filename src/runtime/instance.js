@@ -18,6 +18,7 @@ import {scriptAssignable} from './assignability.js';
 import {satisfiesConstraints} from './constraints.js';
 import {extensions} from './extensions.js';
 import {scriptValues} from './values.js';
+import {isTuple,makeTuple,tupleField,tupleFields} from './tuples.js';
 import {conditions} from './conditions.js';
 
 export function instantiate(unit,className,options,extra) {
@@ -83,6 +84,8 @@ export function instantiate(unit,className,options,extra) {
         c.closedTypes.join(',') === typeArguments(name).map(canonical).join(','))) ||
       c.bases.some(b=>b === name || !name.includes('<') && simple(b) === simple(name)));
     if (value == null) return false;
+    if (isTuple(value) && name.startsWith('(') && name.endsWith(')'))
+      return tupleFields(name).length === value.length;
     if (Array.isArray(value) && name.endsWith('[]')) {
       const actual = value[Symbol.for('csharp.arrayType')] ?? sourceType;
       if (actual?.endsWith('[]')) {
@@ -187,6 +190,7 @@ export function instantiate(unit,className,options,extra) {
     const {method} = selection;
     context.type = method.result;
     const frame = scope(null,receiver);
+    frame.owner = method.lexical;
     frame.result = method.result;
     bind(frame,selection,evaluate,local);
     const previous = currentMethod;
@@ -245,6 +249,7 @@ export function instantiate(unit,className,options,extra) {
           ? {get:()=>copyValue(storage.get(),field.type),type:field.type} : storage;
         function accessor(body,value) {
           const frame = scope(null,info.receiver);
+          frame.owner = field.lexical;
           field.params?.forEach((param,i)=>local(frame,param,indices?.[i],field.parameters?.[i]?.type));
           if (body === field.set || body === field.add || body === field.remove)
             local(frame,'value',value,field.type);
@@ -271,9 +276,14 @@ export function instantiate(unit,className,options,extra) {
       return {get:()=>target.get(key),set:v=>target.set(key,v)};
     if (!['string','number'].includes(typeof key) || blocked.has(key))
       throw new Error('Unavailable member');
+    if (isTuple(target) && typeof key === 'string') {
+      const field = tupleField(context.receiverType,key);
+      if (field && own(target,field.key))
+        return {...hostReference(target,field.key,host),type:field.type};
+    }
     const namespace = namespaceObjects.get(target);
     if (namespace) {
-      const child = namespaceMember(namespace,key,context.types);
+      const child = namespaceMember(namespace,key,context.types,context.owner);
       if (child) return namespaceRef(generic.specialize(child,context.types));
     }
     const info = objects.get(target);
@@ -331,7 +341,7 @@ export function instantiate(unit,className,options,extra) {
       if (parentRef) return parentRef;
     }
     if (own(globals,key)) return hostReference(globals,key,host,true);
-    const context = info?.chain[0];
+    const context = locals.owner ?? info?.chain[0];
     const path = expand(key,context);
     const nodeAtPath = namespace(path);
     if (nodeAtPath) return namespaceRef(nodeAtPath);
@@ -357,6 +367,11 @@ export function instantiate(unit,className,options,extra) {
 
   const valueDeclarations = new Set(unit.classes.filter(c=>c.kind==='enum' || c.kind==='struct' || c.recordStruct).map(c=>c.name));
   function defaultValue(name,owner) {
+    const fields = tupleFields(name);
+    if (fields) return makeTuple(fields.map(field=>{
+      tick();
+      return defaultValue(field.type,owner);
+    }),fields,copyValue);
     const primitive = primitiveDefault(name);
     if (primitive!=null || !name || name.endsWith('?') || !valueDeclarations.has(simple(name))) return primitive;
     const cls = lookupType(name,owner);
@@ -388,13 +403,14 @@ export function instantiate(unit,className,options,extra) {
     let ctor;
     if (ctors.length) {
       const selection = select(ctors,args,names,isType,p.scriptType);
+      frame.owner = selection.method.lexical;
       bind(frame,selection,evaluate,local);
       ctor = selection.method;
     } else if (args.length) throw new Error('Wrong constructor argument count');
     if (fields) for (const f of cls.fields) {
       if (!!f.static === info.static && !f.get && f.init) {
         const hint = {};
-        const value = evaluate(f.init,frame,f.type,hint);
+        const value = evaluate(f.init,f.lexical ? {...frame,owner:f.lexical} : frame,f.type,hint);
         const apply = userConversion?.(value,f.type,'implicit',false,hint.type);
         info.fields.get(f).set(apply ? apply() : value,apply ? f.type : hint.type);
       }
@@ -419,7 +435,7 @@ export function instantiate(unit,className,options,extra) {
   }
 
   function construct(name,args,locals,names) {
-    const owner = objects.get(locals?.receiver)?.chain[0];
+    const owner = locals?.owner ?? objects.get(locals?.receiver)?.chain[0];
     const cls = lookupType(name,owner);
     if (cls) {
       const obj = staticObject(cls);
@@ -457,7 +473,28 @@ export function instantiate(unit,className,options,extra) {
   let instance;
   try { instance = construct(fullName(entry),[]); }
   catch (error) { dispose(); throw error; }
+  // Host policy applies to this entry only. Never reuse a cached unfiltered
+  // method group or evaluate a property getter while finding candidates.
+  function invokeWhere(name,allow,...args) {
+    if (disposed) throw new Error('Instance disposed');
+    if (typeof allow !== 'function') throw new TypeError('Expected method predicate');
+    const info = objects.get(instance);
+    for (const isStatic of info.static ? [true] : [false,true]) {
+      for (const type of info.chain) {
+        const group = type.methods.filter(m=>m.name===name && m.name!==type.name &&
+          !!m.static===isStatic && m.body);
+        if (!group.length) continue;
+        const owner = fullName(type);
+        const allowed = group.filter(method=>allow(method,owner)===true);
+        if (!allowed.length) throw new Error('No approved overload: '+name);
+        if (disposed) throw new Error('Instance disposed');
+        return invoke(isStatic ? staticObject(type) : instance,allowed,args);
+      }
+    }
+    throw new Error('Unknown method: '+name);
+  }
   return {
+    invokeWhere,
     invoke(name,...args) {
       if (disposed) throw new Error('Instance disposed');
       const fn = scriptMember(objects.get(instance),name)?.get();

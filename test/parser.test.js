@@ -530,6 +530,51 @@ test('queries preserve conditional access where the final clause ends a true bra
   }
 });
 
+test('only the nearest lambda parameters conflict with a nested query', () => {
+  const query = expression => parse('class C { object M(int[] a, int[] b) => ' + expression + '; }');
+  for (const expression of [
+    'from x in a select b.Any(y => (from x in b where x == y select x).Any())',
+    'from x in a select ((Func<int>)(() => (from x in b select x).First()))()',
+    'from x in a select b.Any(delegate(int y) { return (from x in b select x).Any(); })',
+    'from x in a select b.Any(y => a.Any(z => (from y in b select y).Any()))',
+    'from x in a select (from y in b select (from x in a select x).Count())',
+    'from x in a let z = x select (from x in b select x)',
+    'from x in a select b.Any(y => y > 0) && (from y in b select y).Any()'
+  ]) assert.doesNotThrow(() => query(expression),expression);
+  for (const expression of [
+    'from x in a select b.Any(y => (from y in b select y).Any())',
+    'from x in a select b.Any(delegate(int y) { return (from y in b select y).Any(); })',
+    'from x in a select b.Any(y => (from z in b select z into y select y).Any())',
+    'from x in a select b.Any(y => a.Any(z => (from z in b select z).Any()))',
+    'from x in a select b.Any(y => y > 0) && (from x in b select x).Any()',
+    'b.Any(y => (from x in b let y=x select x).Any())',
+    'b.Any(y => (from x in (from y in b select y) select x).Any())'
+  ]) assert.throws(() => query(expression),/Duplicate range variable/,expression);
+});
+
+test('interpolation retains range conflicts but has its own contextual keywords', () => {
+  const query = select => parse('class C { object M() => from x in a select ' + select + '; }');
+  assert.throws(() => query('$"{(from x in b select x).Count()}"'),/Duplicate range variable x/);
+  assert.throws(() => query('b.Select(y => $"{(from y in b select y).Count()}")'),/Duplicate range variable y/);
+  assert.doesNotThrow(() => query('b.Select(y => $"{(from x in b select x).Count()}")'));
+  assert.doesNotThrow(() => query('$"{x.select}"'));
+});
+
+test('query keywords in identifiers need an escape only within query expressions', () => {
+  const query = expression => parse('class C { object M() => ' + expression + '; }');
+  for (const expression of [
+    'from x in where select x',
+    'from x in a select select',
+    'from x in a select x.select',
+    'from x in a select new { select = x }',
+    'from x in a select (where: x, select: x)',
+    'from x in a select b.Any(where => where == x)'
+  ]) assert.throws(() => query(expression),SyntaxError,expression);
+  assert.doesNotThrow(() => query('from @select in a select @select.@where'));
+  assert.doesNotThrow(() => query('from x in a select x.\\u0073elect'));
+  assert.doesNotThrow(() => query('b.Any(where => where == x.select)'));
+});
+
 test('contextual aliases remain return types before generic methods, indexers and operators', () => {
   for (const alias of ['async','partial','safe']) {
     const [type] = parse(`

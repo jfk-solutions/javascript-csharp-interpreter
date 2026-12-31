@@ -125,3 +125,76 @@ test('joins validate a null inner source immediately but do not start an unused 
     }`,[],null);
   assert.deepEqual(output,[1,0,0]);
 });
+
+test('string comparers preserve original casing and outer join order',async () => {
+  const output = await report(`
+    object[] Run(string[] a, string[] b) {
+      var c = StringComparer.OrdinalIgnoreCase;
+      return new object[] {
+        a.Distinct(c).ToArray(),
+        a.Except(b,c).ToArray(),
+        a.Contains("X",c),
+        a.Contains("X",StringComparer.Ordinal),
+        a.Join(b, x => x, y => y, (x,y) => x + y, c).ToArray(),
+        a.GroupJoin(b, x => x, y => y, (x,ys) => ys.Count(), c).ToArray()
+      };
+    }`,['x','Xx','xx','A',null,'x'],['a','A','XX',null]);
+  assert.deepEqual(output,[['x','Xx','A',null],['x'],true,false,
+    ['XxXX','xxXX','Aa','AA'],[0,1,1,2,0,0]]);
+});
+
+test('List and HashSet select the comparer-aware Contains extension regardless of import order',async () => {
+  for (const imports of ['using System.Collections.Generic; using System.Linq;',
+                         'using System.Linq; using System.Collections.Generic;']) {
+    const instance = await new CSharpInterpreter().createAsync(`
+      using System;
+      ${imports}
+      class Report {
+        bool[] Run() {
+          var c = StringComparer.OrdinalIgnoreCase;
+          var values = new List<string> { "ABC" };
+          var set = new HashSet<string>(c) { "ABC" };
+          return new[] { values.Contains("abc"), values.Contains("abc",c),
+                         set.Contains("abc"), set.Contains("abc",null),
+                         Enumerable.Contains(values,"abc",c) };
+        }
+      }`);
+    try { assert.deepEqual(instance.invoke('Run'),[false,true,true,false,true]); }
+    finally { instance.dispose(); }
+  }
+});
+
+test('script equality comparers handle hash collisions and rebuild lookups for each enumeration',async () => {
+  const output = await report(`
+    class SameRemainder : IEqualityComparer<int> {
+      public int Divisor = 3;
+      public int HashCalls = 0;
+      public bool Equals(int x, int y) => x % Divisor == y % Divisor;
+      public int GetHashCode(int value) { HashCalls++; return 0; }
+    }
+    object[] Run(int[] a, int[] b) {
+      var c = new SameRemainder();
+      var q = a.Distinct(c);
+      bool contains = a.Contains(5,c);
+      int before = c.HashCalls;
+      var distinct = q.ToArray();
+      var except = a.Except(b,c).ToArray();
+      var joined = a.Join(b, x => x, y => y, (x,y) => x+y, c).ToArray();
+      var counts = a.GroupJoin(b, x => x, y => y, (x,ys) => ys.Count(), c).ToArray();
+      c.Divisor = 2;
+      return new object[] { contains, before, distinct, except, joined, counts, q.ToArray() };
+    }`,[1,2,3,4],[4,7,6]);
+  assert.deepEqual(output,[true,0,[1,2,3],[2],[5,8,9,8,11],[2,0,1,2],[1,2]]);
+});
+
+test('unsupported comparer objects fail before enumeration without invoking host properties',async () => {
+  const comparer = {
+    get Equals() { throw new Error('Host comparer was inspected'); },
+    get GetHashCode() { throw new Error('Host comparer was inspected'); }
+  };
+  for (const call of ['Distinct(c)','Contains(1,c)','Except(a,c)',
+                      'Join(a,x=>x,y=>y,(x,y)=>x,c)','GroupJoin(a,x=>x,y=>y,(x,ys)=>x,c)']) {
+    await assert.rejects(report('object Run(int[] a, object c) => a.' + call + ';',[],comparer),
+      /Unsupported equality comparer/);
+  }
+});

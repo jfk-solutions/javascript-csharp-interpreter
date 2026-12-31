@@ -19,22 +19,35 @@ function fullName(type) {
 
 export function names(unit) {
   const qualified = new Map(), short = new Map(), namespaces = new Map();
+  const fileTypes = new Map(), namespacePaths = new WeakMap();
+  // A file's private definitions overlay the shared index. Keep nested
+  // lookups in the index of the actual parent, even when it is shadowed.
+  function indexFor(type) {
+    if (!type.fileLocal) return qualified;
+    if (!fileTypes.has(type.sourcePath)) fileTypes.set(type.sourcePath,new Map());
+    return fileTypes.get(type.sourcePath);
+  }
   for (const type of unit.classes) {
     const key = segment(type.name,type.generic?.length);
-    qualified.set(definitionKey(type),type);
-    if (!short.has(key)) short.set(key,[]);
-    short.get(key).push(type);
+    const index = indexFor(type);
+    index.set(definitionKey(type),type);
+    if (index === qualified) {
+      if (!short.has(key)) short.set(key,[]);
+      short.get(key).push(type);
+    }
     if (type.namespace && !type.declaringType) {
       let node = namespaces;
+      let path = '';
       for (const part of type.namespace.split('.')) {
+        path += part + '.';
         if (!node.has(part)) node.set(part,new Map());
         node = node.get(part);
+        namespacePaths.set(node,path);
       }
-      node.set(key,type);
     }
   }
   function imports(context) {
-    return context?.usings ?? unit.usings;
+    return context?.usings ?? unit.globalUsings ?? unit.usings;
   }
   function expand(name,context) {
     const key = name.split(/[.<]/,1)[0];
@@ -42,33 +55,36 @@ export function names(unit) {
     return alias ? alias.name + name.slice(key.length) : name;
   }
   function declaring(type) {
-    return type.declaringType ? qualified.get(containing(type)) : undefined;
+    return type.declaringType ? indexFor(type).get(containing(type)) : undefined;
   }
   function nested(parent,key,args) {
-    return qualified.get(definitionKey(parent) + '.' + segment(key,args?.length));
+    return indexFor(parent).get(definitionKey(parent) + '.' + segment(key,args?.length));
   }
   function lookupType(name,context) {
     if (!name) return;
     const path = expand(name,context).replace(/\?$/,'');
     if (path.endsWith(']') || path.startsWith('(')) return;
     const key = pathKey(typePath(path));
+    const local = fileTypes.get(context?.sourcePath);
+    const find = key=>local?.get(key) ?? qualified.get(key);
     if (context) {
-      const parts = definitionKey(context).split('.');
+      const parts = (context.name ? definitionKey(context) : context.namespace ?? '').split('.').filter(Boolean);
       while (parts.length) {
-        const found = qualified.get(parts.join('.') + '.' + key);
+        const found = find(parts.join('.') + '.' + key);
         if (found) return found;
         parts.pop();
       }
     }
-    const exact = qualified.get(key);
+    const exact = find(key);
     if (exact) return exact;
     const candidates = new Set();
     for (const u of imports(context)) if (!u.alias && !u.static) {
-      const type = qualified.get(u.name + '.' + key);
+      const type = find(u.name + '.' + key);
       if (type) candidates.add(type);
     }
     if (candidates.size > 1) throw new Error('Ambiguous type: ' + path);
     if (candidates.size) return candidates.values().next().value;
+    if (unit.globalUsings && context) return;
     const matches = short.get(key);
     if (matches?.length === 1) return matches[0];
     if (matches?.length) throw new Error('Ambiguous type: ' + path);
@@ -81,8 +97,10 @@ export function names(unit) {
     }
     return node;
   }
-  function namespaceMember(node,key,args) {
-    return node.get(segment(key,args?.length));
+  function namespaceMember(node,key,args,context) {
+    const member = segment(key,args?.length);
+    const path = namespacePaths.get(node) + member;
+    return node.get(member) ?? fileTypes.get(context?.sourcePath)?.get(path) ?? qualified.get(path);
   }
   function root(name) {
     if (name) {
@@ -93,7 +111,7 @@ export function names(unit) {
       // Preserve the host's closed argument lists for construction.
       return {...type,closedName:path};
     }
-    const matches = unit.classes.filter(c=>!c.declaringType);
+    const matches = unit.classes.filter(c=>!c.declaringType && !c.fileLocal);
     if (matches.length !== 1) throw new Error('Expected one matching class');
     return matches[0];
   }

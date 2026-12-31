@@ -112,7 +112,14 @@ export function list(values, legacy = false, copy = identity) {
   return result;
 }
 
-export function collections({ tick, defaultValue = () => null, copyValue = identity, structKey, isType }) {
+export function collections(runtime) {
+  const { tick, defaultValue = () => null, copyValue = identity, structKey, isType } = runtime;
+  // Contains(T, IEqualityComparer<T>) is an extension when LINQ is loaded.
+  const contains = (value, test) => function(item,comparer) {
+    if (arguments.length === 1) return test(item);
+    if (arguments.length === 2 && runtime.linqContains) return runtime.linqContains(value,item,comparer);
+    throw new TypeError('Unsupported Contains overload');
+  };
   const queues = queueOperations({tick, defaultValue, copyValue});
   function contents(input) {
     if (typeof input === 'number') {
@@ -197,7 +204,7 @@ export function collections({ tick, defaultValue = () => null, copyValue = ident
             prototype.add.call(value, item);
             return true;
           },
-          Contains: item => prototype.has.call(value, item),
+          Contains: contains(value, item => prototype.has.call(value, item)),
           CopyTo: (target, index = 0) => copyTo(value, target, index),
           ExceptWith(other) {
             for (const item of iterate(other, tick)) prototype.delete.call(value, item);
@@ -264,7 +271,7 @@ export function collections({ tick, defaultValue = () => null, copyValue = ident
     }
     if (views.has(value)) {
       return method({
-        Contains: item => indexOf(item) >= 0,
+        Contains: contains(value, item => indexOf(item) >= 0),
         IndexOf: indexOf,
         CopyTo: (target, index) => copyTo(value, target, index)
       }, key);
@@ -286,7 +293,7 @@ export function collections({ tick, defaultValue = () => null, copyValue = ident
         views.add(view);
         return view;
       },
-      Contains: item => indexOf(item) >= 0,
+      Contains: contains(value, item => indexOf(item) >= 0),
       Exists: predicate => find(predicate) >= 0,
       TrueForAll: predicate => find(item => !predicate(item)) < 0,
       IndexOf: indexOf,

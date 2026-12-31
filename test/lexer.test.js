@@ -108,6 +108,17 @@ test('script reference syntax preserves quoted slashes and never resolves a refe
     assert.throws(() => tokenize(bad), SyntaxError, bad);
 });
 
+test('file-based build directives precede both source tokens and the first #if', () => {
+  const source = '#!/usr/bin/env dotnet\n#region project\n#:sdk Microsoft.NET.Sdk\n#endregion\n' +
+    '#:property LangVersion=15\n#if true\nclass C {}\n#endif';
+  assert.deepEqual(words(source), ['class', 'C', '{', '}']);
+  assert.deepEqual(words('class C {}\n#if false\n#:sdk Inactive\n#endif'), ['class', 'C', '{', '}']);
+  for (const bad of [
+    'using System;\n#:package Example@1.2.3', '#if true\n#:sdk Example\n#endif',
+    '#if false\n#else\n#:sdk Example\n#endif', '#if false\n#endif\n#:sdk Example',
+  ]) assert.throws(() => tokenize(bad), /Expected #: directive/);
+});
+
 test('nested interpolation, quotes, alignment, formatting and escaped braces', () => {
   const text = '$"{{a}} {Get(\"name\", $\"{id}\"),-6:X2} {a /* } */ + 1}"';
   assert.deepEqual(words(text), [text]);

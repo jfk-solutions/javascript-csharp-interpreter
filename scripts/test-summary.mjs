@@ -3,7 +3,7 @@ import { basename } from 'node:path';
 
 // Run the self-contained suites for the chart. Publish only aggregate counts.
 const groups = {
-  'Language syntax': ['lexer','parser','declarations','syntax'],
+  'Language syntax': ['lexer','parser','declarations','syntax','compilation','file-types'],
   'Script execution': ['expressions','objects','statements','overloads','binding','parity'],
   'Core runtime': ['system','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address'],
   'Collections & LINQ': ['arrays','collections','collections-decimal','collections-runtime','collections-namespaces','query','query-runtime'],

@@ -1,5 +1,5 @@
 import { stringParts } from './lexer.js';
-import { query, queryKeyword } from './query.js';
+import { query, queryKeyword, withQueryParameters } from './query.js';
 
 const operators = new Map([
   '', '= += -= *= /= %= &= ^= |= <<= >>= >>>= ??=', '?', '??', '||', '&&',
@@ -293,7 +293,8 @@ export function expressions(p) {
       const start = mark();
       const head = attempt(lambdaHead);
       if (head) {
-        head.body = p.withAsync(head.async,()=>peek() === '{' ? p.statement() : {kind:'return', expr:expression()});
+        head.body = withQueryParameters(p,head.params,() =>
+          p.withAsync(head.async,()=>peek() === '{' ? p.statement() : {kind:'return', expr:expression()}));
         if (head.async) head.body.async = true;
         // "ok ? () => value : null" initially looks like a lambda returning
         // "ok?". Only the colon after its body resolves the ambiguity. Reuse

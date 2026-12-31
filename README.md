@@ -59,6 +59,58 @@ try {
 
 For separate downloads in a browser or module worker, enable ESM code splitting in the bundler and deploy all generated chunks alongside the entry point. The loader uses the closest matching namespace and ignores comments and string literals. Unrecognized imports do not load assemblies.
 
+## Work with multiple files
+
+Pass the same array of in-memory source files to `parse`, `create` or `createAsync`. Each path is a unique label for diagnostics. The interpreter never opens it. Choose the entry type by its full name.
+
+```js
+import { CSharpInterpreter, parse } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const files = [
+  { path: 'Math/Scale.cs', source: `
+    namespace Tools;
+    public static class Scale { public static int Twice(int x) => x * 2; }` },
+  { path: 'Report.cs', source: `
+    using Tools;
+    namespace App;
+    public class Report { public int Run() => Scale.Twice(21); }` }
+];
+console.log(parse(files).classes.map(type => type.sourcePath));
+const app = await new CSharpInterpreter().createAsync(files, 'App.Report');
+try {
+  console.log(app.invoke('Run')); // 42
+} finally {
+  app.dispose();
+}
+```
+
+Files share the parser token budget. Preprocessor definitions and ordinary imports stay local to each file. Global imports apply across files, and partial types merge in input order. For a merged class, inspect each method or field's `sourcePath` to locate its declaration. A syntax error in a file carries its `path` and uses positions relative to that file.
+
+## Restrict external calls to selected overloads
+
+`invokeWhere` checks each candidate before overload resolution. Only a synchronous `true` admits a method. Use a host-owned allowlist for the type, method and signature. A script can declare its own attributes, so an attribute alone cannot establish trust.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const app = new CSharpInterpreter().create(`
+  class Report {
+    [Export] public int Score(int value) => value * 2;
+    public int Score(string label) => label.Length;
+  }`);
+try {
+  const allowed = (method, owner) => owner === 'Report' &&
+    method.modifiers?.includes('public') === true &&
+    method.attributes?.some(a => a.name === 'Export') === true &&
+    method.parameters.length === 1 && method.parameters[0].type === 'int';
+  console.log(app.invokeWhere('Score', allowed, 21)); // 42
+} finally {
+  app.dispose();
+}
+```
+
+The filter applies only to the current external entry. Initializers, internal C# calls and ordinary `invoke` calls retain their usual behavior. Keep the instance private to the host when enforcing a policy.
+
 ## Run a LINQ query
 
 Use `createAsync` to load `System.Linq`. Here `let` computes a value once per input element, `where` filters it and `ToArray()` enumerates the result.

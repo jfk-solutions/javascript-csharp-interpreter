@@ -1,6 +1,7 @@
 import { itemType, patterns } from './patterns.js';
 import { isReference, referenceArgument } from './references.js';
 import { composite } from './composites.js';
+import {isTuple,makeTuple,tupleFields} from './tuples.js';
 import { Thrown } from './errors.js';
 import { scalar, bounded } from './operators.js';
 import {checked,narrow,arithmetic,arithmeticResult,promotion} from './integral.js';
@@ -94,7 +95,7 @@ export function expressions(p) {
     return {target,type:hint.type,context:{
       receiverType:hint.boxedType ?? hint.type,
       receiverRef:hint.receiverRef,
-      owner:p.scriptType(locals.receiver)
+      owner:locals.owner ?? p.scriptType(locals.receiver)
     }};
   }
 
@@ -135,7 +136,8 @@ export function expressions(p) {
     // Keep the receiver live for a[i].Field and a[i].Mutate(). Only writes
     // to the element itself (including ref writes) copy a struct.
     if (Array.isArray(target) && ref?.set) {
-      const element = ref.type ?? itemType(type);
+      const declared = itemType(context.receiverType);
+      const element = declared?.startsWith('(') ? declared : ref.type ?? itemType(type);
       return {...ref,type:element,set:(v,sourceType)=>ref.set(p.copyValue(v,sourceType))};
     }
     return ref;
@@ -354,23 +356,16 @@ export function expressions(p) {
         return values;
       }
       case 'tuple': {
-        const tuple = [];
-        node.items.forEach((item,i)=>{
-          const key = 'Item'+(i+1);
+        const fields = tupleFields(expectedType) ?? [];
+        if (fields.length && fields.length !== node.items.length) throw new TypeError('Tuple arity mismatch');
+        const tuple = node.items.map((item,i)=>{
           const hint = {};
-          const value = evaluate(item,locals,undefined,hint);
-          tuple[i] = p.copyValue(value,hint.type);
-          // Aliases must follow the new storage when a tuple itself is copied.
-          const access = {
-            get() { return this[i]; },
-            set(v) { this[i] = p.copyValue(v,hint.type); }
-          };
-          Object.defineProperty(tuple,key,access);
-          const label = item.argName ?? (['name','member'].includes(item.kind) ? item.name : null);
-          if (label && !/^Item\d+$/.test(label) && !(label in tuple))
-            Object.defineProperty(tuple,label,access);
+          const value = stored(item,locals,fields[i]?.type,hint);
+          const name = item.argName ?? (['name','member'].includes(item.kind) ? item.name : null);
+          fields[i] ??= {type:hint.type,name};
+          return value;
         });
-        return composite(tuple,'tuple');
+        return makeTuple(tuple,fields,p.copyValue);
       }
       case 'call': {
         const callee = {chain:true,call:true};
@@ -428,7 +423,7 @@ export function expressions(p) {
       case 'default':
         context.type = node.name || expectedType;
         return defaultValue(context.type);
-      case 'typeof': return p.describe(node.name,p.scriptType(locals.receiver));
+      case 'typeof': return p.describe(node.name,locals.owner ?? p.scriptType(locals.receiver));
       case 'throw': throw new Thrown(run(node.expr));
       case 'interpolate': {
         const text = interpolate(node.parts,locals);
@@ -512,7 +507,7 @@ export function expressions(p) {
         }
         const mutation = p.operator?.(node.op,locals.checked,true,old,rhs);
         if (mutation) return mutation.value;
-        const overloaded = p.binaryOperator(op,locals.checked,old,rhs,ref.type,right.type,p.scriptType(locals.receiver));
+        const overloaded = p.binaryOperator(op,locals.checked,old,rhs,ref.type,right.type,locals.owner ?? p.scriptType(locals.receiver));
         if (overloaded) return write(ref,overloaded.value);
         const left = {type:ref.type};
         const a = p.paired(old,rhs,left,right);
@@ -540,7 +535,7 @@ export function expressions(p) {
             const mutation = p.operator?.(node.op,locals.checked,true,old);
             if (mutation) return mutation.value;
           }
-          const overloaded = p.unaryOperator(node.op,locals.checked,old,ref.type,p.scriptType(locals.receiver));
+          const overloaded = p.unaryOperator(node.op,locals.checked,old,ref.type,locals.owner ?? p.scriptType(locals.receiver));
           context.type = ref.type;
           const previous = overloaded ? old : p.operand(old,context,'int');
           context.type = integerType(previous,context.type);
@@ -557,7 +552,7 @@ export function expressions(p) {
           context.type = lifted.unaryType(node.op,inner);
           if (value==null) return null;
         }
-        const overloaded = p.unaryOperator(node.op,locals.checked,value,context.type,p.scriptType(locals.receiver));
+        const overloaded = p.unaryOperator(node.op,locals.checked,value,context.type,locals.owner ?? p.scriptType(locals.receiver));
         if (overloaded) { context.type = overloaded.type; return overloaded.value; }
         value = node.op === '!' ? p.asBool(value,context) : p.operand(value,context,'int');
         if (isDecimal(value)) {
@@ -610,10 +605,10 @@ export function expressions(p) {
         let b = evaluate(node.right,locals,undefined,right);
         const liftedResult = lifted.binary(node,a,b,left.type,right.type,locals);
         if (liftedResult) { context.type = liftedResult.type; return liftedResult.value; }
-        const overloaded = p.binaryOperator(node.op,locals.checked,a,b,left.type,right.type,p.scriptType(locals.receiver));
+        const overloaded = p.binaryOperator(node.op,locals.checked,a,b,left.type,right.type,locals.owner ?? p.scriptType(locals.receiver));
         if (overloaded) { context.type = overloaded.type; return overloaded.value; }
         if ((node.op==='==' || node.op==='!=') && simple(left.type)!=='object' && simple(right.type)!=='object' &&
-            (p.scriptType(a)?.kind==='record' || p.scriptType(b)?.kind==='record'))
+            (isTuple(a) && isTuple(b) || p.scriptType(a)?.kind==='record' || p.scriptType(b)?.kind==='record'))
           return p.valueEquals(a,b)===(node.op==='==');
         a = p.paired(a,b,left,right);
         b = p.paired(b,a,right,left);

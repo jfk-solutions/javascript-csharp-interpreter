@@ -64,7 +64,7 @@ export function tokenize(source, predefined = []) {
   if (typeof predefined === 'string') throw new TypeError('Expected a collection of preprocessor symbols');
   const symbols = new Set(), branches = [], regions = [];
   for (const name of predefined) symbols.add(symbol(name, 0));
-  let index = 0;
+  let index = 0, sawConditional = false;
   while (index < source.length) {
     const active = branches.at(-1)?.active ?? true;
     if (source[index] === '#') {
@@ -74,6 +74,10 @@ export function tokenize(source, predefined = []) {
       // File-based apps can carry a shebang and SDK directives. They are
       // build metadata and never trigger package downloads or tool execution.
       if ((index === (source[0] === '\ufeff' ? 1 : 0) && source[index+1] === '!') || source[index+1] === ':') {
+        // The SDK scans build metadata before evaluating any conditionals.
+        // Even a completed #if block ends the permitted preamble.
+        if (active && (tokens.length || sawConditional))
+          invalid('Expected #: directive before code and #if', index);
         index += match(/#[^\r\n\u0085\u2028\u2029]*/y,source,index).length;
         continue;
       }
@@ -87,6 +91,7 @@ export function tokenize(source, predefined = []) {
       if (arg && (command === 'else' || command === 'endif')) invalid('Expected end of directive', index);
       switch (command) {
         case 'if': {
+          sawConditional = true;
           if (branches.length >= 128) invalid('Nesting limit exceeded', index);
           const enabled = condition(arg, symbols, index) && active;
           branches.push({ parent: active, active: enabled, taken: enabled });

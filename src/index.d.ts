@@ -46,6 +46,7 @@ export interface AttributeDeclaration {
   readonly args: readonly SyntaxNode[];
 }
 export interface MethodDeclaration {
+  readonly sourcePath?: string;
   readonly attributes?: readonly AttributeDeclaration[];
   readonly modifiers?: readonly string[];
   readonly generic?: readonly string[];
@@ -58,6 +59,7 @@ export interface MethodDeclaration {
   readonly body: SyntaxNode | null;
 }
 export interface FieldDeclaration {
+  readonly sourcePath?: string;
   readonly name: string;
   readonly type: string;
   readonly static: boolean;
@@ -66,6 +68,7 @@ export interface FieldDeclaration {
   readonly init: SyntaxNode | null;
 }
 export interface TypeDeclaration extends SyntaxNode {
+  readonly sourcePath?: string;
   readonly generic: readonly string[];
   readonly constraints: readonly GenericConstraint[];
   readonly name: string;
@@ -81,8 +84,14 @@ export interface CompilationUnit {
   readonly usings: readonly UsingDirective[];
   readonly qualified: ReadonlySet<string>;
 }
+/** A host-provided source tree. The path is an opaque identifier, never read from disk. */
+export interface SourceFile {
+  readonly path: string;
+  readonly source: string;
+}
+export type SourceInput = string | readonly SourceFile[];
 /** Parse source without loading namespaces, running initializers or calling the host. */
-export function parse(source: string, symbols?: readonly string[]): CompilationUnit;
+export function parse(source: SourceInput, symbols?: readonly string[]): CompilationUnit;
 export function genericMethod<T extends unknown[], R>(
   method: (types: readonly string[], ...args: T) => R
 ): (types: readonly string[], ...args: T) => R;
@@ -120,13 +129,15 @@ export interface InterpreterOptions {
   maxDepth?: number;
 }
 export interface ScriptInstance {
+  /** Filter entry candidates before overload resolution. Only synchronous true permits a candidate. */
+  invokeWhere(name: string, allow: (method: MethodDeclaration, declaringType: string) => boolean, ...args: unknown[]): unknown;
   invoke(name: string, ...args: unknown[]): unknown;
   dispose(): void;
 }
 export class CSharpInterpreter {
   constructor(options?: InterpreterOptions);
-  parse(source: string): CompilationUnit;
-  createAsync(source: string, className?: string): Promise<ScriptInstance>;
-  create(source: string, className?: string): ScriptInstance;
+  parse(source: SourceInput): CompilationUnit;
+  createAsync(source: SourceInput, className?: string): Promise<ScriptInstance>;
+  create(source: SourceInput, className?: string): ScriptInstance;
 }
 

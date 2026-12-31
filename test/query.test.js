@@ -39,6 +39,93 @@ test('typed range, let, filter, stable multiple orderings and continuation', asy
   assert.deepEqual(rows,[40,20,30,10]);
 });
 
+test('Single checks cardinality, disposes early and distinguishes null from missing', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    using System.Collections.Generic;
+    class Report {
+      int closed;
+      IEnumerable<int> Stream() {
+        try {
+          yield return 2;
+          yield return 3;
+          yield return 4;
+          throw new Exception("read past the second match");
+        } finally { closed++; }
+      }
+      int[] Run() {
+        int failures = 0;
+        try { Stream().SingleOrDefault(n => n % 2 == 0, 7); }
+        catch (InvalidOperationException) { failures++; }
+        try { Enumerable.Empty<int>().Single(); }
+        catch (InvalidOperationException) { failures++; }
+        try { new[] {1,2}.Single(x => x > 2); }
+        catch (InvalidOperationException) { failures++; }
+        return new[] { failures, closed, new[] { 1, 2 }.Single(n => n > 1),
+          Enumerable.SingleOrDefault(new int[0]), Enumerable.Empty<int>().SingleOrDefault(8),
+          new[] {1}.SingleOrDefault(n => n > 1, 9),
+          new string[] { null }.SingleOrDefault("fallback") == null ? 1 : 0 };
+      }
+    }`);
+  try { assert.deepEqual(instance.invoke('Run'), [3, 1, 2, 0, 8, 9, 1]); }
+  finally { instance.dispose(); }
+});
+
+test('Aggregate supports an implicit first element, seed and result projection', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      string Run() {
+        int[] empty = {};
+        int[] values = { 2, 3, 4 };
+        int failures = 0;
+        try { empty.Aggregate((a,b) => a+b); }
+        catch (InvalidOperationException) { failures++; }
+        try { Enumerable.Aggregate<int,int,int>(empty, 1, (a,b) => a+b, null); }
+        catch (ArgumentNullException) { failures++; }
+        return values.Aggregate((a,b) => a-b) + ":" +
+          Enumerable.Aggregate(values, 10, (a,b) => a+b) + ":" +
+          values.Aggregate("", (s,n) => s+n, s => s.Length) + ":" +
+          empty.Aggregate(42, (a,b) => a+b, n => n+1) + ":" + failures;
+      }
+    }`);
+  try { assert.equal(instance.invoke('Run'), '-5:19:3:43:2'); }
+  finally { instance.dispose(); }
+});
+
+test('Union and Intersect use first-source order and rebuild sets on each enumeration', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      string Run() {
+        string[] left = { "b", "A", "B", "a" };
+        string[] right = { "a", "C", "B", "b" };
+        var all = left.Union(right, StringComparer.OrdinalIgnoreCase);
+        var common = Enumerable.Intersect(left, right, StringComparer.OrdinalIgnoreCase);
+        var original = string.Join("", all) + ":" + string.Join("", common);
+        left[0] = "D";
+        return original + ":" + string.Join("", all) + ":" + string.Join("", common);
+      }
+      int[] Composite() {
+        var left = new[] { new { V = 2.00m }, new { V = 1.0m }, new { V = 2m } };
+        var right = new[] { new { V = 2.0m }, new { V = 3m } };
+        return new[] { left.Union(right).Count(), left.Intersect(right).Count() };
+      }
+      int Short() {
+        var later = new[] { 1 }.Select(x => x == 1 ? throw new Exception("too late") : x);
+        return new[] { 5 }.Union(later).First();
+      }
+    }`);
+  try {
+    assert.equal(instance.invoke('Run'), 'bAC:bA:DABC:AB');
+    assert.deepEqual(instance.invoke('Composite'), [3, 1]);
+    assert.equal(instance.invoke('Short'), 5);
+  } finally { instance.dispose(); }
+});
+
 test('correlated from, let and group by retain outer variables', async () => {
   const rows = await run(`
     from x in a

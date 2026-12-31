@@ -221,6 +221,40 @@ var restock =
 Console.WriteLine("Parts below minimum stock");
 foreach (var line in restock)
     Console.WriteLine(line);`
+  },
+  {
+    title: 'Multiple files',
+    files: [
+      {
+        path: 'Program.cs',
+        source: `using System;
+using Production;
+
+// Open Shift.cs to edit how remaining work is calculated.
+var shift = new Shift("Packing", 480);
+shift.Add(155);
+shift.Add(210);
+
+Console.WriteLine(shift.Station);
+Console.WriteLine($"Completed: {shift.Completed} units");
+Console.WriteLine($"Remaining: {shift.Remaining} units");`
+      },
+      {
+        path: 'Shift.cs',
+        source: `using System;
+
+namespace Production;
+
+public class Shift(string station, int target)
+{
+    public string Station => station;
+    public int Completed { get; private set; }
+    public int Remaining => Math.Max(0, target - Completed);
+
+    public void Add(int units) => Completed += units;
+}`
+      }
+    ]
   }
 ];
 
@@ -261,7 +295,7 @@ async function loadEditor(container) {
   });
   container.replaceChildren();
   const editor = monaco.editor.create(container,{
-    value:examples[0].source,language:'csharp',theme:'ember',
+    model:null,theme:'ember',
     ariaLabel:'C# code editor',automaticLayout:true,
     fontFamily:"'JetBrains Mono Variable', 'JetBrains Mono', Consolas, monospace",fontSize:14,lineHeight:23,
     fontLigatures:false,tabSize:4,insertSpaces:true,
@@ -282,8 +316,12 @@ export async function initPlayground() {
   const output = byId('output'), status = byId('status'), filename = byId('filename');
   const runButton = byId('run'), stopButton = byId('stop');
   const reset = byId('reset'), copy = byId('copy');
-  const drafts = examples.map(sample => sample.source);
-  let current = 0, worker, timeout, feedback;
+  const files = byId('source-files');
+  const drafts = examples.map(sample => ({
+    files:(sample.files ?? [{path:sample.file,source:sample.source}]).map(file=>({...file})),
+    selected:0
+  }));
+  let current = 0, active, worker, timeout, feedback;
 
   function state(kind,label) {
     status.dataset.state = kind;
@@ -295,7 +333,6 @@ export async function initPlayground() {
 
   state('loading','Loading editor…');
   selector.replaceChildren(...examples.map(({title},i) => new Option(title,String(i))));
-  if (filename) filename.textContent = examples[current].file;
   let editor, monaco;
   try {
     ({editor,monaco} = await loadEditor(editorHost));
@@ -307,24 +344,52 @@ export async function initPlayground() {
     return;
   }
 
-  const model = editor.getModel();
-  const clearMarkers = () => monaco.editor.setModelMarkers(model,'runner',[]);
+  // Each source owns its undo history and cursor. Changing tabs does not
+  // cancel a running program or implicitly execute an edited draft.
+  function openFile(index) {
+    const draft = drafts[current];
+    if (active) active.view = editor.saveViewState();
+    draft.selected = index;
+    active = draft.files[index];
+    active.model ??= monaco.editor.createModel(active.source,'csharp',
+      monaco.Uri.parse('inmemory://playground/' + current + '/' + active.path));
+    editor.setModel(active.model);
+    if (active.view) editor.restoreViewState(active.view);
+    editor.updateOptions({ariaLabel:'C# code editor, ' + active.path});
+    copy.title = 'Copy ' + active.path;
+    for (const [i,button] of [...files.children].entries()) {
+      button.setAttribute('aria-pressed',String(i === index));
+    }
+  }
+  function clearMarkers() {
+    for (const file of drafts[current].files) {
+      if (file.model) monaco.editor.setModelMarkers(file.model,'runner',[]);
+    }
+  }
+  function text(file) {
+    return file.model?.getValue() ?? file.source;
+  }
   function finish(kind,label) {
     clearTimeout(timeout);
     worker?.terminate();
     worker = undefined;
     state(kind,label);
   }
-  function report(message,offset) {
+  function report(message,offset,path) {
+    const index = drafts[current].files.findIndex(file=>file.path === path);
+    if (index >= 0) openFile(index);
     if (Number.isInteger(offset)) {
+      const {model} = active;
       const {lineNumber,column} = model.getPositionAt(offset);
       const reason = message.replace(/ at offset \d+$/,'');
       monaco.editor.setModelMarkers(model,'runner',[{
         startLineNumber:lineNumber,endLineNumber:lineNumber,
         startColumn:column,endColumn:column+1,message:reason,severity:monaco.MarkerSeverity.Error
       }]);
+      editor.revealLineInCenterIfOutsideViewport(lineNumber);
       message = 'Line ' + lineNumber + ', column ' + column + ': ' + reason;
     }
+    if (index >= 0 && !message.includes(path)) message = path + ' · ' + message;
     output.append((output.textContent ? '\n' : '') + message);
     finish('error','Error');
   }
@@ -344,13 +409,15 @@ export async function initPlayground() {
         } else if (data.kind === 'done') {
           if (!output.textContent) output.textContent = 'No console output.';
           finish('success','Completed in ' + data.ms + ' ms');
-        } else if (data.kind === 'error') report(data.message,data.offset);
+        } else if (data.kind === 'error') report(data.message,data.offset,data.path);
       };
       job.onerror = event => {
         if (worker === job) report(event.message || 'The execution worker failed to load.');
       };
       timeout = setTimeout(()=>report('Execution stopped after 5 seconds.'),5000);
-      job.postMessage(editor.getValue());
+      const sources = drafts[current].files;
+      job.postMessage(sources.length === 1 ? text(sources[0]) :
+        sources.map(file=>({path:file.path,source:text(file)})));
     } catch (error) {
       report(error.message);
     }
@@ -359,18 +426,26 @@ export async function initPlayground() {
   function show(index) {
     finish('ready','Ready');
     current = index;
-    if (filename) filename.textContent = examples[current].file;
-    editor.setValue(drafts[current]);
-    editor.setPosition({lineNumber:1,column:1});
-    editor.setScrollPosition({scrollTop:0,scrollLeft:0});
+    const draft = drafts[current];
+    const multi = draft.files.length > 1;
+    files.hidden = !multi;
+    filename.textContent = multi ? draft.files.length + ' files' : draft.files[0].path;
+    reset.title = multi ? 'Reset all files' : 'Reset example';
+    files.replaceChildren(...(multi ? draft.files.map(({path},i)=>{
+      const button = document.createElement('button');
+      button.textContent = path;
+      button.setAttribute('aria-controls','editor');
+      button.addEventListener('click',()=>openFile(i));
+      return button;
+    }) : []));
+    openFile(draft.selected);
     output.replaceChildren();
     // Only the built-in samples run without an explicit user action.
-    if (drafts[current] === examples[current].source) run();
+    if (draft.files.every(file=>text(file) === file.source)) run();
     else state('ready','Ready');
   }
 
   editor.onDidChangeModelContent(() => {
-    drafts[current] = editor.getValue();
     clearMarkers();
     finish('ready','Ready');
   });
@@ -382,7 +457,14 @@ export async function initPlayground() {
   });
   selector.addEventListener('change',()=>show(Number(selector.value)));
   reset.addEventListener('click',() => {
-    drafts[current] = examples[current].source;
+    finish('ready','Ready');
+    editor.setModel(null);
+    active = undefined;
+    for (const file of drafts[current].files) {
+      file.model?.dispose();
+      file.model = file.view = undefined;
+    }
+    drafts[current].selected = 0;
     show(current);
   });
 
@@ -394,11 +476,11 @@ export async function initPlayground() {
       copyLabel.textContent = 'Copied';
     } catch {
       editor.focus();
-      editor.setSelection(model.getFullModelRange());
+      editor.setSelection(active.model.getFullModelRange());
       copyLabel.textContent = 'Press Ctrl+C';
     }
     clearTimeout(feedback);
     feedback = setTimeout(()=>{ copyLabel.textContent = original; },1700);
   });
-  run();
+  show(0);
 }

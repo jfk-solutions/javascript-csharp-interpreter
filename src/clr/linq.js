@@ -5,6 +5,8 @@ import { stringComparerKey } from './system/strings.js';
 import { Thrown } from '../runtime/errors.js';
 import { compact, fit64 } from '../integer.js';
 import { decimal, decimalOp, isDecimal } from '../decimal.js';
+import { equality } from './linq-equality.js';
+import { linqOperators } from './linq-operators.js';
 
 const identity = item => item;
 const ordering = new WeakMap();
@@ -99,9 +101,24 @@ function* flatten(value, tick, rank) {
   }
 }
 
-export function linq({ tick, isType, typedLambda = identity, resume = fn => fn(), capture, running, member: resolve, scriptType,
-  defaultValue = () => null, lookupType, copyValue = identity, structKey }) {
-  const generic = collections({ tick, defaultValue, isType, copyValue, structKey });
+export function linq(runtime) {
+  const { tick, isType, typedLambda = identity, resume = fn => fn(), capture, running, member: resolve, scriptType,
+    defaultValue = () => null, lookupType, copyValue = identity, structKey } = runtime;
+  const generic = collections(runtime);
+  runtime.linqContains = (source,item,comparer) => methods(source,{}).Contains(item,comparer);
+  function keySet(comparer,element) {
+    const canonical = equality(comparer,runtime).keys();
+    const keys = new Set();
+    return {
+      add(item) {
+        const key = canonical(copyValue(normalized(item),element));
+        if (keys.has(key)) return false;
+        keys.add(key);
+        return true;
+      },
+      delete: item => keys.delete(canonical(normalized(item),false))
+    };
+  }
   const elementTypes = new WeakMap();
   // Reading T copies value types. Preserve the declared source type so boxed
   // values in object and interface sequences can keep their reference identity.
@@ -119,8 +136,9 @@ export function linq({ tick, isType, typedLambda = identity, resume = fn => fn()
     selector = typedLambda(selector,element);
     project = typedLambda(project,element);
     for (const item of items) {
-      const key = canonical(copyValue(normalized(selector(item)),keyType));
-      if (skipNullKeys && key == null) continue;
+      const selected = normalized(selector(item));
+      if (skipNullKeys && selected == null) continue;
+      const key = canonical(copyValue(selected,keyType));
       if (!groups.has(key)) {
         const members = [];
         Object.defineProperty(members,'Key',{get:()=>copyValue(key,keyType)});
@@ -284,9 +302,11 @@ export function linq({ tick, isType, typedLambda = identity, resume = fn => fn()
       return decimals ? decimalOp('/',result,count) : Number(result) / count;
     }
 
-    function except(other) {
+    function except(other,comparer) {
+      if (other == null) throw error('ArgumentNullException','Missing second sequence');
+      const comparison = equality(comparer,runtime);
       return typed(query(function* () {
-        const canonical = makeKeySelector(tick, structKey), seen = new Set();
+        const canonical = comparison.keys(), seen = new Set();
         for (const item of values(other,element)) seen.add(canonical(item));
         for (const item of items()) {
           const key = canonical(item);
@@ -297,14 +317,15 @@ export function linq({ tick, isType, typedLambda = identity, resume = fn => fn()
       }),element);
     }
 
-    function join(inner, outerKey, innerKey, project, grouped) {
+    function join(inner, outerKey, innerKey, project, grouped, comparer) {
       if (inner == null) throw error('ArgumentNullException','Missing inner sequence');
+      const comparison = equality(comparer,runtime);
       const innerType = context.types?.[1] ?? elementTypes.get(inner) ?? sequenceElement(inner,context.innerType);
       outerKey = typedLambda(outerKey,element);
       project = typedLambda(project,element,grouped && innerType ? 'IEnumerable<'+innerType+'>' : innerType);
       return query(function* () {
         let groups;
-        const canonical = makeKeySelector(tick, structKey);
+        const canonical = comparison.keys();
         const empty = typed([],innerType);
         for (const item of items()) {
           // Don't start the inner iterator until an outer item exists. An
@@ -320,6 +341,8 @@ export function linq({ tick, isType, typedLambda = identity, resume = fn => fn()
     }
 
     return {
+      ...linqOperators({items,values,query,typed,element,fallbackValue,callTypes:context.types,
+        seedType:()=>context.innerType,context,copyValue,typedLambda,keySet}),
       Any(predicate) {
         for (const item of items()) if (!predicate || predicate(item)) return true;
         return false;
@@ -333,11 +356,10 @@ export function linq({ tick, isType, typedLambda = identity, resume = fn => fn()
         for (const item of items()) if (!predicate || predicate(item)) count++;
         return count;
       },
-      Contains(other) {
-        const canonical = makeKeySelector(tick, structKey);
+      Contains(other,comparer) {
+        const {equals} = equality(comparer,runtime);
         other = normalized(other);
-        canonical(other);
-        for (const item of items()) if (canonical(item,false) === other || Number.isNaN(item) && Number.isNaN(other)) return true;
+        for (const item of items()) if (equals(item,other)) return true;
         return false;
       },
       First: predicate => find(predicate, undefined, true),
@@ -374,8 +396,8 @@ export function linq({ tick, isType, typedLambda = identity, resume = fn => fn()
           }
         });
       },
-      Join: (inner, left, right, project) => join(inner, left, right, project, false),
-      GroupJoin: (inner, left, right, project) => join(inner, left, right, project, true),
+      Join: (inner, left, right, project, comparer) => join(inner, left, right, project, false, comparer),
+      GroupJoin: (inner, left, right, project, comparer) => join(inner, left, right, project, true, comparer),
       OrderBy: (selector, comparer) => order(selector, false, comparer),
       OrderByDescending: (selector, comparer) => order(selector, true, comparer),
       ThenBy: (selector, comparer) => order(selector, false, comparer, ordering.get(value)),
@@ -405,7 +427,7 @@ export function linq({ tick, isType, typedLambda = identity, resume = fn => fn()
           }
         }),element);
       },
-      Distinct: () => except([]),
+      Distinct: comparer => except([],comparer),
       Except: except,
       Concat: other => typed(query(function* () {
         yield* items();

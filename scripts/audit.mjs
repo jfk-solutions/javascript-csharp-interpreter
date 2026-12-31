@@ -7,6 +7,7 @@ import { parse } from '@jfk-solutions/javascript-csharp-interpreter/parser';
 const root = process.env.OPTIX_DEMOS;
 if (!root) throw new Error('Set OPTIX_DEMOS to the directory containing the unpacked demo projects.');
 const inventory = process.argv.includes('--inventory');
+const solutions = process.argv.includes('--together') ? new Map() : null;
 const groups = new Map();
 function count(group, name) {
   if (!groups.has(group)) groups.set(group, new Map());
@@ -45,6 +46,11 @@ for (const path of files) {
   const stats = projects.get(project);
   stats.total++;
   const source = await readSource(join(root,path));
+  if (solutions) {
+    const key = path.split(/[\\/]ProjectFiles[\\/]NetSolution[\\/]/i)[0];
+    if (!solutions.has(key)) solutions.set(key,[]);
+    solutions.get(key).push({path,source});
+  }
   let unit;
   try {
     unit = parse(source);
@@ -62,6 +68,18 @@ for (const path of files) {
 }
 for (const [project, stats] of projects) console.log(project, stats.ok + '/' + stats.total);
 console.log('Parsed', parsed + '/' + files.length, 'files. Execution was not tested.');
+if (solutions) {
+  let ok = 0;
+  for (const [name,input] of solutions) {
+    try { parse(input); ok++; }
+    catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      console.error(name,error.message);
+      process.exitCode = 1;
+    }
+  }
+  console.log('Parsed', ok + '/' + solutions.size, 'projects as separate compilations.');
+}
 for (const [group,counts] of groups) {
   console.log('\n' + group);
   for (const [name,n] of [...counts].sort(([a,x],[b,y]) => y-x || a.localeCompare(b)))
