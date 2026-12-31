@@ -8,12 +8,19 @@ import {boxedAt,markBox} from './boxing.js';
 // Script value semantics use storage cells. Copying must not invoke accessors,
 // constructors, conversions or arbitrary host properties.
 export function scriptValues(objects,lookupType,coerce,tick) {
-  const isStruct = type=>type.kind==='struct' || type.recordStruct;
+  const isStruct = type=>type.kind==='struct' || type.kind==='union' || type.recordStruct;
   function structKey(value) {
     const info = objects.get(value);
     if (!info || info.static || !isStruct(info.chain[0]) && info.chain[0].kind!=='record') return;
     tick();
-    return [info.chain[0],...Array.from(info.fields.values(),field=>field.get())];
+    const key = [info.chain[0],...Array.from(info.fields.values(),field=>field.get())];
+    if (info.chain[0].kind==='union') {
+      // Compact boxed numbers share a JS representation (1 and 1L).
+      const field = info.chain[0].fields.find(f=>f.name==='Value');
+      const payload = info.fields.get(field);
+      if (payload?.get()!=null) key.push(simple(payload.boxedType));
+    }
+    return key;
   }
   function copyStorage(source,depth) {
     const receiver = Object.create(null);
@@ -33,7 +40,7 @@ export function scriptValues(objects,lookupType,coerce,tick) {
     if (!tuple && (!info || info.static || !isStruct(info.chain[0]))) return value;
     if (depth>=64) throw new RangeError('Value nesting limit');
     // Assigning an already boxed value to a reference copies the reference.
-    if (declared && ['object','dynamic','ValueType'].includes(simple(declared))) return value;
+    if (declared && ['object','dynamic','ValueType','IUnion'].includes(simple(declared))) return value;
     if (declared && !tuple && lookupType(declared)?.kind==='interface') return value;
     tick();
     if (!tuple) return copyStorage(info,depth);

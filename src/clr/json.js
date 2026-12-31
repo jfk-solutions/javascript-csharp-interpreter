@@ -2,12 +2,17 @@ import { Thrown } from '../runtime/errors.js';
 import { fit64 } from '../integer.js';
 import { decimal, decimalParts, decimalText, isDecimal } from '../decimal.js';
 import { isReference } from '../runtime/references.js';
+import { withArgumentTypes } from '../runtime/host.js';
 import { compositeKinds } from '../runtime/composites.js';
 import { defaultValue, primitiveMatch, simple, typeArguments } from '../runtime/types.js';
 import { numbers } from './system/numbers.js';
+import { byteArray, byteCodec } from './system/byte-codec.js';
 import { isSequence, iterate } from './sequence.js';
 
 const limit = 1048576;
+const listTypes = new Set(['List','IEnumerable','ICollection','IList','IReadOnlyList','IReadOnlyCollection']);
+const arrayType = Symbol.for('csharp.arrayType');
+const binaryType = /^(?:byte|(?:System\.)?Byte)\[\]\??$/;
 
 function invalid(message) {
   throw new Thrown({Name:'JsonException', Message:message});
@@ -47,6 +52,12 @@ function jsonText(value,tick) {
   if (rawElements.has(value)) return value.GetRawText();
   if (documents.has(value)) return value.RootElement.GetRawText();
   if (!Array.isArray(value) && !(value instanceof Uint8Array)) invalid('Expected JSON text or UTF-8 bytes');
+  const bytes = copyBytes(value,tick);
+  try { return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes); }
+  catch { invalid('Invalid UTF-8 JSON text'); }
+}
+
+function copyBytes(value,tick) {
   const length = Array.isArray(value) ? Object.getOwnPropertyDescriptor(value,'length').value : typedLength.call(value);
   if (length > limit) throw new RangeError('JSON length limit exceeded');
   const bytes = new Uint8Array(length);
@@ -56,8 +67,7 @@ function jsonText(value,tick) {
     if (!Number.isInteger(byte) || byte < 0 || byte > 255) invalid('Invalid JSON byte');
     bytes[i] = byte;
   }
-  try { return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes); }
-  catch { invalid('Invalid UTF-8 JSON text'); }
+  return bytes;
 }
 
 function parseJson(text) {
@@ -94,6 +104,7 @@ function exactNumber(text,type) {
 // whitespace, number spellings, escapes and repeated property names.
 function parseTree(text,tick) {
   parseJson(text);
+  let codec;
   const token = /\s*("(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s,}\]]+)/y;
   let disposed = false, current, start;
   function next() {
@@ -161,6 +172,20 @@ function parseTree(text,tick) {
           return value === null ? '' : value === true ? 'True' : value === false ? 'False' : value;
         },
         GetString() { expect(kind === 7 ? 7 : 3); return value; },
+        GetBytesFromBase64() {
+          expect(JsonValueKind.String);
+          return (codec ??= byteCodec(tick)).FromBase64String(value);
+        },
+        TryGetBytesFromBase64(ref) {
+          expect(JsonValueKind.String);
+          let bytes = null;
+          try { bytes = (codec ??= byteCodec(tick)).FromBase64String(value); }
+          catch (error) {
+            if (!(error instanceof Thrown && error.value.Name === 'FormatException')) throw error;
+          }
+          output(ref,bytes);
+          return bytes !== null;
+        },
         ValueEquals(other) { expect(kind === 7 ? 7 : 3); return value === other; },
         GetBoolean() { expect(kind === 6 ? 6 : 5); return value; },
         GetArrayLength() { expect(2); return items.length; },
@@ -234,7 +259,9 @@ function propertyName(field,options) {
   return field.jsonName ?? (options?.PropertyNamingPolicy ? camelCase(field.name) : field.name);
 }
 
-export function json({tick, scriptType, lookupType, construct, member}) {
+export function json(context) {
+  const {tick,scriptType,lookupType,construct,member} = context;
+  const {ToBase64String,FromBase64String} = byteCodec(tick);
   const schemas = new WeakMap();
   const serializerOptions = new WeakSet();
   function JsonSerializerOptions(source) {
@@ -274,7 +301,7 @@ export function json({tick, scriptType, lookupType, construct, member}) {
 
   // Build JSON only from C# properties and scalar data. JSON.stringify on
   // arbitrary host objects could invoke toJSON or expose non-script state.
-  function serialize(item,options) {
+  function serialize(item,options,declared) {
     validateOptions(options);
     const parts = [], stack = new Set();
     const pretty = options?.WriteIndented === true;
@@ -293,7 +320,7 @@ export function json({tick, scriptType, lookupType, construct, member}) {
       if (pretty && !first) append('\n' + '  '.repeat(stack.size - 1));
       append(end);
     }
-    function visit(value) {
+    function visit(value,type) {
       tick();
       if (typeof value === 'string') {
         append(quote(value));
@@ -312,6 +339,15 @@ export function json({tick, scriptType, lookupType, construct, member}) {
       if (value === null || typeof value === 'boolean' || Number.isFinite(value)) {
         append(JSON.stringify(value));
         return;
+      }
+      if (Array.isArray(value) || value instanceof Uint8Array) {
+        const tag = Object.getOwnPropertyDescriptor(value,arrayType)?.value;
+        if (value instanceof Uint8Array || binaryType.test(type) || typeof tag === 'string' && binaryType.test(tag)) {
+          // Use the intrinsic length for typed host buffers, even if shadowed.
+          const bytes = Array.isArray(value) ? value : copyBytes(value,tick);
+          append('"' + ToBase64String(bytes) + '"');
+          return;
+        }
       }
       if (documents.has(value)) value = value.RootElement;
       if (stack.size >= 64 || stack.has(value)) invalid('A cycle or excessive JSON depth was detected');
@@ -374,13 +410,13 @@ export function json({tick, scriptType, lookupType, construct, member}) {
           separate(first);
           first = false;
           append(quote(propertyName(info,options)) + (pretty ? ': ' : ':'));
-          visit(field);
+          visit(field,type);
         }
         finish(first,'}');
       }
       stack.delete(value);
     }
-    visit(item);
+    visit(item,declared);
     return parts.join('');
   }
 
@@ -389,6 +425,14 @@ export function json({tick, scriptType, lookupType, construct, member}) {
     if (node.kind === JsonValueKind.Null && defaultValue(type) === null &&
         (type.endsWith('?') || simple(type) !== 'JsonElement')) return null;
     type = type.replace(/\?$/,'');
+    if (binaryType.test(type)) {
+      if (node.kind !== JsonValueKind.String) invalid('Expected a Base64 string for byte[]');
+      try { return FromBase64String(node.value); }
+      catch (error) {
+        if (error instanceof Thrown && error.value.Name === 'FormatException') invalid('Invalid JSON Base64 string');
+        throw error;
+      }
+    }
     if (/^(System\.)?Nullable<.*>$/.test(type)) type = typeArguments(type)[0];
     const name = simple(type);
     if (['JsonElement','object','dynamic'].includes(name) && !type.endsWith('[]')) return node();
@@ -408,19 +452,27 @@ export function json({tick, scriptType, lookupType, construct, member}) {
     }
     if (type.endsWith('[]')) {
       if (!array) invalid('Expected an array for ' + type);
-      return node.items.map(v => bind(v,type.slice(0,-2),options));
+      const values = node.items.map(v => bind(v,type.slice(0,-2),options));
+      return Object.defineProperty(values,arrayType,{value:type});
     }
     const generic = typeArguments(type);
-    if (['List','HashSet','IEnumerable','IList'].includes(name) && generic.length === 1) {
+    if ((listTypes.has(name) || name === 'HashSet') && generic.length === 1) {
       if (!array) invalid('Expected an array for ' + type);
       const items = node.items.map(v => bind(v,generic[0],options));
-      return construct(name === 'HashSet' ? 'HashSet' : 'List',[items]);
+      if (name === 'HashSet') return construct(type,[items]);
+      // Empty lists and null items carry no runtime evidence of T.
+      // Keep the declared element type for subsequent indexer and method calls.
+      if (!context.createList) invalid('JSON lists require System.Collections.Generic');
+      const result = context.createList(items);
+      context.tag(result,'List<'+generic[0]+'>','List');
+      return result;
     }
-    if (name === 'Dictionary' && generic.length === 2) {
+    if (['Dictionary','IDictionary','IReadOnlyDictionary'].includes(name) && generic.length === 2) {
       if (array || simple(generic[0]) !== 'string')
         invalid('Expected an object with string keys');
-      const result = new Map();
+      const result = context.createDictionary?.() ?? new Map();
       for (const [key,child] of node.properties) result.set(key,bind(child,generic[1],options));
+      context.tag(result,'Dictionary<'+generic.join(',')+'>','Dictionary');
       return result;
     }
     const cls = lookupType(type);
@@ -461,13 +513,15 @@ export function json({tick, scriptType, lookupType, construct, member}) {
     return bind(parseTree(jsonText(text,tick),tick).root,type,options);
   }
 
+  function writer(convert) {
+    return withArgumentTypes((value,options)=>convert(serialize(value,options)),
+      ([type],value,options)=>convert(serialize(value,options,type)));
+  }
   const JsonSerializer = Object.freeze({
-    Serialize:serialize,
-    SerializeToDocument:(value,options)=>document(serialize(value,options),tick),
-    SerializeToElement:(value,options)=>parseTree(serialize(value,options),tick).root(),
-    SerializeToUtf8Bytes(value,options) {
-      return Array.from(new TextEncoder().encode(serialize(value,options)),v=>{tick();return v;});
-    },
+    Serialize:writer(text=>text),
+    SerializeToDocument:writer(text=>document(text,tick)),
+    SerializeToElement:writer(text=>parseTree(text,tick).root()),
+    SerializeToUtf8Bytes:writer(text=>byteArray(Array.from(new TextEncoder().encode(text),v=>{tick();return v;}))),
   });
   const JsonDocument = Object.freeze({Parse:text=>document(jsonText(text,tick),tick)});
   return {
@@ -484,7 +538,7 @@ export function json({tick, scriptType, lookupType, construct, member}) {
       if ((rawElements.has(target) || documents.has(target)) && key === 'Deserialize')
         return {get: () => options => deserialize(target,types?.[0],options),result:types?.[0]};
       if (!index && rawElements.has(target)) {
-        const results = {GetInt64:'long',GetUInt64:'ulong',GetDecimal:'decimal'};
+        const results = {GetInt64:'long',GetUInt64:'ulong',GetDecimal:'decimal',GetBytesFromBase64:'byte[]'};
         if (Object.hasOwn(results,key)) return {get:()=>target[key],result:results[key]};
       }
       if (index && rawElements.has(target)) return {get:()=>rawElements.get(target)(key)};

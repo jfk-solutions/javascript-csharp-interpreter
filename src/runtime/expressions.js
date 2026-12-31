@@ -71,7 +71,8 @@ export function expressions(p) {
 
   function stored(node,locals,expectedType,hint = {}) {
     const value = evaluate(node,locals,expectedType,hint);
-    return p.copyValue(value,hint.type);
+    const apply = p.userConversion?.(value,expectedType,'implicit',false,hint.type);
+    return apply ? apply() : p.copyValue(value,hint.type);
   }
 
   // Nullable values cross the host boundary as T or null. Use the declared
@@ -81,7 +82,7 @@ export function expressions(p) {
     if (!type.endsWith('?')) return /^(?:System\.)?Nullable<(.+)>$/.exec(type)?.[1];
     const name = type.slice(0,-1);
     const declaration = p.lookupType?.(name);
-    if (declaration?.kind === 'struct' || declaration?.kind === 'enum' || declaration?.recordStruct) return name;
+    if (declaration?.kind === 'struct' || declaration?.kind === 'union' || declaration?.kind === 'enum' || declaration?.recordStruct) return name;
     if (defaultValue(name) != null) return name;
   }
 

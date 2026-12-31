@@ -6,6 +6,7 @@ import { streamText } from './stream-text.js';
 import { binaryReader } from './binary-reader.js';
 import { binaryWriter } from './binary-writer.js';
 import { virtualFiles } from './virtual-files.js';
+import { DriveType, virtualDrives } from './drives.js';
 
 function constructorFor(name, fallback) {
   return (message, inner = null) => {
@@ -18,6 +19,7 @@ function constructorFor(name, fallback) {
 // argument always goes through the original local stream identity check.
 export function ioErrors(context = {}) {
   const memory = memoryStream(context);
+  memory.globals.DriveType = DriveType;
   const text = streamText(context).classes;
   if (context.virtualFiles !== undefined) {
     const fromStream = text.StreamReader;
@@ -29,6 +31,11 @@ export function ioErrors(context = {}) {
       ? openText(source,...args) : fromStream(source,...args);
     Object.assign(memory.classes,{DirectoryInfo,FileInfo,FileStream});
     Object.assign(memory.globals,globals);
+    if (context.virtualDrives !== undefined) {
+      const {DriveInfo,GetDrives} = virtualDrives(context,{DirectoryInfo,Path:globals.Path});
+      memory.classes.DriveInfo = DriveInfo;
+      memory.globals.DriveInfo = Object.freeze({GetDrives});
+    }
   }
   return { ...memory, classes: {
     ...memory.classes,

@@ -17,6 +17,7 @@ import { projectionType } from '../runtime/lambdas.js';
 const identity = item => item;
 const elementResults = new Set(['First','FirstOrDefault','Last','LastOrDefault',
   'Single','SingleOrDefault','ElementAt','ElementAtOrDefault']);
+const aggregates = new Set(['Sum','Average','Min','Max']);
 // A miss must not construct an operator table, even on a string or array.
 // Share the names between static Enumerable calls and extension lookup.
 const extensions = new Set([
@@ -54,6 +55,20 @@ function underlying(type) {
 
 function decimalType(type) {
   return ['decimal','Decimal','System.Decimal'].includes(underlying(type));
+}
+
+function aggregateType(operation,input) {
+  if (operation === 'Sum') {
+    // Selector overloads widen small integral values to Int32 and UInt32
+    // to Int64. Min/Max preserve the original type instead.
+    const type = simple(underlying(input));
+    const suffix = input !== underlying(input) ? '?' : '';
+    if (['sbyte','byte','short','ushort','char'].includes(type)) return 'int'+suffix;
+    if (type === 'uint') return 'long'+suffix;
+  }
+  if (operation !== 'Average' || decimalType(input) || simple(underlying(input)) === 'float')
+    return input;
+  return input !== underlying(input) ? 'double?' : 'double';
 }
 
 function integerWidth(type) {
@@ -322,7 +337,7 @@ export function linq(runtime) {
     }
     const call = {types:context.types,receiverType:context.receiverType};
     const ref = builtin ?? read(operator(value,call,key));
-    if (!builtin && elementResults.has(key)) trackResult(ref.get(),call);
+    if (!builtin && (elementResults.has(key) || aggregates.has(key))) trackResult(ref.get(),call);
     ref.result = hints => {
       call.innerType = hints[0]?.type;
       if (key === 'Contains') call.argument = hints[0];
@@ -339,9 +354,9 @@ export function linq(runtime) {
     if (key === 'Chunk' && element) return 'IEnumerable<' + element + '[]>';
     if (elementResults.has(key) || key === 'MinBy' || key === 'MaxBy')
       return element;
-    if (['Sum','Average','Min','Max'].includes(key)) {
+    if (aggregates.has(key)) {
       const selected = !hint || hint.selector === 'identity' ? element : hint.selector;
-      return key === 'Average' && !decimalType(selected) ? 'double' : selected;
+      return aggregateType(key,selected);
     }
   }
 
@@ -489,19 +504,34 @@ export function linq(runtime) {
     }
 
     function aggregate(operation, selector = identity) {
-      const output = selectorType(selector,element);
+      if (selector == null) throw error('ArgumentNullException','Missing numeric selector');
+      if (typeof selector !== 'function') throw new TypeError('Expected numeric selector');
+      const methods = element && isType?.methodGroups?.get(selector);
+      const output = methods ? isType.groupOutput(methods,[element],isType) : selectorType(selector,element);
+      const resultType = aggregateType(operation,output);
+      if (context.result && output) context.result.type = resultType;
+      const input = {};
+      const select = methods ? item => {
+        const args = [item];
+        Object.defineProperty(args,Symbol.for('csharp.hints'),{value:[{type:element,boxedType:input.type}]});
+        return runtime.call(selector,args);
+      } : selector === identity ? identity : typedLambda(selector,{declared:element,box:input});
+      const single = simple(underlying(output)) === 'float';
+      const chars = simple(underlying(output)) === 'char' && (operation === 'Sum' || operation === 'Average');
       let decimals = decimalType(output);
       let result = decimals ? decimal(0) : 0, count = 0;
       const nullable = output?.endsWith('?') || /^(?:System\.)?Nullable</.test(output);
-      const width = integerWidth(output);
+      const width = integerWidth(operation === 'Sum' ? resultType : output);
       let wide = width === 'long' || width === 'ulong' ? width : undefined;
       const checkedInt = operation === 'Sum' && width === 'int';
-      for (const item of items()) {
-        let number = normalized(selector(item));
+      for (const item of items(selector === identity ? undefined : input)) {
+        let number = normalized(select(item));
         if (number == null && nullable) continue;
+        if (chars && typeof number === 'string') number = number.charCodeAt(0);
         if (isDecimal(number)) decimals = true;
         else if (typeof number !== 'number' && typeof number !== 'bigint') throw new TypeError('Expected numeric sequence');
         else if (decimals) number = decimal(number);
+        else if (single) number = Math.fround(number);
         if (operation === 'Min' || operation === 'Max') {
           // Double.CompareTo orders NaN before all numeric values.
           const direction = operation === 'Min' ? -1 : 1;
@@ -524,8 +554,10 @@ export function linq(runtime) {
       }
       if (!count && nullable && operation !== 'Sum') return null;
       if (!count && operation !== 'Sum') throw error('InvalidOperationException','Sequence contains no elements');
-      if (operation !== 'Average') return result;
-      return decimals ? decimalOp('/',result,count) : Number(result) / count;
+      // Single aggregates accumulate in Double and round only the final
+      // result. Average divides by the number of non-null contributions.
+      if (operation === 'Average') result = decimals ? decimalOp('/',result,count) : Number(result) / count;
+      return single ? Math.fround(result) : result;
     }
 
     function join(inner, outerKey, innerKey, project, mode, comparer) {
@@ -784,7 +816,7 @@ export function linq(runtime) {
       if (!isSequence(source)) throw new TypeError('Expected a sequence');
       return operator(source,context,key)(...args);
     };
-    return elementResults.has(key) ? trackResult(fn,context) : fn;
+    return elementResults.has(key) || aggregates.has(key) ? trackResult(fn,context) : fn;
   }
   for (const key of extensions) Enumerable[key] = staticMethod(key,{});
   return { globals: { Enumerable: Object.freeze(Enumerable) }, member, index, deconstruct:generic.deconstruct };

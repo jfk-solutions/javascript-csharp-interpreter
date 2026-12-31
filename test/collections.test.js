@@ -815,6 +815,47 @@ test('Dictionary preserves boxed keys supplied by pair constructors and rejects 
   assert.equal(instance.invoke('Run'), '4/2');
 });
 
+test('boxed comparers hash once per operation and receive exact primitive types in collision buckets', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class ByType : IEqualityComparer<object> {
+      public int Calls;
+      public int GetHashCode(object value) { Calls++; return 0; }
+      public bool Equals(object a, object b) => a.GetType().Name == b.GetType().Name;
+    }
+    class Example {
+      int[] Run() {
+        var c = new ByType();
+        var d = new Dictionary<object,object>(c);
+        d.Add(1,1L);
+        d.Add(1L,1U);
+        if (d.Count != 2 || d.TryAdd(2L,"duplicate")) return null;
+        int inserted = c.Calls;
+        c.Calls = 0;
+        if (d[2L] is not uint || !d.TryGetValue(2,out var first) || first is not long) return null;
+        int reads = c.Calls;
+        c.Calls = 0;
+        if (!d.Remove(3L,out var old) || old is not uint || d.Count != 1) return null;
+        int removed = c.Calls;
+        c.Calls = 0;
+        d[4L] = 4d;
+        if (d.GetValueOrDefault(1L) is not double) return null;
+        int replaced = c.Calls;
+        c.Calls = 0;
+        var s = new HashSet<object>(c) { 1, 1L };
+        if (s.Count != 2 || !s.TryGetValue(2L,out var found) || found is not long) return null;
+        if (!s.Remove(3L) || s.Count != 1 || s.Contains(1L)) return null;
+        int setCalls = c.Calls;
+        c.Calls = 0;
+        d.Clear();
+        s.Clear();
+        if (!d.TryAdd(1L,1L) || !s.Add(2L)) return null;
+        return new[] { inserted,reads,removed,replaced,setCalls,c.Calls };
+      }
+    }`, 'Example');
+  assert.deepEqual(instance.invoke('Run'), [3,2,1,2,5,2]);
+});
+
 test('Dictionary<object,T> distinguishes equal-valued boxed keys in indexers and methods', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;

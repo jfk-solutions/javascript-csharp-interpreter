@@ -2,6 +2,88 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('histogram measurements are synchronous primitive snapshots scoped to one meter',async()=>{
+  const events = [];
+  const instance = await new CSharpInterpreter({onMeasurement:sample=>events.push(sample)}).createAsync(`
+    using System.Diagnostics.Metrics;
+    class C {
+      Meter meter = new Meter("Demo","1.0");
+      Histogram<double> latency;
+      public C() { latency = meter.CreateHistogram<double>("elapsed","ms","Elapsed time"); }
+      bool Run() {
+        latency.Record(1.25);
+        meter.CreateHistogram<System.Int64>("items").Record(9007199254740993L);
+        meter.CreateHistogram<decimal>("charge").Record(0.5m);
+        return latency.Enabled && !latency.IsObservable && latency.Meter.Version == "1.0"
+          && latency.Description == "Elapsed time" && latency.Unit == "ms"
+          && latency == meter.CreateHistogram<double>("elapsed","ms","Elapsed time");
+      }
+      bool Stop() {
+        meter.Dispose(); meter.Dispose();
+        latency.Record(99);
+        meter.CreateHistogram<int>("late").Record(10);
+        return latency.Enabled;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'),true);
+  assert.deepEqual(events,[
+    {meter:'Demo',name:'elapsed',value:1.25,unit:'ms'},
+    {meter:'Demo',name:'items',value:9007199254740993n},
+    {meter:'Demo',name:'charge',value:0.5}
+  ]);
+  assert.equal(instance.invoke('Stop'),false);
+  assert.equal(events.length,3);
+  instance.dispose();
+});
+
+test('metrics are silent by default and a disposed session disconnects retained instruments',async()=>{
+  const source = `class Test {
+    object Make() {
+      var meter = new System.Diagnostics.Metrics.Meter("App");
+      var histogram = meter.CreateHistogram<int>("jobs");
+      histogram.Record(1);
+      return histogram;
+    }
+  }`;
+  const output = [];
+  const silent = await new CSharpInterpreter({write:value=>output.push(value)}).createAsync(source);
+  assert.equal(silent.invoke('Make').Enabled,false);
+  assert.deepEqual(output,[]);
+  silent.dispose();
+  const active = await new CSharpInterpreter({onMeasurement:event=>output.push(event)}).createAsync(source);
+  const instrument = active.invoke('Make');
+  assert.equal(instrument.Enabled,true);
+  active.dispose();
+  instrument.Record(2);
+  assert.equal(instrument.Enabled,false);
+  assert.deepEqual(output,[{meter:'App',name:'jobs',value:1}]);
+});
+
+test('metrics reject unsupported instruments and avoid object coercion on the host boundary',async()=>{
+  const samples = [];
+  const instance = await new CSharpInterpreter({onMeasurement:s=>samples.push(s)}).createAsync(`
+    using System;
+    using System.Diagnostics.Metrics;
+    class Test {
+      Meter meter = new("App");
+      void BadType() { meter.CreateHistogram<uint>("unsupported"); }
+      void BadValue(dynamic v) { meter.CreateHistogram<int>("jobs").Record(v); }
+      void BadUnit(dynamic v) { meter.CreateHistogram<double>("jobs",v); }
+      void BadName(dynamic v) { var m = new Meter(v); }
+    }`);
+  assert.throws(()=>instance.invoke('BadType'),/Unsupported histogram/);
+  let touched = false;
+  const hostile = {
+    get toString() { touched = true; throw new Error('unexpected access'); },
+    get valueOf() { touched = true; throw new Error('unexpected access'); }
+  };
+  for (const method of ['BadValue','BadUnit','BadName'])
+    assert.throws(()=>instance.invoke(method,hostile),/Expected .*metric|Expected .*measurement/);
+  assert.equal(touched,false);
+  assert.deepEqual(samples,[]);
+  instance.dispose();
+});
+
 test('invariant provider for numeric conversions',async () => {
   const script = await new CSharpInterpreter().createAsync('using System.Globalization; using System;' +
     'class C { string Run(string s) => Convert.ToString(Convert.ToDouble(s,CultureInfo.InvariantCulture),CultureInfo.InvariantCulture); }');

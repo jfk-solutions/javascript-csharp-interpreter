@@ -66,6 +66,33 @@ export function threading(context) {
 
   const None = token({canCancel:false,canceled:false});
   defaultTokens.set(signal,None);
+  const links = new Set();
+  // Async iterator tokens are combined per enumeration, not per method
+  // invocation. A canceled or completed iterator must not retain its parents.
+  context.registerEnumeratorCancellation?.((argument,enumerator)=>{
+    const first = control(argument), second = control(enumerator);
+    if (!first?.canCancel) return {token:enumerator ?? None};
+    if (!second?.canCancel || argument === enumerator) return {token:argument};
+    if (first.canceled || second.canceled) return {token:token({canCancel:true,canceled:true})};
+    if (signal.aborted) throw new Error('Instance disposed');
+    if (links.size >= 256) throw new RangeError('Linked iterator token limit');
+    const source = CancellationTokenSource();
+    const value = source.Token;
+    function release() {
+      if (!links.delete(release)) return;
+      first.subscriptions.delete(cancel);
+      second.subscriptions.delete(cancel);
+      source.Dispose();
+    }
+    function cancel() {
+      try { source.Cancel(); }
+      finally { release(); }
+    }
+    links.add(release);
+    first.subscriptions.add(cancel);
+    second.subscriptions.add(cancel);
+    return {token:value,release};
+  });
   function CancellationTokenSource(delay) {
     const state = {canCancel:true,canceled:false,subscriptions:new Set()};
     const value = token(state);
@@ -170,9 +197,11 @@ export function threading(context) {
   });
   return {
     globals:{CancellationToken:Object.freeze({None}),Interlocked,Thread},
+    defaults:{CancellationToken:()=>None},
     classes:{CancellationTokenSource,AutoResetEvent,CancellationToken:(canceled = false) =>
       canceled ? token({canCancel:true,canceled:true}) : None},
     dispose() {
+      for (const release of links) release();
       for (const handle of timers) clearTimeout(handle);
       timers.clear();
     }

@@ -1,5 +1,6 @@
 import { locatedGenerator } from './locations.js';
-import { iteratorFrames, iteratorRunner } from './iterator.js';
+import { iteratorRunner } from './iterator.js';
+import { asyncElement, asyncSequence } from './async-sequence.js';
 import { Thrown } from './errors.js';
 import { simple, typeArguments } from './types.js';
 import { preserveTask, resultBoxes, taskValue } from './tasks.js';
@@ -51,13 +52,9 @@ function suspended(task,signal) {
   });
 }
 
-export function asyncBody(p, body, locals, enumerating = false) {
+export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
   if (body.iterator && !enumerating) {
-    const createFrame = iteratorFrames(p,locals);
-    // Both creation and subsequent MoveNextAsync/DisposeAsync calls can
-    // happen under a different entry than the original iterator invocation.
-    const GetAsyncEnumerator = p.bindEntry(() => asyncBody(p,body,createFrame(),true));
-    return simple(locals.result) === 'IAsyncEnumerator' ? GetAsyncEnumerator() : Object.freeze({GetAsyncEnumerator});
+    return asyncSequence(p,locals,(frame,release)=>asyncBody(p,body,frame,true,release));
   }
   const execute = p.diagnostics ? locatedGenerator(executeNode) : executeNode;
   const expression = p.diagnostics ? locatedGenerator(expressionNode) : expressionNode;
@@ -593,7 +590,8 @@ export function asyncBody(p, body, locals, enumerating = false) {
         const source = yield* expression(node.source,frame,undefined,hint);
         if (node.awaited) {
           const it = p.member(source,'GetAsyncEnumerator',{call:true}).get()();
-          const element = simple(hint.type) === 'IAsyncEnumerable' ? typeArguments(hint.type)[0] : undefined;
+          const element = asyncElement(source) ??
+            (simple(hint.type) === 'IAsyncEnumerable' ? typeArguments(hint.type)[0] : undefined);
           const restore = handlers.suspendSearch();
           let failed = false;
           try {
@@ -694,15 +692,17 @@ export function asyncBody(p, body, locals, enumerating = false) {
     const resumeIterator = iteratorRunner(p);
     let busy = false, current;
     async function advance(dispose) {
-      if (busy) throw new Error('Enumerator is already running');
+      if (busy) throw new Thrown({Name:'NotSupportedException',Message:'Enumerator is already running.'});
       busy = true;
       try {
         const step = await resumeIterator(() => drive(iterator,dispose));
+        if (step.done) releaseToken?.();
         current = step.done ? undefined : step.value.value;
         if (step.value?.boxedType) resultBoxes.set(enumerator,step.value.boxedType);
         else resultBoxes.delete(enumerator);
         if (!dispose) return !step.done;
       } catch (error) {
+        releaseToken?.();
         current = undefined;
         resultBoxes.delete(enumerator);
         if (error !== endIterator) throw error;

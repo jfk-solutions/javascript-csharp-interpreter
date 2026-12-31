@@ -241,12 +241,16 @@ export function declarations(p) {
   function unionCases(cls) {
     expect('(');
     cls.caseTypes = [];
-    cls.fields.push({name:'Value',type:'object',init:null,property:true,public:true,auto:true,static:false});
+    // The synthesized property can be null even for non-nullable cases:
+    // a default-initialized union has no payload.
+    cls.fields.push({name:'Value',type:'object?',init:null,property:true,public:true,auto:true,
+      readonly:true,static:false,modifiers:['public'],accessors:{get:{attributes:[],modifiers:[]}}});
     do {
       const caseType = type();
       cls.caseTypes.push(caseType);
       cls.methods.push({
-        name:cls.name,result:'void',static:false,params:['value'],parameters:[{name:'value',type:caseType}],
+        name:cls.name,result:'void',static:false,modifiers:['public'],
+        params:['value'],parameters:[{name:'value',type:caseType}],
         body:{kind:'expr',expr:{kind:'assign',op:'=',left:{kind:'name',name:'Value'},right:{kind:'name',name:'value'}}}
       });
     } while (take(','));
@@ -589,7 +593,10 @@ export function mergePartials(classes) {
     if (cls.attributes?.length) (first.attributes ??= []).push(...cls.attributes);
     mergeParameterDetails(first,cls);
     first.constraints.push(...cls.constraints);
-    if (cls.caseTypes) first.caseTypes = cls.caseTypes;
+    if (cls.caseTypes) {
+      if (first.caseTypes) throw new SyntaxError('Duplicate union case list for ' + cls.name);
+      first.caseTypes = cls.caseTypes;
+    }
     first.bases.push(...cls.bases);
     first.fields.push(...cls.fields);
     first.methods.push(...cls.methods);

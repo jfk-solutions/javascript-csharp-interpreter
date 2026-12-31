@@ -47,6 +47,7 @@ export function statements(p) {
       const method = p.resolveMethod(node,args,names,context?.types,p.scriptType(frame.receiver));
       if (!method) throw new TypeError('Invalid type arguments for '+node.name);
       frame.result = method.result;
+      if (method.body?.async && method.body.iterator) frame.iteratorParameters = method.parameters;
       if (context) context.type = method.result;
       bindParameters(frame,select([method],args,names,isType,p.scriptType),evaluate,declare);
       return invokeBody(method.body,frame,context);

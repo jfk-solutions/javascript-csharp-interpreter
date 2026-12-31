@@ -76,6 +76,31 @@ test('using accepts overloaded multiplication and a query returning a disposable
   assert.deepEqual(released,[0,2,6,7]);
 });
 
+test('qualified calls and indexed assignments stay distinct from qualified types and array ranks', () => {
+  const unit = new CSharpInterpreter().parse(`
+    class Sample {
+      void Run() {
+        System.Int32[,] values = new int[2,2];
+        values[0,1] += 2;
+        System.Console.WriteLine(values[0,1]);
+        System.Collections.Generic.List<int>? items = null;
+        items?.Add(1);
+        System.Array.Empty<int>();
+        var (x, y) = (1, 2);
+        extern (int, int) Pair();
+      }
+    }`);
+  const [array, write, call, list, add, generic, pair, local] = unit.classes[0].methods[0].body.items;
+  assert.equal(array.type,'System.Int32[,]');
+  assert.equal(write.expr.left.kind,'index');
+  assert.equal(call.expr.callee.name,'WriteLine');
+  assert.equal(list.type,'System.Collections.Generic.List<int>?');
+  assert.equal(add.expr.callee.name,'Add');
+  assert.equal(generic.expr.callee.name,'Empty');
+  assert.deepEqual(pair.names.map(item => item.name),['x','y']);
+  assert.deepEqual(local.modifiers,['extern']);
+});
+
 test('collection expression statements and adjacent attributed local functions are distinct', () => {
   const unit = new CSharpInterpreter().parse(`
     class Sample {

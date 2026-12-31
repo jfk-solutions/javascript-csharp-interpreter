@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from '../src/parser.js';
 
+test('nullable array patterns leave the surrounding collection conditional intact',()=>{
+  for (const pattern of ['int?[] x','int?[] { Length: 1 }','int?[,] x',
+      'int?[] and not null','string?[] x','int?[]?[] x']) {
+    const source = `class C { int[] M(bool flag,bool go,object o,int[] a,int[] b)
+      => flag ? go ? [] : o is ${pattern} ? a : b : [2]; }`;
+    assert.doesNotThrow(()=>parse(source),pattern);
+  }
+});
+
 test('lambda parameter names require escaping reserved words',()=>{
   for (const word of ['bool','int','void','base','checked','explicit','event','virtual']) {
     for (const head of [word,'('+word+')','(int '+word+')']) {

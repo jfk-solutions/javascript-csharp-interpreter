@@ -14,8 +14,8 @@ export const reservedNames = new Set((
 
 // Query words end the preceding expression only inside a clause. Testing
 // the original token also keeps escaped identifiers such as @select legal.
-export function queryKeyword(p) {
-  return p.inQuery && keywords.has(p.peek());
+export function queryKeyword(p,offset = 0) {
+  return p.inQuery && keywords.has(p.peek(offset));
 }
 
 // An explicit lambda starts a fresh declaration space. Outer variables are
@@ -60,13 +60,19 @@ export function query(p, beforeColon = 0) {
   // Its fields remain accessible, but are no longer parameter names.
   const parameters = () => names.length === 1 ? names : [];
   function clause(visible = parameters(), terminal = false) {
-    const previous = p.inQuery;
+    const previous = p.inQuery, previousColons = p.queryContext.outerColons;
     p.inQuery = true;
-    // The final select or group key can end the true arm of a conditional.
-    // Pass that context through so a trailing ?[index] stays an element access.
-    const read = () => expression(1, terminal ? beforeColon : 0);
+    // Only the final select or group key can reach an outer conditional's
+    // colon. A continuation ("into") ends that clause early, so lookahead
+    // needs to distinguish those outer colons from ones inside the clause.
+    const outerColons = terminal ? beforeColon : 0;
+    p.queryContext.outerColons = outerColons;
+    const read = () => expression(1,outerColons);
     try { return visible === null ? read() : withQueryParameters(p,visible,read); }
-    finally { p.inQuery = previous; }
+    finally {
+      p.inQuery = previous;
+      p.queryContext.outerColons = previousColons;
+    }
   }
   function rangeVariable() {
     // The query context includes the entire optional type, including type

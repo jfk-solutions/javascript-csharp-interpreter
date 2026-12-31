@@ -161,11 +161,11 @@ function referenceDeclaration(name,isType,owner) {
   const cls = isType.lookupType?.(name,owner);
   if (cls && !cls.recordStruct && ['class','record','interface'].includes(cls.kind)) return cls;
 }
-function valueType(name,isType) {
+export function valueType(name,isType) {
   if (!name || /\]\??$/.test(name)) return false;
   if (valueTypes.has(simple(name)) || name.startsWith('(')) return true;
   const cls = isType.lookupType?.(name);
-  return cls?.kind === 'struct' || cls?.kind === 'enum' || !!cls?.recordStruct;
+  return cls?.kind === 'struct' || cls?.kind === 'union' || cls?.kind === 'enum' || !!cls?.recordStruct;
 }
 
 function argumentType(value,declared,scriptType,isType) {
@@ -181,7 +181,7 @@ function argumentType(value,declared,scriptType,isType) {
 
 // Explicit lambda parameters and explicit return types require identity,
 // unlike the implicit conversions permitted for values returned by the body.
-function lambdaRank(lambda,signature,isType,owner) {
+function lambdaRank(lambda,signature,isType,owner,locals) {
   const {args,result,modifiers} = signature;
   if (lambda.omittedParameters) {
     if (modifiers?.includes('out')) return;
@@ -192,7 +192,7 @@ function lambdaRank(lambda,signature,isType,owner) {
     const mode = lambda.modifiers?.[i] ?? null;
     if (!lambda.omittedParameters && mode !== (modifiers?.[i] ?? null) && mode !== 'params') return;
   }
-  const output = lambdaOutput(lambda,args,isType.tick,owner,isType);
+  const output = lambdaOutput(lambda,args,isType.tick,owner,isType,locals);
   if (!output) return 1;
   const source = bindingType(output), target = bindingType(result);
   if (source === target) return 0;
@@ -268,6 +268,7 @@ function conversion(value,source,target,type,isType,hint,nullableSource,nullable
   // A concrete script conversion target must not fall through as an erased
   // alias. An explicit-only operator is inapplicable at an ordinary call.
   const destination = isType.userConversion && isType.lookupType?.(target);
+  if (destination?.kind === 'union') return;
   if (destination?.methods) {
     const convertsToTarget = m=>/^(?:implicit|explicit) operator /.test(m.name) && bindingType(m.result) === type;
     if (destination.methods.some(convertsToTarget) ||
@@ -348,7 +349,7 @@ export function candidate(method,args,names,isType,scriptType) {
     if (byRef && source && (source !== type || nullableSource !== nullableTarget)) return;
     const definition = byRef ? undefined : referenceDeclaration(target,isType,method.lexical);
     const signature = !byRef && hint?.lambda && delegateSignature(target,isType.lookupType,method.lexical);
-    let rank = byRef ? 0 : signature ? lambdaRank(hint.lambda,signature,isType,hint.lambdaOwner)
+    let rank = byRef ? 0 : signature ? lambdaRank(hint.lambda,signature,isType,hint.lambdaOwner,isType.lambdaLocals?.(value))
       : conversion(value,source,target,type,isType,hint,nullableSource,nullableTarget,definition);
     if (rank == null) {
       if (signature) return;

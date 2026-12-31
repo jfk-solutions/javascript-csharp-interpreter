@@ -4,6 +4,20 @@ import { parse } from '../src/parser.js';
 import { loadNamespaces } from '../src/clr/index.js';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('SslProtocols flags load by using or qualified name without a transport',async()=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System.Security.Authentication;
+    class Settings {
+      public int Flags() => (int)(SslProtocols.Tls12 | SslProtocols.Tls13);
+    }`, 'Settings');
+  try { assert.equal(app.invoke('Flags'),15360); }
+  finally { app.dispose(); }
+  const qualified = await new CSharpInterpreter().createAsync(
+    'class C { public int Read() => (int)System.Security.Authentication.SslProtocols.Tls12; }','C');
+  try { assert.equal(qualified.invoke('Read'),3072); }
+  finally { qualified.dispose(); }
+});
+
 test('script namespaces augment core and optional CLR namespaces', async () => {
   const app = await new CSharpInterpreter().createAsync(`
     namespace System.Net.Tools { class Label { public static string Text => "a#"; } }

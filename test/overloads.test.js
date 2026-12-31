@@ -7,6 +7,73 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('lambda inference follows nested DTO declarations across files without running getters',t=>{
+  const script = new CSharpInterpreter().create([
+    {path:'Data.cs',source:`
+      namespace Data;
+      public record Detail(long Width);
+      public class Holder<T> { public T Value => throw new Exception(); }
+      public class Row : Holder<Detail> { public uint Count; }
+    `},
+    {path:'Fields.cs',source:'partial class Sample { Data.Row Current => throw new Exception(); int width; }'},
+    {path:'Read.cs',source:`
+      using Data;
+      partial class Sample {
+        string Kind<T,R>(T input, Func<T,R> select) => typeof(R).Name;
+        string ByField() => Kind(1, n => Current.Value.Width);
+        string Run() {
+          var row = new Row();
+          short width = 2;
+          return ByField() + Kind(row, x => x.Count) + Kind(row, x => x.Value.Width)
+               + Kind(1, n => width) + Kind(1, n => this.width) + Kind(1, n => { var Current = 3M; return Current; });
+        }
+      }
+    `}
+  ],'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int64UInt32Int64Int16Int32Decimal');
+});
+
+test('empty LINQ projections preserve field, property, anonymous and nullable result types',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Detail { public long Width => throw new Exception(); }
+    class Row { public Detail Item; public uint Count; }
+    class Sample {
+      Row Current => throw new Exception();
+      string Run() {
+        var empty = new Row[0];
+        var a = empty.Select(x => x.Item.Width).ToArray();
+        var b = empty.Select(x => new { Total = x.Count }).Select(x => x.Total).ToArray();
+        var c = empty.Select(x => Current.Item.Width).ToArray();
+        var d = new int?[0].Select(x => x.HasValue ? x.Value : x.GetValueOrDefault()).ToArray();
+        return $"{a.GetType().Name} {b.GetType().Name} {c.GetType().Name} {d.GetType().Name}";
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int64[] UInt32[] Int64[] Int32[]');
+});
+
+test('lambda members respect hidden base fields and static declarations without initialization',t=>{
+  const script = create(`
+    class Parent { public long Code; }
+    class Child : Parent { public new string Code; }
+    static class Config {
+      static Config() { Missing(); }
+      public static Child Record => throw new Exception();
+    }
+    string Kind<T,R>(T input, Func<T,R> select) => typeof(R).Name;
+    string Run() {
+      Parent item = new Child();
+      return Kind(item, x => x.Code) + Kind(new Child(), x => x.Code)
+           + Kind(1, n => Config.Record.Code);
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int64StringString');
+});
+
 test('lambda inference resolves ref, in and out overloads without accessing storage',t=>{
   const script = create(`
     int calls;

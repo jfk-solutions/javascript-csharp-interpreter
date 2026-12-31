@@ -53,6 +53,7 @@ export const DateTime = {
   get Today() { return dateParts(new Date()).Date; },
   get MinValue() { return newDate(0); },
   get MaxValue() { return newDate(maxDateTicks); },
+  IsLeapYear:year=>DateTime.DaysInMonth(year,2) === 29,
   DaysInMonth(year, month) {
     if (!Number.isInteger(year) || !Number.isInteger(month) || year < 1 || year > 9999 || month < 1 || month > 12)
       throw new RangeError('Invalid month or year');
@@ -166,6 +167,23 @@ function dateParts(date) {
 
 export function dateMember(date, key) {
   if (key === 'Ticks') return compact(dateTicks(date));
+  if (key === 'TimeOfDay') return fromTicks(dateTicks(date)%864000000000n);
+  if (key === 'Microsecond') return Math.floor(fraction(date)/10);
+  if (key === 'Nanosecond') return fraction(date)%10*100;
+  if (key === 'DayOfYear') {
+    const p = dateParts(date);
+    let days = p.Day;
+    for (let m=1;m<p.Month;m++) days += DateTime.DaysInMonth(p.Year,m);
+    return days;
+  }
+  if (key === 'AddYears') return count=>{
+    if (!Number.isInteger(count)) throw new TypeError('Expected year count');
+    return dateMember(date,'AddMonths')(count*12);
+  };
+  if (key === 'ToLongDateString') return ()=>formatDate(date,'D');
+  if (key === 'ToShortDateString') return ()=>formatDate(date,'d');
+  if (key === 'ToLongTimeString') return ()=>formatDate(date,'T');
+  if (key === 'ToShortTimeString') return ()=>formatDate(date,'t');
   if (key === 'ToUniversalTime') return () => withFraction(asUtc(new Date(Date.prototype.getTime.call(date))), fraction(date));
   if (key === 'ToLocalTime') return () => withFraction(new Date(unspecified.has(date) ? wallMs(date) : Date.prototype.getTime.call(date)), fraction(date));
   if (key === 'AddTicks') return ticks => shift(date, ticks);
@@ -191,20 +209,77 @@ export function dateMember(date, key) {
   if (Object.hasOwn(parts, key)) return parts[key];
 }
 
-function monthNames(provider) {
-  if (!provider || !Object.hasOwn(provider,'Name') || !provider.Name) return months;
-  const locale = provider.Name;
-  if (typeof locale !== 'string' || locale.length > 64) invalid();
-  const formatter = new Intl.DateTimeFormat(locale, {month:'long', calendar:'gregory', timeZone:'UTC'});
-  return months.map((_, i) => formatter.format(Date.UTC(2024, i, 1)));
+const weekdays = 'Sunday Monday Tuesday Wednesday Thursday Friday Saturday'.split(' ');
+function labels(locale,token) {
+  const month = token[0]==='M', short = token.length===3;
+  const names = month ? months : weekdays;
+  if (!locale) return short ? names.map(name=>name.slice(0,3)) : names;
+  const formatter = new Intl.DateTimeFormat(locale, {
+    [month?'month':'weekday']:short?'short':'long',calendar:'gregory',timeZone:'UTC'
+  });
+  return names.map((_,i)=>formatter.format(Date.UTC(2023,month?i:0,month?1:i+1)));
+}
+
+// Standard patterns expand to the same custom tokens used for exact parsing.
+// Keep separators deterministic for invariant dates, independently of the OS.
+function datePattern(spec,provider) {
+  if (typeof spec !== 'string' || spec.length>1024) invalid();
+  const locale = provider && Object.getOwnPropertyDescriptor(provider,'Name')?.value || '';
+  if (typeof locale!=='string' || locale.length>64) invalid();
+  const german = /^de(?:-|$)/i.test(locale), us = /^en-US$/i.test(locale);
+  const day = german ? 'dd.MM.yyyy' : us ? 'M/d/yyyy' : /^en-GB$/i.test(locale) ? 'dd/MM/yyyy' : 'MM/dd/yyyy';
+  const long = german ? 'dddd, d. MMMM yyyy' : us ? 'dddd, MMMM d, yyyy' : 'dddd, dd MMMM yyyy';
+  const time = us ? 'h:mm tt' : 'HH:mm', seconds = us ? 'h:mm:ss tt' : 'HH:mm:ss';
+  const standard = {
+    d:day,D:long,t:time,T:seconds,g:day+' '+time,G:day+' '+seconds,
+    f:long+' '+time,F:long+' '+seconds,s:'yyyy-MM-ddTHH:mm:ss',
+    u:"yyyy-MM-dd HH:mm:ss'Z'",o:'yyyy-MM-ddTHH:mm:ss.fffffffK',O:'yyyy-MM-ddTHH:mm:ss.fffffffK',
+    y:'MMMM yyyy',Y:'MMMM yyyy',m:german?'d. MMMM':'MMMM dd',M:german?'d. MMMM':'MMMM dd'
+  };
+  if (spec.length===1 && !Object.hasOwn(standard,spec)) invalid();
+  return {locale,pattern:spec.length===1 ? standard[spec] : spec || standard.G,separator:german?'.':'/'};
+}
+
+function* patternParts({pattern,separator}) {
+  for (let i=0;i<pattern.length;) {
+    let ch = pattern[i++];
+    if (ch==="'" || ch==='"') {
+      let literal = '';
+      while (i<pattern.length && pattern[i]!==ch) {
+        if (pattern[i]==='\\') i++;
+        if (i===pattern.length) invalid();
+        literal += pattern[i++];
+      }
+      if (pattern[i++]!==ch) invalid();
+      yield {literal};
+    } else if (ch==='\\') {
+      if (i===pattern.length) invalid();
+      yield {literal:pattern[i++]};
+    } else {
+      const single = ch==='%';
+      if (single) {
+        if (i===pattern.length || pattern[i]==='%') invalid();
+        ch = pattern[i++];
+      }
+      if (!'yMdHhmsfFtzK'.includes(ch)) {
+        yield {literal:ch==='/' ? separator : ch};
+        continue;
+      }
+      const start = i-1;
+      if (!single) while (pattern[i]===ch) i++;
+      const token = pattern.slice(start,i);
+      if ((ch==='f' || ch==='F') && token.length>7) invalid();
+      yield {token};
+    }
+  }
 }
 
 export function formatDate(date, spec, provider) {
   if (typeof spec !== 'string') spec = '';
   if (spec.length > 1024) throw new RangeError('Format string limit');
   const p = dateParts(date);
-  if (spec === 'o' || spec === 'O') spec = 'yyyy-MM-ddTHH:mm:ss.fffffffK';
-  const offset = -Date.prototype.getTimezoneOffset.call(date);
+  const pattern = datePattern(spec,provider);
+  const offset = utc.has(date) ? 0 : -Date.prototype.getTimezoneOffset.call(date);
   const zone = utc.has(date) ? 'Z' : unspecified.has(date) ? '' :
     (offset < 0 ? '-' : '+') + pad(Math.floor(Math.abs(offset) / 60)) + ':' + pad(Math.abs(offset) % 60);
   const decimal = pad(p.Millisecond * 10000 + fraction(date), 7);
@@ -212,10 +287,28 @@ export function formatDate(date, spec, provider) {
     yyyy: pad(p.Year, 4), yy: pad(p.Year % 100), MM: pad(p.Month), M: p.Month, dd: pad(p.Day), d: p.Day,
     HH: pad(p.Hour), H: p.Hour, hh: pad(p.Hour % 12 || 12), h: p.Hour % 12 || 12,
     mm: pad(p.Minute), m: p.Minute, ss: pad(p.Second), s: p.Second, fff: pad(p.Millisecond, 3),
-    tt: p.Hour >= 12 ? 'PM' : 'AM', K: zone, MMMM: monthNames(provider)[p.Month - 1],
+    tt: p.Hour >= 12 ? 'PM' : 'AM',t:p.Hour>=12?'P':'A',K:zone,
+    y:p.Year%100,yyy:pad(p.Year,3)
   };
-  return (spec || 'MM/dd/yyyy HH:mm:ss').replace(/'[^']*'|yyyy|yy|MMMM|MM?|dd?|HH?|hh?|mm?|ss?|f{1,7}|tt|K/g, t =>
-    t.startsWith("'") ? t.slice(1,-1) : t.startsWith('f') ? decimal.slice(0,t.length) : tokens[t]);
+  let result = '';
+  for (const {token,literal} of patternParts(pattern)) {
+    if (literal!==undefined) result += literal;
+    else if (token[0]==='f' || token[0]==='F') {
+      const part = decimal.slice(0,token.length);
+      const digits = token[0]==='F' ? part.replace(/0+$/,'') : part;
+      if (!digits && result.endsWith('.')) result = result.slice(0,-1);
+      result += digits;
+    } else if (token[0]==='z') {
+      result += (offset<0?'-':'+')+pad(Math.floor(Math.abs(offset)/60),token.length===1?1:2);
+      if (token.length>=3) result += ':'+pad(Math.abs(offset)%60);
+    } else if (token.length>=3 && (token[0]==='M' || token[0]==='d')) {
+      tokens[token] ??= labels(pattern.locale,token)[token[0]==='M'?p.Month-1:p.DayOfWeek];
+      result += tokens[token];
+    } else if (token[0]==='y' && token.length>4) result += pad(p.Year,token.length);
+    else if (Object.hasOwn(tokens,token)) result += tokens[token];
+    else invalid();
+  }
+  return result;
 }
 
 function wallMs(date) {
@@ -286,22 +379,94 @@ export function formatTimeSpan(value, spec) {
     t.startsWith('\\') ? t.slice(1) : t.startsWith('f') ? fraction.slice(0, t.length) : fields[t]);
 }
 
+function readExact(value,spec,provider) {
+  const pattern = datePattern(spec,provider);
+  const parts = [...patternParts(pattern)];
+  let at = 0, y, m, d, h = 0, min = 0, sec = 0, digits = '', zone, weekday, pm, clock12 = false;
+  function number(low,high) {
+    const start = at;
+    while (at-start<high && at<value.length && value[at]>='0' && value[at]<='9') at++;
+    if (at-start<low) invalid();
+    return value.slice(start,at);
+  }
+  for (let i=0;i<parts.length;i++) {
+    const {token,literal} = parts[i];
+    if (literal!==undefined) {
+      if (value.startsWith(literal,at)) at += literal.length;
+      else if (literal!=='.' || parts[i+1]?.token?.[0]!=='F') invalid();
+      continue;
+    }
+    const size = token.length, c = token[0];
+    if (size>=3 && (c==='M' || c==='d')) {
+      const names = labels(pattern.locale,token);
+      const index = names.findIndex(name=>value.slice(at,at+name.length).toUpperCase()===name.toUpperCase());
+      if (index<0) invalid();
+      at += names[index].length;
+      if (c==='M') m = index+1;
+      else weekday = index;
+    } else if (c==='t') {
+      const marker = value.slice(at,at+size).toUpperCase();
+      pm = marker==='PM'.slice(0,size);
+      if (!pm && marker!=='AM'.slice(0,size)) invalid();
+      at += size;
+    } else if (c==='K' || c==='z') {
+      const match = /^(Z|[+-]\d\d:\d\d)/.exec(value.slice(at));
+      if (match) { zone = match[1]; at += zone.length; }
+      if (c==='z' && (!match || zone==='Z')) invalid();
+    } else if (c==='f' || c==='F') digits = number(c==='f'?size:0,size);
+    else {
+      const n = Number(number(size,Math.max(2,size)));
+      switch(c) {
+        case 'y': y = size<=2 ? n+(n<50?2000:1900) : n; break;
+        case 'M': m = n; break;
+        case 'd': d = n; break;
+        case 'h': clock12 = true; h = n; break;
+        case 'H': h = n; break;
+        case 'm': min = n; break;
+        case 's': sec = n; break;
+        default: invalid();
+      }
+    }
+  }
+  if (at!==value.length) invalid();
+  if (clock12) {
+    if (h<1 || h>12) invalid();
+    h = h%12+(pm?12:0);
+  } else if (pm!==undefined && pm!==(h>=12)) invalid();
+  if (y===undefined) {
+    const today = new Date();
+    y = today.getFullYear();
+    if (d===undefined && m===undefined) { m = today.getMonth()+1; d = today.getDate(); }
+  }
+  return [null,y,m??1,d??1,h,min,sec,digits,zone,weekday];
+}
+
 function parseDate(value, spec, styles = 0, provider) {
   if (typeof value !== 'string' || value.length > 256) invalid();
-  if (spec != null && typeof spec !== 'string') invalid();
-  let s = spec ? value : value.trim();
-  if (spec === 'MMMM yyyy') {
-    const month = monthNames(provider).findIndex(name => name.toUpperCase() === s.slice(0, -5).toUpperCase()) + 1;
-    if (!month || !/ \d{4}$/.test(s)) invalid();
-    return newDate(Number(s.slice(-4)), month, 1);
+  if (!Number.isInteger(styles)) invalid();
+  if (Array.isArray(spec)) {
+    if (spec.length>32) invalid();
+    for (let i=0;i<spec.length;i++) {
+      const format = Object.getOwnPropertyDescriptor(spec,i)?.value;
+      if (typeof format!=='string') invalid();
+      try { return parseDate(value,format,styles,provider); }
+      catch (error) { if (!(error instanceof Thrown) || error.value.Name!=='FormatException') throw error; }
+    }
+    invalid();
   }
-  if (spec === 'dd-MM-yyyy HH:mm:ss.fff')
-    s = s.replace(/^(\d\d)-(\d\d)-(\d{4}) /, '$3-$2-$1 ');
-  else if (spec === 'yyyyMMdd') s = s.replace(/^(\d{4})(\d\d)(\d\d)$/, '$1-$2-$3');
-  else if (!spec) s = s.replace(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/, '$3-$1-$2');
-  const match = /^(\d{4})-(\d\d?)-(\d\d?)(?:[ T](\d\d?):(\d\d)(?::(\d\d)(?:\.(\d{1,7}))?)?(Z|[+-]\d\d:\d\d)?)?$/.exec(s);
+  if (spec != null && (typeof spec !== 'string' || !spec)) invalid();
+  let match;
+  if (spec) match = readExact(value,spec,provider);
+  else {
+    const locale = datePattern('',provider).locale;
+    if (/^en-US$/i.test(locale) && / [ap]m$/i.test(value.trim()))
+      return parseDate(value.trim(),['G','g'],styles,provider);
+    const s = value.trim().replace(/^(\d{1,2})([/.])(\d{1,2})\2(\d{4})/,
+      /^(de|en-GB)(-|$)/i.test(locale)?'$4-$3-$1':'$4-$1-$3');
+    match = /^(\d{4})-(\d\d?)-(\d\d?)(?:[ T](\d\d?):(\d\d)(?::(\d\d)(?:\.(\d{1,7}))?)?(Z|[+-]\d\d:\d\d)?)?$/.exec(s);
+  }
   if (!match) invalid();
-  const [,y,m,d,h='0',min='0',sec='0',digits='',zone] = match;
+  const [,y,m,d,h='0',min='0',sec='0',digits='',zone,weekday] = match;
   const ticks = Number(digits.padEnd(7, '0'));
   let date;
   try {
@@ -310,13 +475,13 @@ function parseDate(value, spec, styles = 0, provider) {
     if (!(error instanceof RangeError)) throw error;
     invalid();
   }
+  if (weekday!==undefined && dateParts(date).DayOfWeek!==weekday) invalid();
   if (zone && zone !== 'Z') {
     const minutes = Number(zone.slice(4)), offset = Number(zone.slice(1,3)) * 60 + minutes;
     if (offset > 14 * 60 || minutes > 59) invalid();
     date = new Date(date.getTime() - (zone[0] === '-' ? -1 : 1) * offset * 60000);
   } else if (zone && !(styles & 128)) date = new Date(date.getTime());
   withFraction(date, ticks % 10000);
-  if (spec && formatDate(date, spec) !== value) invalid();
   return date;
 }
 

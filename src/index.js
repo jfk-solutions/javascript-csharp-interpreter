@@ -43,8 +43,11 @@ function captureFiles(entries) {
 export class CSharpInterpreter {
   constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
     hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
-    diagnostics = false, httpTransport, networkInterfaces, virtualFiles, virtualWorkingDirectory } = {}) {
+    diagnostics = false, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives, virtualWorkingDirectory } = {}) {
     this.virtualFiles = captureFiles(virtualFiles);
+    if (virtualDrives !== undefined && virtualFiles === undefined)
+      throw new TypeError('Virtual drives require virtualFiles');
+    this.virtualDrives = captureFiles(virtualDrives);
     if (virtualWorkingDirectory !== undefined && (virtualFiles === undefined ||
         typeof virtualWorkingDirectory !== 'string' || !/^[\\/]/.test(virtualWorkingDirectory)))
       throw new TypeError('Expected virtualFiles and an absolute virtual working directory');
@@ -52,6 +55,9 @@ export class CSharpInterpreter {
     this.networkInterfaces = captureNetworkInterfaces(networkInterfaces);
     if (httpTransport !== undefined && typeof httpTransport !== 'function') throw new TypeError('Expected an HTTP transport callback');
     this.httpTransport = httpTransport;
+    if (onMeasurement !== undefined && typeof onMeasurement !== 'function')
+      throw new TypeError('Expected a measurement callback');
+    this.onMeasurement = onMeasurement;
     this.diagnostics = diagnostics === true;
     this.hostScalarTypes = hostScalarTypes;
     this.hostTypes = hostTypes;

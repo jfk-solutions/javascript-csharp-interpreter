@@ -15,6 +15,47 @@ async function example(t,body,types = '') {
   return instance;
 }
 
+test('JSON DTOs retain nullable element types after empty and populated collection reads',async t=>{
+  const script = await example(t,`
+    string Edit(string input) {
+      var model = JsonSerializer.Deserialize<Model>(input);
+      model.Values.Add(0);
+      if (model.Values[0].HasValue != (model.Values.Count == 1)) return "list";
+      if (model.History[0].HasValue || model.History[1].GetValueOrDefault() != 5) return "array";
+      var options = new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault };
+      return JsonSerializer.Serialize(model,options);
+    }
+    string Read(string input) => JsonSerializer.Serialize(JsonSerializer.Deserialize<Model>(input));
+  `,`
+    class Model {
+      public List<int?>? Values { get; set; } = new List<int?> { 4 };
+      public int?[] History { get; set; }
+      public IReadOnlyList<string?> Labels { get; set; }
+      public int? Score { get; set; }
+    }
+  `);
+  assert.equal(script.invoke('Edit','{"Values":[],"History":[null,5],"Labels":[],"Score":0}'),
+    '{"Values":[0],"History":[null,5],"Labels":[],"Score":0}');
+  assert.equal(script.invoke('Edit','{"Values":[null],"History":[null,5],"Labels":[null],"Score":null}'),
+    '{"Values":[null,0],"History":[null,5],"Labels":[null]}');
+  assert.equal(script.invoke('Read','{}'),'{"Values":[4],"History":null,"Labels":null,"Score":null}');
+  assert.equal(script.invoke('Read','{"Values":null}'),'{"Values":null,"History":null,"Labels":null,"Score":null}');
+});
+
+test('JSON dictionaries retain nullable values when read and modified',async t=>{
+  const script = await example(t,`
+    string Edit(string input) {
+      var map = JsonSerializer.Deserialize<Dictionary<string,int?>>(input);
+      if (map["missing"].HasValue || map["value"].GetValueOrDefault() != 5) return "values";
+      map["missing"] = 0;
+      return JsonSerializer.Serialize(map);
+    }
+    string Read(string input) => JsonSerializer.Serialize(JsonSerializer.Deserialize<IReadOnlyDictionary<string,int?>>(input));
+  `);
+  assert.equal(script.invoke('Edit','{"missing":null,"value":5}'),'{"missing":0,"value":5}');
+  assert.equal(script.invoke('Read','{}'),'{}');
+});
+
 test('JSON naming policies apply to typed input, anonymous output and dictionary keys independently',async t=>{
   const script = await example(t,`
     string Convert(string input) {
@@ -108,6 +149,59 @@ test('object arrays and string-key dictionaries preserve JSON elements and null 
   assert.equal(script.invoke('Dictionary',map),map);
   assert.equal(script.invoke('Indent','{"values": [18446744073709551615, 1.200]}'),
     '{\n  "values": [\n    18446744073709551615,\n    1.200\n  ]\n}');
+});
+
+test('JSON byte arrays round trip as Base64 while byte lists remain numeric',async t=>{
+  const script = await example(t,`
+    string Edit(string input) {
+      var packet = JsonSerializer.Deserialize<Packet>(input);
+      if (packet.Data.Length != 3 || packet.Data[1] != 128) return "decode";
+      packet.Data[0] = 248;
+      return JsonSerializer.Serialize(packet);
+    }
+    string Raw(byte[] bytes) => JsonSerializer.Serialize(bytes);
+    string Host(object bytes) => JsonSerializer.Serialize(bytes);
+    string Binary() => JsonSerializer.Serialize(JsonSerializer.SerializeToUtf8Bytes(42));
+    string Read(string text) {
+      try { return JsonSerializer.Serialize(JsonSerializer.Deserialize<byte[]>(text)); }
+      catch (JsonException) { return "invalid"; }
+    }
+  `,`
+    class Packet {
+      public System.Byte[] Data {get;set;}
+      public byte[]? Empty {get;set;}
+      public List<byte> Values {get;set;}
+    }
+  `);
+  assert.equal(script.invoke('Edit','{"Data":"AID/","Empty":"","Values":[0,128,255]}'),
+    '{"Data":"+ID/","Empty":"","Values":[0,128,255]}');
+  assert.equal(script.invoke('Binary'),'"NDI="');
+  assert.equal(script.invoke('Raw',[255]),'"/w=="');
+  assert.equal(script.invoke('Read','null'),'null');
+  assert.equal(script.invoke('Read','" A Q I = "'),'"AQI="');
+  for (const bad of ['"////="','"AA?="','[1,2]','true']) assert.equal(script.invoke('Read',bad),'invalid');
+  let touched = false;
+  const typed = Object.defineProperty(new Uint8Array([0,255]),'length',{get(){ touched=true; return 0; }});
+  assert.equal(script.invoke('Host',typed),'"AP8="');
+  const accessor = Object.defineProperty([],0,{get(){ touched=true; return 42; }});
+  assert.throws(()=>script.invoke('Raw',accessor),/byte/i);
+  assert.equal(touched,false);
+});
+
+test('JsonElement reads checked Base64 values and rejects non-string tokens',async t=>{
+  const script = await example(t,`
+    string Read(string text) {
+      var item = JsonDocument.Parse(text).RootElement;
+      try {
+        if (!item.TryGetBytesFromBase64(out var bytes)) return bytes == null ? "invalid" : "unexpected";
+        return JsonSerializer.SerializeToElement(item.GetBytesFromBase64()).GetString();
+      } catch (InvalidOperationException) { return "kind"; }
+    }
+  `);
+  assert.equal(script.invoke('Read','"AQI="'),'AQI=');
+  assert.equal(script.invoke('Read','""'),'');
+  assert.equal(script.invoke('Read','"bad"'),'invalid');
+  assert.equal(script.invoke('Read','null'),'kind');
 });
 
 test('UTF-8 overloads reject malformed bytes and never coerce foreign inputs or policies',async t=>{

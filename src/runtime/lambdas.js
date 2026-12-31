@@ -5,6 +5,10 @@ import { simple } from './types.js';
 
 const signatures = new WeakMap();
 
+export function lambdaLocals(fn) {
+  return signatures.get(fn)?.locals;
+}
+
 // Only interpreter-created callbacks can supply projection metadata.
 export function projectionType(fn,...inputs) {
   const info = signatures.get(fn);
@@ -44,6 +48,10 @@ function signature(node,target,p,owner) {
 export function lambda(node,locals,expectedType,context,p) {
   context.lambda = node;
   context.lambdaOwner = locals.owner ?? p.scriptType(locals.receiver);
+  // A file's lexical context carries imports, while the merged declaration
+  // holds the fields and methods, including closed generic substitutions.
+  if (locals.declaring && context.lambdaOwner && !context.lambdaOwner.fields)
+    context.lambdaOwner = {...locals.declaring,usings:context.lambdaOwner.usings,sourcePath:context.lambdaOwner.sourcePath};
   const original = signature(node,expectedType,p,locals.owner);
   let lastType, lastContract;
   const body = p.bindEntry((args,types,names,call) => {

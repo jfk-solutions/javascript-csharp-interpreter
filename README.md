@@ -457,7 +457,37 @@ The callback also receives headers, an optional text body and an abort signal. I
 
 For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ id: 'demo', name: 'Virtual', networkInterfaceType: 6, operationalStatus: 1, addresses: ['192.0.2.1'] }]`. The numbers represent Ethernet and Up. Use an empty array for a machine with no adapters. Omitting the option makes discovery throw `PlatformNotSupportedException`.
 
+### Collect histogram measurements
+
+`System.Diagnostics.Metrics` forwards measurements synchronously to an optional host callback. With no callback, recording is silent. The host can group samples or send them to a dashboard.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const samples = [];
+const engine = new CSharpInterpreter({ onMeasurement: sample => samples.push(sample) });
+const app = await engine.createAsync(`
+  using System.Diagnostics.Metrics;
+  class Report {
+    public void Observe(double elapsed) {
+      using var meter = new Meter("Editor", "1.0");
+      var duration = meter.CreateHistogram<double>("render", "ms");
+      duration.Record(elapsed);
+    }
+  }`, 'Report');
+try {
+  app.invoke('Observe', 12.5);
+  console.log(samples[0]); // { meter: 'Editor', name: 'render', value: 12.5, unit: 'ms' }
+} finally {
+  app.dispose();
+}
+```
+
+Large `long` samples use `bigint` when needed. Decimal measurements convert to JavaScript numbers. Tags and automatic aggregation are unavailable.
+
 ### Boxed values
+
+C# unions such as `union Result(int, string);` behave as value types with a read-only `Value`. The default union has a null payload. The [union tests](test/expressions.test.js) illustrate case matching and boxing.
 
 The interpreter tracks primitive types in script-created `object[]` and `List<object>` containers. For example, `new object[] { 1, 1L }.OfType<long>().Count()` returns one. Unbox a value to its original type before converting it. For a boxed `long`, use `(int)(long)value`. Host callbacks still receive ordinary JavaScript values. Host-created numbers alone cannot communicate the original integer width.
 
@@ -506,6 +536,8 @@ try {
 
 Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs. The interpreter captures the iterable once. Each session gets its own index, released on disposal. There is no operating system fallback.
 
+To expose selected roots through `DriveInfo.GetDrives()`, add `virtualDrives: [['/media', 'Removable']]` alongside `virtualFiles: [['/media/report.txt', 'Ready']]`. Each root must be an existing absolute virtual directory. This option labels the directory and grants no additional access.
+
 Use `File.ReadLines` to enumerate lines lazily or `File.ReadAllLines` for a string array. `File.ReadAllBytes` returns a fresh UTF-8 byte array. `File.OpenRead` and `FileInfo.OpenRead` open independent read-only streams. Use `new StreamReader(path)`, `File.OpenText(path)` or `FileInfo.OpenText()` to read text. All these operations require mounted text content.
 
 ```js
@@ -541,6 +573,10 @@ Paths are case-sensitive. Both slash styles are accepted and output uses forward
 `Directory.CreateDirectory` returns the metadata for an existing directory. Attempting to create a missing directory raises `UnauthorizedAccessException` and leaves the tree unchanged.
 
 ### Compatibility limits
+
+Generated async iterators support `[EnumeratorCancellation]` and `WithCancellation` with up to 256 active linked registrations per session. `ConfigureAwait` does not switch synchronization contexts.
+
+`System.Text.Json` encodes `byte[]` as a Base64 string. Use `List<byte>` for numeric arrays. `System.Security.Authentication.SslProtocols` provides enum values only. Transport configuration stays with the host.
 
 Stream readers and writers accept a `MemoryStream` created in the same interpreter session. Readers also accept `new FileStream(path, FileMode.Open, FileAccess.Read)` for a mounted file with supplied text. Each handle reads UTF-8 bytes from an independent cursor. Missing files raise `FileNotFoundException`. Missing permissions raise `UnauthorizedAccessException`. Pass an encoding and `leaveOpen` set to true to reuse a stream after disposing its reader or writer. A stream holds up to 1 MiB and the normal execution budget still applies. A supplied byte array provides fixed-size backing storage. The text reader decodes the remaining buffer on first access, so the stream position can advance ahead of the characters returned.
 

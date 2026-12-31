@@ -122,12 +122,11 @@ export function patterns(p,evaluate) {
 
   function matches(pattern,value,locals,sourceType,declaredType = sourceType,cache = {}) {
     tick();
-    // Test a union's payload for case patterns, retaining the wrapper when
-    // the pattern explicitly requests the union itself or its Value property.
+    // Type and constant patterns on a declared union inspect the payload.
+    // Boxing first (object or IUnion) tests the wrapper, as do var and {}.
     const type = p.scriptType(value);
-    if (type?.kind === 'union' &&
-        (['constant','relational','list'].includes(pattern.kind) ||
-        (pattern.name && !isType(value,pattern.name,sourceType)))) {
+    if (type?.kind === 'union' && !['object','IUnion','ValueType'].includes(simple(declaredType)) &&
+        (['constant','relational','list','type'].includes(pattern.kind) || pattern.name)) {
       const payload = member(value,'Value');
       value = payload.get();
       sourceType = payload.boxedType ?? payload.type;

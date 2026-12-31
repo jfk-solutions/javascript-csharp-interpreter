@@ -10,8 +10,8 @@ import { library } from '../clr/index.js';
 import { asyncBody } from './async.js';
 import { iteratorBody } from './iterator.js';
 import { expressions } from './expressions.js';
-import { typedLambda } from './lambdas.js';
-import { lambdaCall,groupOutput } from './lambda-calls.js';
+import { typedLambda,lambdaLocals } from './lambdas.js';
+import { lambdaCall,lambdaMember,groupOutput } from './lambda-calls.js';
 import { lambdaClr } from '../clr/lambda-clr.js';
 import { statements } from './statements.js';
 import { simple, defaultValue as primitiveDefault, convert, primitiveMatch, typeArguments } from './types.js';
@@ -97,6 +97,9 @@ export function createSession(unit,options,extra,perEntry=true) {
   }
   function isType(value,name,sourceType) {
     const info = objects.get(value);
+    if (info?.chain[0].kind === 'union' &&
+        ['IUnion','System.Runtime.CompilerServices.IUnion','ValueType','System.ValueType'].includes(name))
+      return true;
     if (info && simple(name) !== 'object') {
       const desired = lookupType(name);
       if (desired) return scriptAssignable(info.chain[0],desired,lookupType);
@@ -114,7 +117,7 @@ export function createSession(unit,options,extra,perEntry=true) {
         const element = lookupType(actual.slice(0,-2));
         if (element) {
           const target = lookupType(name.slice(0,-2));
-          if (element.kind==='struct' || element.recordStruct || element.kind==='enum') return element===target;
+          if (element.kind==='struct' || element.kind==='union' || element.recordStruct || element.kind==='enum') return element===target;
           if (target) return scriptAssignable(element,target,lookupType);
         }
       }
@@ -136,14 +139,17 @@ export function createSession(unit,options,extra,perEntry=true) {
       const args = [value];
       Object.defineProperty(args,Symbol.for('csharp.hints'),{value:[{type:sourceType}]});
       return invoke(staticObject(owner),[method],args);
-    });
+    },(owner,args)=>construct(fullName(owner),args,null,undefined,owner));
   const {copyValue,structKey,clone,valueEquals} = scriptValues(objects,lookupType,coerce,tick);
   const execution = {tick,run,resume,capture,bindEntry,copyValue,structKey,valueEquals,running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     call,constructScript:cls=>construct(fullName(cls),[],null,undefined,cls),
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,httpTransport:options.httpTransport,
     networkInterfaces:options.networkInterfaces,virtualFiles:options.virtualFiles,
+    virtualDrives:options.virtualDrives,
+    onMeasurement:options.onMeasurement,
     virtualWorkingDirectory:options.virtualWorkingDirectory,
+    registerEnumeratorCancellation:link=>{ execution.linkEnumeratorTokens = link; },
     registerSleep:options.cooperativeSleep ? (thread,delay)=>{
       sleepCall = host.bind(thread.Sleep,thread);
       wait = delay;
@@ -257,6 +263,9 @@ export function createSession(unit,options,extra,perEntry=true) {
   p.resolveMethod = resolveMethod;
   isType.resolveMethod = resolveMethod;
   isType.lambdaCall = lambdaCall;
+  isType.lambdaMember = lambdaMember;
+  isType.lambdaLocals = lambdaLocals;
+  isType.fullName = fullName;
   isType.groupOutput = groupOutput;
   isType.methodGroups = new WeakMap();
   isType.lambdaClr = lambdaClr;
@@ -292,6 +301,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     frame.declaring = selection.owner ?? p.scriptType(receiver);
     frame.owner = method.lexical ?? frame.declaring;
     frame.result = method.result;
+    if (method.body?.async && method.body.iterator) frame.iteratorParameters = method.parameters;
     bind(frame,selection,evaluate,local);
     const previous = currentMethod;
     currentMethod = method.name;
@@ -498,6 +508,8 @@ export function createSession(unit,options,extra,perEntry=true) {
         if (child) return read(staticObject(generic.specialize(child,context.types,info.chain[0])));
       }
       if (key === 'GetType') return read(()=>clr.describe(info.chain[0]));
+      if (key === 'ToString' && !info.static && info.chain[0].kind==='union')
+        return read(()=>fullName(info.chain[0]));
       if (key === 'Equals' && !info.static) return read(other=>valueEquals(target,other));
     } else {
       if (key === 'GetType' && target != null && own(target,key)) return hostReference(target,key,host);
@@ -590,7 +602,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     throw new Error('Unavailable member: ' + key);
   }
 
-  const valueDeclarations = new Set(unit.classes.filter(c=>c.kind==='enum' || c.kind==='struct' || c.recordStruct).map(c=>c.name));
+  const valueDeclarations = new Set(unit.classes.filter(c=>c.kind==='enum' || c.kind==='struct' || c.kind==='union' || c.recordStruct).map(c=>c.name));
   function defaultValue(name,owner) {
     const fields = tupleFields(name);
     if (fields) return makeTuple(fields.map(field=>{
@@ -603,7 +615,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       return clr.defaults[simple(name)]?.(typeArguments(name)) ?? primitive;
     const cls = lookupType(name,owner);
     if (cls?.kind==='enum') return 0;
-    if (cls?.kind!=='struct' && !cls?.recordStruct) return null;
+    if (cls?.kind!=='struct' && cls?.kind!=='union' && !cls?.recordStruct) return null;
     if (!satisfiesConstraints(cls,cls,lookupType,tick))
       throw new TypeError('Generic constraint failed for '+fullName(cls));
     // default(T) must zero the storage even when T declares a constructor.
@@ -682,7 +694,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (cls) {
       const obj = staticObject(cls);
       if (cls.static) return obj;
-      if (!args.length && (cls.kind==='struct' || cls.recordStruct || cls.kind==='enum') &&
+      if (!args.length && (cls.kind==='struct' || cls.kind==='union' || cls.recordStruct || cls.kind==='enum') &&
           !cls.methods.some(m=>!m.static && m.name===cls.name && !m.parameters.length))
         return defaultValue(name,owner);
       const info = allocate(cls,false);

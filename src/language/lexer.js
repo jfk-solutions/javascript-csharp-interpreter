@@ -1,7 +1,7 @@
 const trivia = /[\s\u001a\u0085]+|\/\/[^\r\n\u0085\u2028\u2029]*|\/\*[\s\S]*?\*\//y;
 const newline = /[\r\n\u0085\u2028\u2029]/;
 const horizontal = /[\p{Zs}\t\v\f\u001a\ufeff]/u;
-const asciiName = /[a-zA-Z_]\w*/y;
+const plainString = /"(?!"")[^"\\\r\n\u0085\u2028\u2029]*"(?:[uU]8)?/y;
 const word = /@?(?:[_\p{L}\p{Nl}]|\\(?:u[\da-fA-F]{4}|U[\da-fA-F]{8}))(?:[_\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]|\\(?:u[\da-fA-F]{4}|U[\da-fA-F]{8}))*/uy;
 const number = /(?:0[xX](?:_*[\da-fA-F])+|0[bB](?:_*[01])+)(?:[uU][lL]?|[lL][uU]?)?|(?:\d(?:_*\d)*\.\d(?:_*\d)*|\.\d(?:_*\d)*)(?:[Ee][+-]?\d(?:_*\d)*)?[fFdDmM]?|\d(?:_*\d)*(?:[Ee][+-]?\d(?:_*\d)*[fFdDmM]?|[fFdDmM]|[uU][lL]?|[lL][uU]?)?/y;
 // Leave right-angle brackets separate so that nested generic arguments work.
@@ -20,13 +20,14 @@ function match(pattern, source, index) {
   return pattern.exec(source)?.[0];
 }
 
-function asciiSpace(code) {
-  return code === 32 || (code >= 9 && code <= 13) || code === 26;
-}
-
-function asciiLetter(code) {
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
-}
+// Most source characters are ASCII. Leave non-ASCII and ambiguous tokens
+// to the Unicode, literal and operator scanners below.
+const SPACE = 1, LETTER = 2, DIGIT = 3, SINGLE = 4;
+const ascii = new Uint8Array(128);
+for (const c of ' \t\r\n\v\f\u001a') ascii[c.charCodeAt(0)] = SPACE;
+for (const c of '_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ') ascii[c.charCodeAt(0)] = LETTER;
+for (const c of '0123456789') ascii[c.charCodeAt(0)] = DIGIT;
+for (const c of '{}()[],;~') ascii[c.charCodeAt(0)] = SINGLE;
 
 function invalid(reason, index) {
   throw new SyntaxError(reason + ' at offset ' + index);
@@ -147,6 +148,8 @@ export function tokenize(source, predefined = []) {
   for (const name of predefined) symbols.add(symbol(name, 0));
   let index = 0, sawConditional = false;
   while (index < source.length) {
+    while (index < source.length && ascii[source.charCodeAt(index)] === SPACE) index++;
+    if (index === source.length) break;
     const active = !branches.length || branches[branches.length - 1].active;
     const char = source[index];
     if (char === '#') {
@@ -249,10 +252,7 @@ export function tokenize(source, predefined = []) {
       continue;
     }
     const code = source.charCodeAt(index);
-    if (asciiSpace(code)) {
-      do { index++; } while (asciiSpace(source.charCodeAt(index)));
-      continue;
-    }
+    const kind = ascii[code];
     if (char === '/' || code >= 128) {
       const ignored = match(trivia, source, index);
       if (ignored) {
@@ -264,24 +264,35 @@ export function tokenize(source, predefined = []) {
 
     const start = index;
     let text;
-    if (asciiLetter(code)) {
+    if (kind === LETTER) {
       // Only commit the fast path if an escape or Unicode character
       // cannot continue this identifier. Both may change its spelling.
-      asciiName.lastIndex = index;
-      asciiName.test(source);
-      const end = asciiName.lastIndex;
+      let end = index + 1;
+      while (end < source.length) {
+        const next = ascii[source.charCodeAt(end)];
+        if (next !== LETTER && next !== DIGIT) break;
+        end++;
+      }
       if (end === source.length || (source.charCodeAt(end) < 128 && source[end] !== '\\'))
         text = source.slice(index, end);
-    } else if ('{}()[],;~'.includes(char)) {
+    } else if (kind === SINGLE || (char === '=' && source[index + 1] !== '=' && source[index + 1] !== '>')) {
       text = char;
+    } else if (char === '.') {
+      // Only a leading fractional digit requires the full number scanner.
+      if (index + 1 < source.length && ascii[source.charCodeAt(index + 1)] === DIGIT)
+        text = match(number, source, index);
+      else text = source[index + 1] === '.' ? '..' : '.';
     } else if (char === '"' || char === "'" || char === '$' || char === '@') {
-      const literal = scanString(source, index, 0);
-      if (literal) text = source.slice(index, literal.end);
-    } else if ((code >= 48 && code <= 57) || char === '.') {
+      if (char === '"') text = match(plainString, source, index);
+      if (!text) {
+        const literal = scanString(source, index, 0);
+        if (literal) text = source.slice(index, literal.end);
+      }
+    } else if (kind === DIGIT) {
       text = match(number, source, index);
     }
     if (text) index += text.length;
-    else if (asciiLetter(code) || code >= 128 || char === '\\' || char === '@') {
+    else if (kind === LETTER || code >= 128 || char === '\\' || char === '@') {
       const name = match(word, source, index);
       if (!name) invalid('Invalid token', index);
       // Escaped keyword spellings are identifiers, exactly like @if.

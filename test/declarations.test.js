@@ -252,6 +252,35 @@ test('C# 15 union cases, closed records and extension indexers', () => {
   assert.throws(() => parse('union Invalid();'),SyntaxError);
 });
 
+test('generic union case lists synthesize public constructors and a read-only nullable payload', () => {
+  const {classes:[,result,pair,envelope,option]} = parse(`
+    #nullable enable
+    public interface IResult { bool HasValue { get; } }
+    public partial union Result<T> : IResult where T : struct {
+      public bool HasValue => Value is not null;
+    }
+    public partial union Result<T>(T?, (int Code, string? Message), string?[]);
+    public union Pair<T,U>(T,U) where T : class? where U : unmanaged;
+    public union Envelope<T>(T,int) where T : struct, System.Runtime.CompilerServices.IUnion;
+    public union Option<T>(T, string) where T : notnull {
+      public Option() : this("empty") {}
+    }
+  `,undefined,true);
+  assert.deepEqual(result.caseTypes,['T?','(int Code,string? Message)','string?[]']);
+  assert.deepEqual(result.constraints,[{parameter:'T',types:['struct']}]);
+  assert.deepEqual(result.bases,['IResult']);
+  const payload = result.fields.find(f=>f.name === 'Value');
+  assert.equal(payload.type,'object?');
+  assert.ok(payload.public && payload.readonly && payload.accessors.get);
+  assert.equal(payload.accessors.set,undefined);
+  assert.deepEqual(result.methods.map(m=>m.parameters[0].type),result.caseTypes);
+  assert.ok(result.methods.every(m=>m.modifiers.includes('public') && m.params[0] === 'value'));
+  assert.deepEqual(pair.constraints,[{parameter:'T',types:['class?']},{parameter:'U',types:['unmanaged']}]);
+  assert.deepEqual(envelope.constraints[0].types,['struct','System.Runtime.CompilerServices.IUnion']);
+  assert.equal(option.methods.at(-1).initializer.target,'this');
+  assert.throws(()=>parse('partial union U(int); partial union U(string);'),/Duplicate union case list/);
+});
+
 test('qualified generic implementations, ref signatures and operators', () => {
   const {classes:[callback, store]} = parse(`
     extern alias Library;

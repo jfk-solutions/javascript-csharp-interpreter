@@ -4,6 +4,75 @@ import { CSharpInterpreter } from '../src/index.js';
 import { virtualFiles } from '../examples/virtual-files.js';
 import { virtualFiles as snapshot } from '../src/clr/virtual-files.js';
 
+test('virtual drives enumerate only explicit mounts and resolve roots against the same file tree',async t=>{
+  const mount = ['/share/','Network'];
+  const engine = new CSharpInterpreter({
+    virtualFiles:[['/share/a.txt','mounted'],['/private/']],
+    virtualDrives:[['/','Fixed'],mount].values(),
+    virtualWorkingDirectory:'/private'
+  });
+  mount[1] = 'Removable';
+  const app = await engine.createAsync(`
+    using System.IO;
+    class Probe {
+      string Browse() {
+        var drives = DriveInfo.GetDrives();
+        if (drives.Length != 2 || drives[0].DriveType != DriveType.Fixed) return "unexpected";
+        drives[1] = null;
+        foreach (var drive in DriveInfo.GetDrives()) {
+          if (drive.DriveType != DriveType.Network || !drive.IsReady) continue;
+          var copy = new DriveInfo(drive.RootDirectory.FullName);
+          if (!(copy is DriveInfo) || !(copy.RootDirectory is DirectoryInfo)) return "untyped";
+          return copy.Name + ":" + copy.RootDirectory.GetFiles()[0].Name;
+        }
+        return "missing";
+      }
+      bool Missing() {
+        try { new DriveInfo("/private"); }
+        catch (DirectoryNotFoundException) { return true; }
+        return false;
+      }
+      DriveInfo Root() => new DriveInfo("/");
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Browse'),'/share:a.txt');
+  assert.equal(app.invoke('Missing'),true);
+  const root = app.invoke('Root');
+  assert.equal(root.IsReady,true);
+  assert.throws(()=>{root.Name = '/other';},TypeError);
+  app.dispose();
+  assert.equal(root.IsReady,false);
+});
+
+test('drive metadata is opt-in and rejected for duplicate, missing or invalid roots',async t=>{
+  const source = `using System.IO; class App {
+    int Count() => DriveInfo.GetDrives().Length;
+    int Network() => (int)DriveType.Network;
+  }`;
+  const create = virtualDrives=>new CSharpInterpreter({virtualFiles:[['/data/']],virtualDrives}).createAsync(source);
+  assert.throws(()=>new CSharpInterpreter({virtualDrives:[]}),/virtualFiles/);
+  const disabled = await create();
+  t.after(()=>disabled.dispose());
+  assert.equal(disabled.invoke('Network'),4);
+  assert.throws(()=>disabled.invoke('Count'),/Unavailable member: DriveInfo/);
+  const empty = await create([]);
+  t.after(()=>empty.dispose());
+  assert.equal(empty.invoke('Count'),0);
+  await assert.rejects(async()=>create([['/data','Fixed'],['/data/','Network']]),/Duplicate/);
+  await assert.rejects(async()=>create([['/missing','Fixed']]),/mounted directory/);
+  await assert.rejects(async()=>create([['data','Fixed']]),/absolute/);
+  await assert.rejects(async()=>create([['/data','toString']]),/DriveType/);
+});
+
+test('drive enumeration charges each mount to the execution budget',async t=>{
+  const paths = Array.from({length:40},(_,i)=>'/drive'+i+'/');
+  const app = await new CSharpInterpreter({
+    maxSteps:25,virtualFiles:paths.map(path=>[path]),virtualDrives:paths.map(path=>[path,'Fixed'])
+  }).createAsync('using System.IO; class App { int Count()=>DriveInfo.GetDrives().Length; }');
+  t.after(()=>app.dispose());
+  assert.throws(()=>app.invoke('Count'),/step limit/i);
+});
+
 test('virtual searches match leaf names recursively and never leave the supplied tree',async t=>{
   const instance = await new CSharpInterpreter({virtualFiles:[
     ['/fonts/a.ttf'],['/fonts/sub/b.ttf'],['/fonts/sub/cc.ttf'],['/fonts/sub/c.TTF'],['/fonts/empty/']

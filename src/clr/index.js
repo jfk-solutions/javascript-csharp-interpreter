@@ -8,6 +8,8 @@ export { captureEnvironment } from './system/environment.js';
 // Literal imports allow browser bundlers to split these namespaces. A script
 // cannot supply a URL or module specifier.
 const loaders = new Map([
+  ['System.Diagnostics.Metrics', async () => (await import('./metrics.js')).metrics],
+  ['System.Security.Authentication', async () => (await import('./authentication.js')).authentication],
   ['System.IO', async () => (await import('./io-errors.js')).ioErrors],
   ['System.Net.NetworkInformation', async () => (await import('./network-information.js')).networkInformation],
   ['System.Net.Http', async () => (await import('./http.js')).http],

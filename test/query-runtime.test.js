@@ -658,3 +658,62 @@ test('grouped projections and continuations retain declared defaults after filte
     }
   `),[0,0,0,0,0,9,0,[1,0,0],[1,-1,4]]);
 });
+
+test('numeric selectors use declared nullable parameters and skip lifted null results',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      int?[] rows = { null,2,null,6 };
+      return new object[] { rows.Sum(n=>n+1),rows.Min(n=>n+1),rows.Max(n=>n+1),
+        rows.Average(n=>n+1),Enumerable.Average(rows,n=>n+1),
+        rows.Sum(n=>n.HasValue?n.Value:0),rows.Min(n=>n.GetValueOrDefault(8)),rows.Max(n=>n??9),
+        rows.Sum(n=>n.HasValue?n.Value:(int?)null),new long?[]{null,null}.Average(n=>n*2L) is null,
+        new object[]{2L,2}.Sum(x=>x is long?2L:0L) };
+    }
+  `),[10,3,7,5,5,8,2,9,8,true,2]);
+});
+
+test('empty nullable aggregates retain the nullable result type without invoking selectors',async ()=>{
+  assert.deepEqual(await report(`
+    int calls;
+    long? Read(int? n) { calls++; return n; }
+    object Run() {
+      int?[] rows = [];
+      var sum = rows.Sum(n=>Read(n));
+      var avg = Enumerable.Average(rows,n=>Read(n));
+      return new object[] { sum.HasValue,sum.Value,avg.HasValue,calls,
+        rows.Min(x=>x+1).HasValue,rows.Max(x=>x+1).HasValue,rows.Average().HasValue,
+        Enumerable.Empty<float?>().Average().HasValue,
+        Enumerable.Empty<int>().Sum(n=>n==0?(int?)null:n).HasValue,
+        Enumerable.Empty<long?>().Sum(n=>n+1L).HasValue };
+    }
+  `),[true,0,false,0,false,false,false,false,true,true]);
+});
+
+test('Single precision Sum and Average accumulate in Double and round the final result',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      float?[] values = {1f,null,2f,4f};
+      return new object[] { new float[]{0.1f,0.2f}.Sum(),values.Average().Value,
+        values.Average().Value.GetType().Name,new[]{1}.Average(n=>(float)n).GetType().Name,
+        new[]{1}.Sum(n=>(long)n+1L).GetType().Name,
+        new float[]{16777216f,1f,-16777216f}.Sum() };
+    }
+  `),[Math.fround(0.3),Math.fround(7/3),'Single','Single','Int64',1]);
+});
+
+test('sum widens narrow projections and resolves method groups before enumerating',async ()=>{
+  assert.deepEqual(await report(`
+    int calls;
+    long? Read(int n) { calls++; return n; }
+    double? Read(long n) { calls++; return n + 0.5; }
+    object Run() {
+      var rows = new[]{1,2};
+      var empty = Enumerable.Empty<int>().Sum(Read);
+      var before = calls;
+      return new object[] { empty.HasValue,empty.Value.GetType().Name,before,
+        new long[]{1}.Sum(Read).Value,rows.Sum(n=>(uint?)n).Value.GetType().Name,
+        rows.Sum(n=>(short)n).GetType().Name,rows.Min(n=>(byte)n).GetType().Name,
+        rows.Sum(n=>(uint)uint.MaxValue),calls };
+    }
+  `),[true,'Int64',0,1.5,'Int64','Int32','Byte',8589934590,1]);
+});

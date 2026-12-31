@@ -3,7 +3,7 @@ import {canonical,projection,widening} from './generics.js';
 import {scriptAssignable} from './assignability.js';
 
 const valueTypes = new Set([...widening.keys(),'bool','Guid','DateTime','DateTimeOffset','TimeSpan','DateOnly','TimeOnly','ValueTuple','KeyValuePair','Index','Range']);
-const isValue = (type,cls)=>cls ? cls.kind==='struct' || cls.kind==='enum' || cls.recordStruct :
+const isValue = (type,cls)=>cls ? cls.kind==='struct' || cls.kind==='union' || cls.kind==='enum' || cls.recordStruct :
   valueTypes.has(simple(type)) || type.startsWith('(');
 
 function constructible(type,cls) {
@@ -54,6 +54,7 @@ export function satisfiesConstraints(declaration,owner,lookupType,tick) {
       if (actual===canonical(bound) || target==='object') return true;
       if (target==='Enum') return cls?.kind==='enum';
       if (target==='ValueType') return value;
+      if (target==='IUnion' && cls?.kind==='union') return true;
       if (target==='Delegate' || target==='MulticastDelegate')
         return cls?.kind==='delegate' || ['Func','Action','Predicate','Converter'].includes(simple(actual));
       if (cls) return cls.bases.some(b=>canonical(b)===canonical(bound));

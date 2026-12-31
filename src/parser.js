@@ -80,7 +80,9 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
     if (remaining < 0) throw new SyntaxError('Token limit exceeded');
     // Keep dotted names from real tokens, excluding strings and comments.
     // The language layer has no knowledge of the CLR module list.
+    let parameterArrow = false;
     for (let cursor = 0; cursor + 1 < tokens.length; cursor++) {
+      if (tokens[cursor].text === ')' && tokens[cursor+1].text === '=>') parameterArrow = true;
       if (tokens[cursor+1].text !== '.' || !identifier(tokens[cursor].text)) continue;
       let name = tokens[cursor].text;
       while (tokens[cursor+1].text === '.' && identifier(tokens[cursor+2].text)) {
@@ -228,7 +230,7 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
     }
     // Late binding keeps mutually recursive grammar productions in separate modules.
     const p = {peek,take,expect,fail,enter,leave,id,identifier,type,typeArgs,mark,reset,next,parseExpression,parseInterpolation,
-      withAsync,isAsync:()=>asynchronous,queryContext,inQuery:false};
+      withAsync,isAsync:()=>asynchronous,queryContext,inQuery:false,parameterArrow};
     if (diagnostics) p.location = () => position(base + tokens[i].index);
     for (const key of ['statement','parameters','methodBody','expression','args','pattern'])
       p[key] = (...args) => p[key](...args);

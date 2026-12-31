@@ -139,6 +139,8 @@ export interface ScriptLocation {
 export interface InterpreterOptions {
   /** Read-only virtual paths. Omit text for names only. A trailing slash declares a directory. */
   virtualFiles?: Iterable<readonly [path: string, text?: string | undefined]>;
+  /** Explicit virtual drive roots and kinds. Requires virtualFiles. */
+  virtualDrives?: Iterable<readonly [root: string, type: 'Unknown'|'NoRootDirectory'|'Removable'|'Fixed'|'Network'|'CDRom'|'Ram']>;
   /** Absolute directory from virtualFiles for resolving relative script paths. Defaults to '/'. */
   virtualWorkingDirectory?: string;
   /** Virtual network interfaces. Uses numeric .NET enum values. */
@@ -186,6 +188,8 @@ export interface InterpreterOptions {
   classes?: Record<string, (...args: any[]) => object>;
   write?: (text: string) => void;
   writeError?: (text: string) => void;
+  /** Receives histogram measurements synchronously. No implicit telemetry. */
+  onMeasurement?: (sample: {meter: string; name: string; value: number | bigint; unit?: string}) => void;
   /** Synchronous Thread.Sleep adapter, e.g. to advance a virtual clock. */
   sleep?: (milliseconds: number) => void;
   /** createAsync may suspend ordinary methods that call Thread.Sleep. Await their invocation. */

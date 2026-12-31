@@ -1,5 +1,7 @@
 import {withQueryParameters} from './query.js';
 
+const expressionSuffixes = new Set(['++', '--', ';', ')', '?.', '!']);
+
 export function statements(p) {
   const {peek, take, next, expect, fail, enter, leave, id, identifier, type,
     mark, reset, expression, pattern, parameters, methodBody} = p;
@@ -212,10 +214,23 @@ export function statements(p) {
     return query;
   }
 
+  // Skip speculative type parsing for calls, assignments and element access.
+  // Stop at generics, nullable suffixes and array ranks: any can be a type.
+  function expressionStart() {
+    let offset = 1;
+    while (peek(offset) === '.' && identifier(peek(offset + 1))) offset += 2;
+    const token = peek(offset);
+    if (token === '(') return offset > 1 || !['var','async','safe','scoped','extern'].includes(peek());
+    if (token === '[') return peek(offset + 1) !== ']' && peek(offset + 1) !== ',';
+    return token.endsWith('=') || expressionSuffixes.has(token);
+  }
+
   // A qualified name or a generic invocation may look like a type.
   // Speculate only up to the declarator, never through an initializer/body.
   function declaration(allowFunction = false) {
-    if ((peek() === 'await' && p.isAsync()) || (!identifier() && !['(', '[', 'static', 'const', 'delegate','ref','unsafe'].includes(peek()))) return null;
+    if (identifier()) {
+      if (peek() === 'await' && p.isAsync() || expressionStart()) return null;
+    } else if (!['(', '[', 'static', 'const', 'delegate','ref','unsafe'].includes(peek())) return null;
     if (peek() === '[' && !possibleAttributes() || peek() === 'from' && startsQuery()) return null;
     const start = mark();
     const tuple = deconstruction();
@@ -230,7 +245,11 @@ export function statements(p) {
     }
     const scoped = contextualModifier() && take('scoped');
     const modifier = referenceModifier();
-    const head = attempt(() => ({result:type(),name:id(),generic:allowFunction ? localTypeParameters() : []}));
+    const head = attempt(() => {
+      const result = type();
+      if (!identifier()) return null;
+      return {result,name:id(),generic:allowFunction ? localTypeParameters() : []};
+    });
     if (!head) {
       reset(start);
       return null;

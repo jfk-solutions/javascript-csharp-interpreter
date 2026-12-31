@@ -70,7 +70,7 @@ export const catalog = [
         'Pass a mode to Math.Round or Decimal.Round. ToEven and AwayFromZero choose how to break ties. The other modes direct rounding for every inexact result.'),
       type('Random', 'Shared Next NextSingle NextDouble',
         'An optional seed produces a repeatable sequence that can differ from .NET.'),
-      type('DateTime', 'Now UtcNow UnixEpoch Today MinValue MaxValue DaysInMonth SpecifyKind Parse ParseExact TryParse TryParseExact Ticks Year Month Day DayOfWeek Hour Minute Second Millisecond Kind Date AddTicks AddMonths AddDays AddHours AddMinutes AddSeconds AddMilliseconds ToLocalTime ToUniversalTime Equals ToString',
+      type('DateTime', 'Now UtcNow UnixEpoch Today MinValue MaxValue DaysInMonth IsLeapYear SpecifyKind Parse ParseExact TryParse TryParseExact Ticks Year Month Day DayOfWeek DayOfYear TimeOfDay Hour Minute Second Millisecond Microsecond Nanosecond Kind Date AddTicks AddMonths AddYears AddDays AddHours AddMinutes AddSeconds AddMilliseconds ToLocalTime ToUniversalTime Equals ToString ToLongDateString ToShortDateString ToLongTimeString ToShortTimeString',
         'Use O for round-trip formatting or a custom format such as yyyy/MM/dd HH:mm:ss.fff.'),
       type('DateTimeOffset', 'UtcNow Now FromUnixTimeMilliseconds FromUnixTimeSeconds DateTime UtcDateTime LocalDateTime ToUnixTimeMilliseconds ToUnixTimeSeconds'),
       type('DateOnly', calendarMembers + ' FromDayNumber Year Month Day DayNumber DayOfWeek DayOfYear AddDays AddMonths AddYears ToDateTime ToShortDateString ToLongDateString',
@@ -205,7 +205,7 @@ export const catalog = [
       type('JsonSerializerOptions', 'Default WriteIndented PropertyNameCaseInsensitive DefaultIgnoreCondition IncludeFields IgnoreReadOnlyProperties PropertyNamingPolicy DictionaryKeyPolicy'),
       type('JsonNamingPolicy', 'CamelCase ConvertName'),
       type('JsonDocument', 'Parse RootElement Deserialize Dispose', 'Clone an element to keep it after disposing its document.'),
-      type('JsonElement', 'ValueKind Clone Deserialize GetRawText ToString GetString ValueEquals GetBoolean GetArrayLength EnumerateArray EnumerateObject GetProperty TryGetProperty GetInt32 GetInt64 GetUInt64 GetDouble GetDecimal GetSingle TryGetInt32 TryGetInt64 TryGetUInt64 TryGetDouble TryGetDecimal TryGetSingle'),
+      type('JsonElement', 'ValueKind Clone Deserialize GetRawText ToString GetString ValueEquals GetBoolean GetArrayLength EnumerateArray EnumerateObject GetProperty TryGetProperty GetInt32 GetInt64 GetUInt64 GetDouble GetDecimal GetSingle TryGetInt32 TryGetInt64 TryGetUInt64 TryGetDouble TryGetDecimal TryGetSingle GetBytesFromBase64 TryGetBytesFromBase64'),
       type('JsonProperty', 'Name Value NameEquals'),
       type('JsonValueKind', 'Undefined Object Array String Number True False Null'),
       type('JsonException', 'Name Message', 'Catch this exception for malformed JSON or incompatible data.'),
@@ -289,6 +289,19 @@ export const catalog = [
     ],
   },
   {
+    name:'System.Diagnostics.Metrics',
+    description:'Forward individual measurements to a host callback. No automatic export or aggregation.',
+    types:[
+      type('Meter','Name Version CreateHistogram Dispose'),
+      type('Histogram<T>','Name Description Unit Meter Enabled IsObservable Record'),
+    ],
+  },
+  {
+    name:'System.Security.Authentication',
+    description:'Protocol identifiers for configuration. These flags do not enable network access.',
+    types:[type('SslProtocols','None Default Ssl2 Ssl3 Tls Tls11 Tls12 Tls13')],
+  },
+  {
     name:'System.Diagnostics',
     description:'Measure elapsed time and write diagnostic messages. Process controls are unavailable.',
     types:[
@@ -345,6 +358,8 @@ export const catalog = [
     description:'Read and write memory buffers. File and directory queries use a read-only tree supplied by the host through virtualFiles. No operating system access.',
     types:[
       type('MemoryStream','CanRead CanSeek CanWrite Capacity Length Position GetBuffer ToArray Seek SetLength Read ReadAsync ReadByte Write WriteAsync WriteByte WriteTo CopyTo CopyToAsync Flush FlushAsync Close Dispose DisposeAsync','Up to 1 MiB. Byte array constructors use fixed-size backing storage.'),
+      type('DriveInfo','GetDrives Name DriveType RootDirectory IsReady ToString','Only roots explicitly supplied with virtualDrives.'),
+      type('DriveType','Unknown NoRootDirectory Removable Fixed Network CDRom Ram'),
       type('File','Exists ReadAllText ReadAllBytes ReadAllLines ReadLines OpenRead OpenText','Only supplied text can be read. A name alone grants no content access.'),
       type('FileStream','Name CanRead CanSeek CanWrite Length Position Seek Read ReadByte ReadAsync CopyTo CopyToAsync Flush FlushAsync Close Dispose DisposeAsync','Only FileMode.Open with FileAccess.Read on mounted text. UTF-8 bytes with an independent cursor.'),
       type('FileMode','CreateNew Create Open OpenOrCreate Truncate Append','Only Open is accepted.'),

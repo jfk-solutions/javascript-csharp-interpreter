@@ -913,5 +913,22 @@
     ],
     "StringPosition": "Int32[]",
     "StringTransform": "String[]"
+  },
+  "DtoQueries": {
+    "AnonymousChain": "String[]",
+    "AnonymousProjection": "Int64[]",
+    "AnonymousSelector": "Int32[]",
+    "EvaluatedGetter": "UInt32[]/3/1",
+    "Field": "Int32[]",
+    "FieldSelector": "Int32[]",
+    "FilteredGetter": "UInt32[]/0",
+    "Join": "Double[]",
+    "JoinSelector": "Int64[]",
+    "Let": "String[]",
+    "NestedAnonymousSelector": "Double[]",
+    "NestedField": "Int32[]",
+    "NestedProperty": "Double[]",
+    "Property": "Int64[]",
+    "PropertySelector": "Int64[]"
   }
 }

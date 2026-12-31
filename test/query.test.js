@@ -14,6 +14,49 @@ async function run(query, ...args) {
   finally { instance.dispose(); }
 }
 
+test('a conditional outside a query does not consume optional indexes within its clauses',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      int[] Read(bool active,int[][] rows,int[] other) =>
+        (active ? from row in rows
+                  let n = row?[0]
+                  where row?[0] > 0
+                  orderby row?[0] descending
+                  select n ?? 0 : other).ToArray();
+      int[] First(bool active,int[][] rows,int[] other) =>
+        (active ? from n in rows?[0] ?? other select n : other).ToArray();
+    }`);
+  try {
+    assert.deepEqual(instance.invoke('Read',true,[[2],null,[5],[0]],[8]),[5,2]);
+    assert.deepEqual(instance.invoke('Read',false,null,[8]),[8]);
+    assert.deepEqual(instance.invoke('First',true,null,[8]),[8]);
+    assert.deepEqual(instance.invoke('First',true,[[1,2]],[8]),[1,2]);
+  } finally { instance.dispose(); }
+});
+
+test('query boundaries retain collection conditionals, continuations and indexed keys',()=>{
+  const cases = [
+    'from n in a join row in rows on n equals row?[0] select n',
+    'from row in rows join n in a on row?[0] equals n select n',
+    'from row in rows group row?[0] by 1 into g select g.Count()',
+    'from row in rows from n in rows?[0] ?? a select n',
+    'from row in rows orderby go ? [1] : a, row?[0] select row.Length',
+    'from row in rows select go ? [1] : a into x select x[0]',
+    'from row in rows group row by go ? [1] : a into g select g.Key[0]',
+    'from row in rows select row?[0] into x select x ?? 0',
+  ];
+  for (const query of cases) {
+    const unit = parse(`class Report {
+      object Read(bool active,bool go,int[][] rows,int[] a) => active ? ${query} : a;
+    }`);
+    const branch = unit.classes[0].methods[0].body.expr;
+    assert.equal(branch.kind,'conditional',query);
+    assert.equal(branch.yes.kind,'call',query);
+    assert.equal(branch.no.name,'a',query);
+  }
+});
+
 test('escaped range variables remain distinct from the instance receiver',async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Linq;

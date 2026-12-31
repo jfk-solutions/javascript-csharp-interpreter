@@ -1,4 +1,5 @@
-import {candidate,choose} from './bindings.js';
+import {candidate,choose,valueType} from './bindings.js';
+import {nullableSyntax} from './generics.js';
 import {referenceArgument} from './references.js';
 
 const unknownValue = Symbol('typed expression');
@@ -50,25 +51,50 @@ function typeName(node,tick) {
   }
 }
 
-// A ref argument can name a field of the enclosing class or of a typed
-// lambda parameter. Resolve its declaration without obtaining the location.
-function referenceType(arg,read,owner,{lookupType,tick}) {
-  if (arg.kind !== 'name' && arg.kind !== 'member') return;
-  let receiver = owner;
-  if (arg.target) {
-    if (arg.target.receiver) {
-      if (arg.target.name === 'base') receiver = lookupType(owner.base,owner);
+function nullableValue(type,isType) {
+  const name = nullableSyntax(type);
+  if (name?.endsWith('?') && valueType(name,isType)) return name.slice(0,-1);
+}
+
+// Read the declared type only. No script object, field initializer or getter
+// is needed, including for an empty projection over a closed generic type.
+export function lambdaMember(node,receiverType,owner,isType) {
+  const {lookupType,tick,fullName} = isType;
+  const underlying = nullableValue(receiverType,isType);
+  if (underlying && node.name === 'HasValue') return 'bool';
+  if (underlying && node.name === 'Value') return underlying;
+  let receiver = owner, isStatic;
+  if (node.target) {
+    if (node.target.receiver) {
+      if (node.target.name === 'base') receiver = lookupType(owner?.base,owner);
+      isStatic = false;
     } else {
-      receiver = lookupType(read(arg.target) ?? typeName(arg.target,tick),owner);
+      isStatic = !receiverType;
+      receiver = lookupType(receiverType ?? typeName(node.target,tick),owner);
     }
   }
-  for (let depth=0;receiver;depth++) {
-    if (depth >= 64) throw new RangeError('Lambda inheritance limit');
-    for (const field of receiver.fields) {
+  if (!receiver) return;
+  const seen = new Set([receiver]);
+  for (const cls of seen) {
+    tick();
+    for (const field of cls.fields) {
       tick();
-      if (field.name === arg.name && (!field.property || field.refReturn)) return field.type;
+      if (field.name !== node.name || field.explicitInterface ||
+          isStatic !== undefined && !!field.static !== isStatic) continue;
+      if (node.modifier && field.property && !field.refReturn) return;
+      // Resolve siblings in the declaration's scope before following the
+      // next member in the caller's scope (including aliases and nested types).
+      const target = lookupType(field.type,field.lexical ?? cls);
+      const type = target ? fullName(target) + (field.type.endsWith('?') ? '?' : '') : field.type;
+      if (node.optional && !type.endsWith('?') && valueType(type,isType)) return type+'?';
+      return type;
     }
-    receiver = lookupType(receiver.base,receiver);
+    for (const base of cls.bases) {
+      tick();
+      const parent = lookupType(base,cls);
+      if (parent && (cls.kind === 'interface' || parent.kind !== 'interface')) seen.add(parent);
+      if (seen.size > 64) throw new RangeError('Lambda inheritance limit');
+    }
   }
 }
 
@@ -87,6 +113,10 @@ export function lambdaCall(node,read,owner,isType,scope) {
       isStatic = false;
     } else {
       receiverType = read(target);
+      if (callee.name === 'GetValueOrDefault' && args.length <= 1) {
+        const underlying = nullableValue(receiverType,isType);
+        if (underlying) return underlying;
+      }
       isStatic = !receiverType;
       receiver = lookupType(receiverType ?? typeName(target,tick),owner);
     }
@@ -97,7 +127,7 @@ export function lambdaCall(node,read,owner,isType,scope) {
     const literal = arg.kind === 'literal';
     const discard = arg.modifier === 'out' && arg.name === '_';
     let type = arg.kind === 'out' ? arg.type : read(arg);
-    if (!type && arg.modifier) type = discard ? 'var' : referenceType(arg,read,owner,isType);
+    if (!type && discard) type = 'var';
     if (!type && !(literal && arg.value === null)) return;
     types.push({type,constant:literal,modifier:arg.modifier});
     if (arg.modifier) {

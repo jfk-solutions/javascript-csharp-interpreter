@@ -46,7 +46,7 @@ export function equality(comparer, {tick,structKey,scriptType,isType,member,call
     if (typeof result !== 'boolean') throw new TypeError('Expected boolean comparer result');
     return result;
   }
-  function keys(typed) {
+  function keys(typed,mutable = false) {
     const buckets = new Map();
     function hashCode(value,hint) {
       tick();
@@ -63,12 +63,24 @@ export function equality(comparer, {tick,structKey,scriptType,isType,member,call
       if (bucket) for (const other of bucket) {
         if (typed ? equals(other.value,value,other.hint,hint) : equals(other,value)) return other;
       }
-      const entry = typed ? {value,hint} : value;
+      const entry = mutable ? {value,hint,code} : typed ? {value,hint} : value;
       if (insert) {
-        if (bucket) bucket.push(entry);
+        if (mutable) {
+          if (bucket) bucket.add(entry);
+          else buckets.set(code,new Set([entry]));
+        } else if (bucket) bucket.push(entry);
         else buckets.set(code,[entry]);
       }
       return entry;
+    }
+    if (mutable) {
+      // The collection already resolved the key. Removal must not invoke
+      // user-supplied GetHashCode or Equals again after changing the table.
+      select.drop = entry => {
+        const bucket = buckets.get(entry.code);
+        if (bucket?.delete(entry) && !bucket.size) buckets.delete(entry.code);
+      };
+      select.clear = () => buckets.clear();
     }
     if (typed) return select;
     // A materialized HashSet or Dictionary can remove and then reinsert
@@ -84,5 +96,5 @@ export function equality(comparer, {tick,structKey,scriptType,isType,member,call
     select.clear = () => buckets.clear();
     return select;
   }
-  return {equals,keys:()=>keys(false),typedKeys:()=>keys(true)};
+  return {equals,keys:()=>keys(false),typedKeys:()=>keys(true),mutableKeys:()=>keys(true,true)};
 }

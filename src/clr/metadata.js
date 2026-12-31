@@ -70,7 +70,8 @@ function typeShape(raw,cls) {
     const args = typeArguments(raw);
     const name = aliases.get(base) ?? base.split('.').at(-1);
     const namespace = base.includes('.') ? base.slice(0,base.lastIndexOf('.'))
-      : args.length ? genericNamespace(name) : systemNames.has(name) ? 'System' : null;
+      : args.length ? genericNamespace(name) : name === 'IUnion' ? 'System.Runtime.CompilerServices'
+      : systemNames.has(name) ? 'System' : null;
     const params = args.map((_,i)=>args.length === 1 ? 'T' : 'T'+(i+1));
     if (args.length === 2 && ['Dictionary','KeyValuePair','IDictionary','IReadOnlyDictionary'].includes(name))
       params.splice(0,2,'TKey','TValue');
@@ -328,11 +329,12 @@ export function metadata(context = {}) {
     const source = array ? sourceNames.get(item)+suffix : sourceName(shape,argumentsList.map(t=>sourceNames.get(t)));
     if (source.length > 65536 || fullname.length > 65536) throw new RangeError('Metadata name limit');
     const isEnum = cls?.kind === 'enum' || fullname === 'System.TypeCode' || fullname === 'System.Reflection.BindingFlags';
-    const isInterface = cls?.kind === 'interface' || (!cls && generic && /^I[A-Z]/.test(name) &&
+    const isInterface = cls?.kind === 'interface' || fullname === 'System.Runtime.CompilerServices.IUnion' ||
+      (!cls && generic && /^I[A-Z]/.test(name) &&
       (namespace === 'System' || namespace === 'System.Collections.Generic'));
     const primitiveCode = fullname === 'System.' + name && Object.hasOwn(TypeCode,name) ? TypeCode[name] : 1;
     const isPrimitive = primitiveCode >= 3 && primitiveCode <= 14 || ['System.IntPtr','System.UIntPtr'].includes(fullname);
-    const isValue = isPrimitive || isEnum || cls?.kind === 'struct' || cls?.recordStruct ||
+    const isValue = isPrimitive || isEnum || cls?.kind === 'struct' || cls?.kind === 'union' || cls?.recordStruct ||
       basename === 'System.Nullable`1' || basename === 'System.Collections.Generic.KeyValuePair`2' ||
       ['System.Decimal','System.DateTime','System.TimeSpan','System.Guid','System.Void'].includes(fullname);
     const parameters = open ? params.map((label,position)=>Object.freeze({

@@ -376,8 +376,12 @@ export function expressions(p) {
       const result = query(p,beforeColon);
       if (result) return result;
     }
-    if (anonymousMethod() || min === 1 && (['(', '[', 'ref', 'async', 'static', 'delegate'].includes(t) ||
-        peek(1) === '=>' || identifier() && ['(', '<', '[', '.', '?', '::', '*'].includes(peek(1)))) {
+    // Explicit lambda return types require a parameter list. Avoid parsing
+    // every dotted name as a possible type in files without a “) =>” pair.
+    const modifier = t === 'async' || t === 'static' || t === 'delegate';
+    if (modifier && anonymousMethod() || min === 1 && (modifier || t === '[' ||
+        peek(1) === '=>' || p.parameterArrow && (t === '(' || t === 'ref' ||
+          identifier() && ['(', '<', '[', '.', '?', '::', '*'].includes(peek(1))))) {
       const start = mark();
       const head = attempt(lambdaHead);
       if (head) {
@@ -547,6 +551,7 @@ export function expressions(p) {
         nesting--;
       } else if (!nesting) {
         if (token === ',' || token === ';') break;
+        if (queryKeyword(p,n)) return colons >= (p.queryContext.outerColons ?? 0);
         // A generic invocation can contain commas, and the type following
         // "as" can contain nullable suffixes. Neither delimits a branch.
         if (token === '<' && identifier(peek(n - 1))) {
@@ -554,6 +559,13 @@ export function expressions(p) {
           if (end > n) n = end - 1;
         }
         if (token === 'as') n = afterSpeculation(n + 1, asType) - 1;
+        // A nullable element annotation in an array pattern is not a
+        // conditional. Leave a following ternary marker for the next step.
+        if (token === 'is') {
+          const end = afterSpeculation(n+1,()=>type({pointer:false}));
+          if (end > n+1 && peek(end-1) === ']' &&
+              (identifier(peek(end)) || peek(end) === '{')) n = end-1;
+        }
         // A nullable constructor or spaced conditional access in a later
         // branch has no matching colon of its own.
         if (token === 'new') n = afterSpeculation(n + 1,type) - 1;

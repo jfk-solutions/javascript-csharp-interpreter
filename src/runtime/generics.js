@@ -2,6 +2,7 @@ import {simple,typePath,typeArguments,canonicalToken} from './types.js';
 import {promotion} from './integral.js';
 import {isReference} from './references.js';
 import {isDecimal} from '../decimal.js';
+import {anonymousType,anonymousField} from './anonymous-types.js';
 
 // Overload conversion and inference must agree on implicit numeric widening.
 export const widening = new Map(Object.entries({
@@ -141,6 +142,7 @@ function expressionType(node,params,tick,scope,isType) {
         const slot = frame.bindings.get(node.name);
         if (slot) return slot.type === 'var' ? undefined : slot.type;
       }
+      if (!node.receiver) return isType?.lambdaMember?.(node,undefined,scope,isType);
       break;
     }
     // Keep heterogeneous range variables distinct across transparent rows.
@@ -151,7 +153,8 @@ function expressionType(node,params,tick,scope,isType) {
         throw new RangeError('Query row type limit');
       return '#row<'+fields.join(',')+'>';
     }
-    case 'new': case 'cast': case 'default': return node.name;
+    case 'new': return node.anonymous ? anonymousType(node,read) : node.name;
+    case 'cast': case 'default': return node.name;
     case 'is': return 'bool';
     case 'typeof': return 'Type';
     case 'unary': return node.op === '!' ? 'bool' : read(node.arg);
@@ -178,6 +181,9 @@ function expressionType(node,params,tick,scope,isType) {
     }
     case 'member': {
       const owner = read(node.target);
+      if (owner?.startsWith('#anon<')) return anonymousField(owner,node.name);
+      const field = isType?.lambdaMember?.(node,owner,scope,isType);
+      if (field) return field;
       if (owner && node.name === 'Key' && simple(owner) === 'IGrouping') return typeArguments(owner)[0];
       if (owner && node.name === 'Length' && (owner === 'string' || owner.endsWith(']'))) return 'int';
       if (owner && node.name === 'Count' && (sequenceInterfaces.get('IEnumerable').has(simple(owner)) ||
@@ -446,13 +452,14 @@ export function generics(tick,declaring) {
       const lambda = hints?.[i]?.lambda;
       if (lambda) {
         const scope = hints[i].lambdaOwner ?? owner;
+        const locals = isType?.lambdaLocals?.(arg);
         const signature = delegateSignature(formal,lookupType,template.lexical ?? owner);
         if (!signature) {
           // A fully typed lambda can itself be the bound for a bare T.
           if (!lambda.omittedParameters && template.generic.includes(formal) && lambda.params.every((_,j)=>lambda.types?.[j]) &&
               !lambda.modifiers?.some(Boolean)) {
             const inputs = lambda.types ?? [];
-            const output = lambdaOutput(lambda,inputs,tick,scope,isType);
+            const output = lambdaOutput(lambda,inputs,tick,scope,isType,locals);
             if (output && output !== 'void') infer(formal,'Func<'+[...inputs,output].join(',')+'>');
           }
           continue;
@@ -460,7 +467,7 @@ export function generics(tick,declaring) {
         const {args,result} = signature;
         lambda.types?.forEach((type,index)=>{ if (type) infer(args[index],canonical(type)); });
         if (lambda.result) infer(result,canonical(lambda.result));
-        else if (result !== 'void') lambdas.push({lambda,args,result,scope});
+        else if (result !== 'void') lambdas.push({lambda,args,result,scope,locals});
         continue;
       }
       const cls = scriptType(arg);
@@ -488,7 +495,7 @@ export function generics(tick,declaring) {
         }));
         if (unresolved) { deferred.push(item); continue; }
         const output = item.group ? isType.groupOutput(item.group,inputs,isType)
-          : lambdaOutput(lambda,inputs,tick,item.scope,isType);
+          : lambdaOutput(lambda,inputs,tick,item.scope,isType,item.locals);
         if (output) infer(result,output);
       }
       if (deferred.length === pending.length) break;

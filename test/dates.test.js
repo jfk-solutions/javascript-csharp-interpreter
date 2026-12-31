@@ -2,6 +2,72 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('DateTime standard patterns round-trip German and invariant calendar dates',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Globalization;
+    class Probe {
+      string Format(string cultureName, string pattern) {
+        var culture = new CultureInfo(cultureName);
+        var stamp = new DateTime(2024,2,29,17,5,4,120);
+        string text = stamp.ToString(pattern,culture);
+        var again = DateTime.ParseExact(text,pattern,culture.DateTimeFormat);
+        return text + "/" + again.ToString("s");
+      }
+      bool Parse(string text) => DateTime.Parse(text,new CultureInfo("de-DE")).DayOfYear == 60;
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Format','de-DE','d'),'29.02.2024/2024-02-29T00:00:00');
+  assert.equal(instance.invoke('Format','de-DE','D'),'Donnerstag, 29. Februar 2024/2024-02-29T00:00:00');
+  assert.equal(instance.invoke('Format','','ddd, dd MMM yyyy HH:mm:ss.FFF'),'Thu, 29 Feb 2024 17:05:04.12/2024-02-29T17:05:04');
+  assert.equal(instance.invoke('Format','en-US','G'),'2/29/2024 5:05:04 PM/2024-02-29T17:05:04');
+  assert.equal(instance.invoke('Parse','29.02.2024'),true);
+});
+
+test('DateTime exact parsing respects literal separators, alternatives, weekday and leap years',t=>{
+  const app = new CSharpInterpreter().create(`
+    using System;
+    class Probe {
+      string Parse(string text) {
+        string[] patterns = { "dd.MM.yyyy", "dddd, dd MMMM yyyy 'at' HH:mm:ss.FFFFFFF" };
+        if (!DateTime.TryParseExact(text,patterns,null,0,out var stamp)) return "bad";
+        return stamp.AddYears(1).ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF");
+      }
+      string Parts() {
+        var stamp = DateTime.ParseExact("2024-02-29T00:00:00.1234567Z","O",null,128);
+        return $"{DateTime.IsLeapYear(stamp.Year)} {stamp.TimeOfDay.Ticks} {stamp.Microsecond} {stamp.Nanosecond} {stamp.DayOfYear}";
+      }
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Parse','29.02.2024'),'2025-02-28 00:00:00');
+  assert.equal(app.invoke('Parse','Thursday, 29 February 2024 at 23:01:02.03'),'2025-02-28 23:01:02.03');
+  assert.equal(app.invoke('Parse','Thursday, 29 February 2024 at 23:01:02'),'2025-02-28 23:01:02');
+  for (const bad of ['29.02.2023','29.2.2024','2024-02-29','Friday, 29 February 2024 at 23:01:02'])
+    assert.equal(app.invoke('Parse',bad),'bad');
+  assert.equal(app.invoke('Parts'),'True 1234567 456 700 60');
+});
+
+test('DateTime input validation never invokes host format, style or locale accessors',t=>{
+  let touched = false;
+  const options = {globals:{
+    Formats:Object.defineProperty([],0,{get(){ touched=true; return 'yyyy-MM-dd'; }}),
+    Provider:{get Name(){ touched=true; return 'de-DE'; }},
+    Style:{valueOf(){ touched=true; return 128; }}
+  }};
+  const app = new CSharpInterpreter(options).create(`
+    using System;
+    class Probe {
+      bool Validate() {
+        return !DateTime.TryParseExact("2024-01-01",Formats,null,0,out var a)
+          && !DateTime.TryParse("2024-01-01T00:00:00Z",null,Style,out var b)
+          && DateTime.UnixEpoch.ToString("MMMM",Provider) == "January";
+      }
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Validate'),true);
+  assert.equal(touched,false);
+});
+
 test('DateOnly clips month ends, compares by day and preserves Gregorian boundaries', () => {
   const instance = new CSharpInterpreter().create(`
     using System;

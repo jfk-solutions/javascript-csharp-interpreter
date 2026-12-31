@@ -359,6 +359,58 @@ test('record positional patterns and with expressions preserve the original',()=
   assert.equal(instance.invoke('Run'),7);
 });
 
+test('union conversions preserve case types and implicit widening',()=>{
+  const instance = new CSharpInterpreter().create(`
+    union Result(int, long, string?);
+    union Wide(long, string);
+    class Demo {
+      string Case(Result value) => value switch {
+        int i => "int", long l => "long", string s => s, null => "null"
+      };
+      string Run() {
+        Result[] values = [1, 1L, "ok"];
+        Wide wide = 1;
+        return $"{Case(values[0])}/{Case(values[1])}/{Case(values[2])}/{Case(2L)}/{wide.Value.GetType().Name}";
+      }
+      bool Equal() {
+        Result i = 1, l = 1L, copy = i;
+        return i.Equals(copy) && !i.Equals(l) && !object.ReferenceEquals(i,copy);
+      }
+      void Mutate() { Result r = 1; r.Value = 2; }
+    }`,'Demo');
+  assert.equal(instance.invoke('Run'),'int/long/ok/long/Int64');
+  assert.equal(instance.invoke('Equal'),true);
+  assert.throws(()=>instance.invoke('Mutate'),/assignment|read-only/i);
+});
+
+test('default unions retain value storage and boxed IUnion exposes the payload',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System.Runtime.CompilerServices;
+    union Choice<T>(T, string?);
+    class Demo {
+      string Payload<T>(T value) where T : struct, IUnion => value.Value.GetType().Name;
+      bool Empty() {
+        Choice<int> zero = default, missing = null;
+        var values = new Choice<int>[2];
+        Choice<int>? optional = null;
+        return zero is null && zero is {} && zero.Value is null &&
+          zero.Equals(missing) && zero.Equals(new Choice<int>()) && values[0] is null && !optional.HasValue;
+      }
+      string Boxed() {
+        Choice<long> number = 3L;
+        object boxed = number;
+        IUnion view = number;
+        return $"{number is long}/{boxed is long}/{boxed is IUnion}/{boxed is ValueType}/{view.Value}/{Payload(number)}";
+      }
+      bool Metadata() => typeof(Choice<int>).IsValueType &&
+        typeof(Choice<int>).BaseType == typeof(ValueType) && typeof(IUnion).IsInterface &&
+        typeof(IUnion).FullName == "System.Runtime.CompilerServices.IUnion";
+    }`,'Demo');
+  assert.equal(instance.invoke('Empty'),true);
+  assert.equal(instance.invoke('Boxed'),'True/False/True/True/3/Int64');
+  assert.equal(instance.invoke('Metadata'),true);
+});
+
 test('union case patterns bind the stored value',()=>{
   const instance = new CSharpInterpreter().create(`
     union Result(int, string);

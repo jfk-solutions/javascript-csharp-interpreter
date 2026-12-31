@@ -56,6 +56,20 @@ test('ASCII runs stop at Unicode continuations, comments and embedded literal de
   assert.throws(() => tokenize('first/* missing end'), /Invalid token at offset 5/);
 });
 
+test('ordinary tokens and strings retain boundaries at suffixes, comments and EOF', () => {
+  const source = ' \tA.B=.5..2; x=>x=="plain"u8; /* " */ ""U8 """raw""" "a\\"b" \r\n';
+  const expected = ['A','.','B','=','.5','..','2',';','x','=>','x','==','"plain"u8',';','""U8','"""raw"""','"a\\"b"'];
+  let at = 0;
+  const tokens = expected.map(text => {
+    const index = source.indexOf(text, at);
+    at = index + text.length;
+    return {text,index};
+  });
+  assert.deepEqual(tokenize(source), [...tokens,{text:'',index:source.length}]);
+  assert.deepEqual(words('A.'), ['A','.']);
+  assert.throws(() => tokenize('"text\nmore"'), SyntaxError);
+});
+
 test('Roslyn identifier character categories, escapes and source positions', () => {
   const ids = ['\\u2164', '字\u0301', 'a\u203fb', 'क\u093e', '名٣'];
   // Enclosing marks (Me) are not spacing or non-spacing identifier marks.
