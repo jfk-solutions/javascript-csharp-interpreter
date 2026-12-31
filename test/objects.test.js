@@ -4,6 +4,27 @@ import { CSharpInterpreter } from '../src/index.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
 
+test('instance compound operators mutate the receiver and checked operators honor scope', () => {
+  assert.equal(run(`
+    class Amount {
+      public int Value;
+      public void operator +=(int delta) { Value += delta * 2; }
+      public void operator ++() { Value += 3; }
+      public static int operator +(Amount x,int y) => x.Value + y;
+      public static int operator checked +(Amount x,int y) => x.Value + y + 100;
+    }
+    class Test {
+      string Run() {
+        var amount = new Amount();
+        var alias = amount;
+        amount += 5;
+        amount++;
+        ++amount;
+        return $"{alias.Value} {checked(amount + 1)} {amount + 1}";
+      }
+    }`),'16 117 17');
+});
+
 test('qualified closed types use canonical primitive aliases and respect shadowing', () => {
   assert.equal(run(`
     namespace N { class Box<T> { public static int N; public TItem Get<TItem>()=>default(TItem);

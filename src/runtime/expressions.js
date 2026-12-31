@@ -386,7 +386,9 @@ export function expressions(p) {
         const right = {};
         const rhs = evaluate(node.right,locals,ref.type,right);
         const op = node.op.slice(0,-1);
-        const overloaded = p.operator?.(op,old,rhs);
+        const mutation = p.operator?.(node.op,locals.checked,true,old,rhs);
+        if (mutation) return mutation.value;
+        const overloaded = p.operator?.(op,locals.checked,false,old,rhs);
         if (overloaded) return write(ref,overloaded.value);
         const value = binary(op,old,rhs,format,!!commonType(ref.type,right.type));
         return write(ref,checked(value,ref.type,locals));
@@ -401,7 +403,11 @@ export function expressions(p) {
         if (node.op === '++' || node.op === '--') {
           const ref = reference(node.arg,locals);
           const old = ref.get();
-          const overloaded = p.operator?.(node.op,old);
+          if (!node.postfix || context.discard) {
+            const mutation = p.operator?.(node.op,locals.checked,true,old);
+            if (mutation) return mutation.value;
+          }
+          const overloaded = p.operator?.(node.op,locals.checked,false,old);
           context.type = ref.type;
           const next = overloaded ? overloaded.value : scalar(old) + (node.op === '++' ? 1 : -1);
           const value = write(ref,checked(next,ref.type,locals));
@@ -410,7 +416,7 @@ export function expressions(p) {
         const value = evaluate(node.arg,locals,expectedType,context);
         if (node.op === 'ref') return value;
         if (node.postfix && node.op === '!') return value;
-        const overloaded = p.operator?.(node.op,value);
+        const overloaded = p.operator?.(node.op,locals.checked,false,value);
         if (overloaded) return overloaded.value;
         if (node.op === '!') { context.type = 'bool'; return !value; }
         if (node.op === '-') return checked(-scalar(value),context.type,locals);
@@ -426,7 +432,7 @@ export function expressions(p) {
         if (node.op === '||') return a || run(node.right);
         if (node.op === '??') return a ?? run(node.right,expectedType);
         const b = evaluate(node.right,locals,undefined,right);
-        const overloaded = p.operator?.(node.op,a,b);
+        const overloaded = p.operator?.(node.op,locals.checked,false,a,b);
         if (overloaded) return overloaded.value;
         if (arithmetic.has(node.op)) context.type = commonType(left.type,right.type);
         const result = binary(node.op,a,b,format,!!context.type);

@@ -112,7 +112,7 @@ export function statements(p) {
       if (result?.label && result.label !== node.label) return result;
       if (result?.flow === 'break') break;
       if (result && result.flow !== 'continue') return result;
-      if (node.update) for (const expr of node.update) evaluate(expr,iteration);
+      if (node.update) for (const expr of node.update) evaluate(expr,iteration,undefined,{discard:true});
     }
   }
 
@@ -232,9 +232,9 @@ export function statements(p) {
         bind(node.type === 'var' && hint.type ? {...node,type:hint.type} : node,value,locals);
         break;
       }
-      case 'expr': evaluate(node.expr,locals); break;
+      case 'expr': evaluate(node.expr,locals,undefined,{discard:true}); break;
       case 'expressions':
-        for (const item of node.items) evaluate(item,locals);
+        for (const item of node.items) evaluate(item,locals,undefined,{discard:true});
         break;
       case 'return':
         return {value:node.expr ? evaluate(node.expr,locals,locals.result) : undefined};

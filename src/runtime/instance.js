@@ -135,12 +135,19 @@ export function instantiate(unit,className,options,extra) {
     const dispatch = callbacks.get(fn);
     return dispatch ? dispatch(args,names,context) : hostCall(fn,args,context?.types);
   }
-  function operator(op,...args) {
-    for (const arg of args) {
+  function operator(op,checked,instance,...args) {
+    for (const arg of instance ? [args[0]] : args) {
       const type = objects.get(arg)?.chain[0];
       if (!type) continue;
-      const methods = type.methods.filter(m=>m.name === 'operator ' + op && m.static && m.params.length === args.length);
-      if (methods.length) return {value:invoke(staticObject(type),methods,args)};
+      const candidates = type.methods.filter(m=>m.name === 'operator ' + op &&
+        m.static !== instance && m.params.length === args.length - Number(instance));
+      const useChecked = !!checked && candidates.some(c=>c.checked);
+      const methods = candidates.filter(m=>!!m.checked === useChecked);
+      if (methods.length) {
+        if (!instance) return {value:invoke(staticObject(type),methods,args)};
+        invoke(arg,methods,args.slice(1));
+        return {value:arg};
+      }
     }
   }
   function methodGroup(info,key,methods) {
