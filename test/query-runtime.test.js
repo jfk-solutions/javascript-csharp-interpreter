@@ -14,6 +14,81 @@ async function report(body,...args) {
   finally { instance.dispose(); }
 }
 
+test('Zip keeps tuple labels, projection types and the shortest input across enumerations',async ()=>{
+  assert.deepEqual(await report(`
+    string Name<T>(T value) => typeof(T).Name;
+    string[] Run() {
+      var first = new long[]{1,2};
+      var second = new uint[]{3,4,5};
+      var third = new[] {"z"};
+      var pairs = first.Zip(second);
+      var triple = Enumerable.Zip(first,second,third);
+      var names = first.Zip(second,(a,b)=>Name(a)+Name(b));
+      var row = triple.Single();
+      var (x,y) = pairs.Last();
+      first[0] = 9;
+      return new[]{ names.First(),Name(row.First)+Name(row.Second)+row.Third,
+        x.ToString()+y.ToString(),pairs.First().First.ToString(),triple.Single().First.ToString() };
+    }`),['Int64UInt32','Int64UInt32z','24','9','9']);
+});
+
+test('Zip and SequenceEqual advance only required iterators and unwind on early exit',async ()=>{
+  assert.deepEqual(await report(`
+    int calls;
+    string closed = "";
+    IEnumerable<int> Read(string id,int n) {
+      try { for(int i=1;i<=n;i++) { calls++; yield return i; } }
+      finally { closed += id; }
+    }
+    string[] Run() {
+      var z = Read("A",3).Zip(Read("B",2),Read("C",1));
+      string before = calls.ToString();
+      var first = z.First();
+      string one = closed+calls;
+      int count = z.Count();
+      string all = closed+calls;
+      bool same = Read("L",3).SequenceEqual(Read("R",1));
+      return new[]{before,one,count.ToString(),all,same.ToString(),closed+calls};
+    }`),['0','CBA3','1','CBACBA8','False','CBACBARL11']);
+});
+
+test('SequenceEqual supports string and script comparers and distinct boxed numeric types',async ()=>{
+  assert.deepEqual(await report(`
+    class Parity : IEqualityComparer<int> {
+      public bool Equals(int x,int y) {
+        if (x==9) throw new Exception();
+        return (x & 1) == (y & 1);
+      }
+      public int GetHashCode(int x) => throw new Exception();
+    }
+    bool[] Run() => new[]{
+      new[]{"A"}.SequenceEqual(new[]{"a"},StringComparer.OrdinalIgnoreCase),
+      Enumerable.SequenceEqual(new int[]{1,2},new int[]{3,4},new Parity()),
+      new object[]{1}.SequenceEqual(new object[]{1L}),
+      Enumerable.Empty<int>().SequenceEqual(new int[0]),
+      new[]{9}.SequenceEqual(new[]{1,2},new Parity()),
+      new[]{1,2}.SequenceEqual(new[]{1,3})
+    };`),[true,true,false,true,false,false]);
+});
+
+test('ToDictionary accepts tuple and KeyValuePair sources with optional comparers',async ()=>{
+  assert.deepEqual(await report(`
+    int[] Run() {
+      var one = new[]{("A",1),("B",2)}.ToDictionary(StringComparer.OrdinalIgnoreCase);
+      var two = Enumerable.ToDictionary(new[]{KeyValuePair.Create("key",99)});
+      var three = new[]{"x","y"}.Zip(new[]{7,8}).ToDictionary();
+      var four = one.ToDictionary();
+      int caught = 0;
+      try { new[]{("A",1),("a",2)}.ToDictionary(StringComparer.OrdinalIgnoreCase); }
+      catch(ArgumentException) { caught++; }
+      return new[]{one["a"],two["key"],three["y"],four["B"],caught};
+    }`),[1,99,8,2,1]);
+  let touched = false;
+  const fake = {get Key(){ touched = true; },get Value(){ touched = true; }};
+  await assert.rejects(report('object Run(object[] data) => data.ToDictionary();',[fake]),/key-value pairs/);
+  assert.equal(touched,false);
+});
+
 test('query and fluent selectors keep the same long overload as a direct call',async ()=>{
   const output = await report(`
     string Name<T>(T value) => typeof(T).Name;

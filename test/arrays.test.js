@@ -3,6 +3,104 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { arrayDimensions, createRectangularArray } from '../src/arrays.js';
 
+test('Array.Empty preserves closed element types and typed defaults independently of length', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Example {
+      bool Run() {
+        var empty = Array.Empty<int>();
+        return object.ReferenceEquals(empty,Array.Empty<System.Int32>())
+          && !object.ReferenceEquals(empty,Array.Empty<string>())
+          && empty.GetType().GetElementType() == typeof(int)
+          && Array.Find(empty,n=>true) == 0 && !Array.Find(Array.Empty<bool>(),x=>true)
+          && empty.LongLength is long && empty.GetLongLength(0) is long;
+      }
+    }`);
+  assert.equal(script.invoke('Run'),true);
+});
+
+test('Array.CreateInstance supports local type descriptors, row-major matrices and zeroed distinct structs', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    struct Cell { public int Value; public Cell() { Value = 9; } }
+    class Example {
+      bool Run() {
+        Array grid = Array.CreateInstance(typeof(ushort),2,3);
+        grid.SetValue((ushort)42,1,1);
+        if (grid is not ushort[,] || grid.GetValue(1,1) is not ushort n || n != 42) return false;
+        var cells = (Cell[])Array.CreateInstanceFromArrayType(typeof(Cell[]),2);
+        cells[0].Value++;
+        if (cells[0].Value != 1 || cells[1].Value != 0) return false;
+        var cube = Array.CreateInstanceFromArrayType(typeof(int[,,]),new[] {2,0,9});
+        var matrix = Array.CreateInstance(typeof(string),new[] {3,4},new[] {0,0});
+        return cube.Rank == 3 && cube.GetLength(2) == 9 && cube.Length == 0
+          && matrix.GetValue(0,0) == null && matrix.Length == 12 && matrix.IsFixedSize
+          && !matrix.IsReadOnly && !matrix.IsSynchronized && matrix.SyncRoot == matrix;
+      }
+    }`,'Example');
+  assert.equal(script.invoke('Run'),true);
+});
+
+test('array enumerators flatten rectangular cells, reset and retain box metadata', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Example {
+      string Run() {
+        var values = new object[,] { { 1L, 1U }, { (short)1, "x" } };
+        var e = values.GetEnumerator();
+        string result = "";
+        while (e.MoveNext()) result += e.Current.GetType().Name;
+        try { var invalid = e.Current; } catch (InvalidOperationException) { result += "/"; }
+        e.Reset();
+        values[0,0] = 5;
+        if (e.MoveNext()) result += e.Current.GetType().Name;
+        return result;
+      }
+    }`);
+  assert.equal(script.invoke('Run'),'Int64UInt32Int16String/Int32');
+});
+
+test('Array.AsReadOnly exposes live entries with boxed types and no writable indexer', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Example {
+      string Run() {
+        var a = new object[] { 1, 1L };
+        var view = Array.AsReadOnly(a);
+        a[0] = 1U;
+        if (view.Count != 2 || view[0] is not uint || view.IndexOf(1L) != 1 || view.Contains(1)) return "type";
+        var copied = new object[2];
+        view.CopyTo(copied,0);
+        if (copied is not [uint,long]) return "copy";
+        string names = "";
+        foreach (object value in view) names += value.GetType().Name;
+        return names;
+      }
+      void Bad() { var view = Array.AsReadOnly(new int[] {1}); view[0] = 2; }
+    }`);
+  assert.equal(script.invoke('Run'),'UInt32Int64');
+  assert.throws(()=>script.invoke('Bad'),/read-only|writable|assign/i);
+});
+
+test('dynamic array construction checks rank, accessor safety, nonzero origins and work limits', () => {
+  let touched = false;
+  const trap = {get FullName(){ touched=true; return 'int'; }};
+  const args = Object.defineProperty([],0,{get(){ touched=true; return 3; }});
+  const script = new CSharpInterpreter({globals:{Trap:trap,Lengths:args},maxSteps:100}).create(`
+    using System;
+    class Example {
+      object Forged() => Array.CreateInstance(Trap,2);
+      object Length() => Array.CreateInstance(typeof(int),Lengths);
+      object Rank() => Array.CreateInstanceFromArrayType(typeof(int[,]),3);
+      object Bounds() => Array.CreateInstance(typeof(int),new[] {3},new[] {1});
+      object Wide() => Array.CreateInstance(typeof(int),1000,0);
+    }`);
+  for (const method of ['Forged','Length','Rank','Bounds'])
+    assert.throws(()=>script.invoke(method),e=>['ArgumentException','ArgumentOutOfRangeException','NotSupportedException'].includes(e.value?.Name));
+  assert.equal(touched,false);
+  assert.throws(()=>script.invoke('Wide'),/Step limit/);
+});
+
 test('object array writes, reads and fills preserve the boxed type at each position', () => {
   const script = new CSharpInterpreter().create(`
     using System;

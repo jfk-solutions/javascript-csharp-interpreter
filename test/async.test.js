@@ -28,6 +28,84 @@ test('awaited arguments reach interpolation gates before holes run',async t=>{
   assert.equal(await app.invoke('Run',true),11);
 });
 
+test('omitted calls skip receiver evaluation and awaited arguments',async t=>{
+  const source = `
+    using System.Threading.Tasks;
+    partial class App {
+      int calls;
+      App Receiver() { calls += 100; return this; }
+      async Task<int> Next() { calls++; await Task.Yield(); return calls; }
+      [System.Diagnostics.Conditional("TRACE_TEST")] void Trace(int i) { calls += 1000; }
+      partial void Observe(int i);
+      public async Task<int> Run() {
+        Receiver().Trace(await Next());
+        Receiver().Observe(await Next());
+        return await Next();
+      }
+    }`;
+  for (const [symbols,expected] of [[[],1],[['TRACE_TEST'],1102]]) {
+    const instance = await new CSharpInterpreter({symbols}).createAsync(source,'App');
+    t.after(()=>instance.dispose());
+    assert.equal(await instance.invoke('Run'),expected);
+  }
+});
+
+test('target-typed arguments survive awaits in methods, delegates and constructors',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Threading.Tasks;
+    class Box {
+      public int Value;
+      public Box(int value) { Value = value; }
+    }
+    class Pair {
+      public int Score;
+      public Pair(Box box, int ignored, int[] numbers) { Score = box.Value*100 + ignored*10 + numbers[0]; }
+    }
+    class Bucket : System.Collections.IEnumerable {
+      public int Score;
+      public Bucket(Box box, int ignored) { Score = box.Value*100 + ignored*10; }
+      public void Add(int n) { Score += n; }
+      public System.Collections.IEnumerator GetEnumerator() { yield break; }
+    }
+    class App {
+      int calls;
+      async Task<int> Next() { calls++; await Task.Yield(); return calls; }
+      int Combine(Box box, int ignored, int[] numbers) => box.Value*100 + ignored*10 + numbers[0];
+      int Update(ref int count, Box box) => count += box.Value;
+      public async Task<int> ByRef() {
+        calls = 0;
+        int n = 7;
+        return Update(ref n, new(await Next()));
+      }
+      public async Task<int> Call() {
+        calls = 0;
+        return Combine(numbers:[await Next()],ignored:default,box:new(await Next()));
+      }
+      public async Task<int> Construct() {
+        calls = 0;
+        Pair pair = new(new(await Next()),default,[await Next()]);
+        return pair.Score;
+      }
+      public async Task<int> Collection() {
+        calls = 0;
+        Bucket bucket = [with(new(await Next()),default),await Next()];
+        return bucket.Score;
+      }
+      public async Task<int> Delegate() {
+        calls = 0;
+        Func<Box,int,int[],int> combine = (box,n,items) => box.Value*100+n*10+items[0];
+        return combine(new(await Next()),default,[await Next()]);
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Call'),201);
+  assert.equal(await instance.invoke('Construct'),102);
+  assert.equal(await instance.invoke('Collection'),102);
+  assert.equal(await instance.invoke('Delegate'),102);
+  assert.equal(await instance.invoke('ByRef'),8);
+});
+
 test('discards still evaluate their RHS and do not shadow declared underscores',async t=>{
   const app = await new CSharpInterpreter().createAsync(`
     using System.Threading.Tasks;

@@ -2,8 +2,108 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { scriptAssignable } from '../src/runtime/assignability.js';
+import { erasable } from '../src/runtime/conditional-targets.js';
+import { parse } from '../src/parser.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
+
+test('only optional partial declarations without an implementation omit calls and side effects',()=>{
+  assert.equal(run(`
+    partial class Test {
+      int n;
+      Test Make() { n++; return this; }
+      partial void Trace(int x);
+      void Trace(string text) { n += 3; }
+      partial void Active(int x);
+      int Run() {
+        Make().Trace(++n);
+        Trace("active");
+        Active(++n);
+        return n;
+      }
+    }
+    partial class Test { partial void Active(int value) { n += value; } }
+    `),8);
+  const methods = parse(`partial class Test {
+    partial void Optional();
+    private partial void Required();
+    partial void Out(out int value);
+    static extern partial void External();
+    partial int Value();
+  }`).classes[0].methods;
+  assert.deepEqual(methods.map(erasable),[true,false,false,false,false]);
+});
+
+test('conditional calls omit factory receivers, property getters, arguments and overrides',()=>{
+  const source = `
+    using System.Diagnostics;
+    class Log {
+      [Conditional("TRACE_UI")] public virtual void Emit(int x) { }
+    }
+    class Test : Log {
+      int reads;
+      Test Make() { reads++; return this; }
+      Test Current { get { reads++; return this; } }
+      public override void Emit(int x) { reads += 10; }
+      public int Run() {
+        Make().Emit(++reads);
+        Current.Emit(++reads);
+        this.Emit(++reads);
+        base.Emit(++reads);
+        Emit(++reads);
+        return reads;
+      }
+    }`;
+  assert.equal(run(source),0);
+  assert.equal(new CSharpInterpreter({symbols:['TRACE_UI']}).create(source,'Test').invoke('Run'),47);
+});
+
+test('conditional target lookup respects imports, qualified names and local function shadowing',()=>{
+  const source = `
+    using System.Diagnostics;
+    using static Diagnostics.Log;
+    namespace Diagnostics {
+      public static class Log {
+        [Conditional("LOG_EVENTS")] public static void Write(int value) { }
+      }
+    }
+    class Test {
+      void Trace(int value) { }
+      public int Run() {
+        [Conditional("LOG_LOCAL")] static void Trace(int value) { }
+        int n = 0;
+        Write(++n);
+        global::Diagnostics.Log.Write(++n);
+        Trace(++n);
+        return n;
+      }
+    }`;
+  for (const [symbols,expected] of [[[],0],[['LOG_EVENTS'],2],[['LOG_LOCAL'],1]]) {
+    const app = new CSharpInterpreter({symbols}).create(source,'Test');
+    assert.equal(app.invoke('Run'),expected);
+  }
+});
+
+test('conditional target discovery never initializes a static receiver or reads its host-backed property',()=>{
+  let probes = 0;
+  const instance = new CSharpInterpreter({globals:{Probe:()=>++probes}}).create(`
+    using System.Diagnostics;
+    class Sink {
+      static Sink() { Probe(); }
+      [Conditional("OBSERVE")] public static void Log(int x) {}
+      [Conditional("OBSERVE")] public void Emit(int x) {}
+    }
+    class Test {
+      Sink Receiver { get { Probe(); return new Sink(); } }
+      public int Run() {
+        Sink.Log(Probe());
+        Receiver.Emit(Probe());
+        return 0;
+      }
+    }`,'Test');
+  assert.equal(instance.invoke('Run'),0);
+  assert.equal(probes,0);
+});
 
 test('inline arrays alias the declared field and preserve element refs across other writes',()=>{
   assert.equal(run(`

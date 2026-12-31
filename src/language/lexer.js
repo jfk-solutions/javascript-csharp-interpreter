@@ -152,7 +152,7 @@ function lineDirective(rest, index, directiveStart, onLine) {
 
 // Optional token spans are half-open UTF-16 offsets into the original input.
 // Normalizing escapes and format characters can change an identifier's length.
-export function tokenize(source, predefined = [], includeEnds = false, onLine) {
+export function tokenize(source, predefined = [], includeEnds = false, onLine, onSymbols) {
   if (typeof source !== 'string') throw new TypeError('Expected C# source');
   if (source.length > 1_000_000) throw new SyntaxError('Source length limit exceeded');
   const tokens = [];
@@ -326,6 +326,9 @@ export function tokenize(source, predefined = [], includeEnds = false, onLine) {
   if (branches.length) invalid('Expected #endif', index);
   if (regions.length) invalid('Expected #endregion', index);
   tokens.push(includeEnds ? { text:'', index, end:index } : { text:'', index });
+  // Active definitions must precede the first code token. The final set
+  // therefore applies to every call in this file, including interpolations.
+  onSymbols?.(symbols);
   return tokens;
 }
 

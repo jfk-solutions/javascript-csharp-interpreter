@@ -151,3 +151,27 @@ test('one top-level entry can use dependencies and qualified libraries from anot
   assert.equal(output.join('').trim(),'6');
   app.dispose();
 });
+test('Conditional uses caller file symbols and never filters direct host invocation',t=>{
+  const files = [
+    {path:'Logging.cs',source:`using System.Diagnostics;
+      partial class App {
+        int state;
+        [Conditional("LOCAL_LOG")] public void Log(int value) => state += value;
+        public int Current() => state;
+      }`},
+    {path:'Enabled.cs',source:`#define LOCAL_LOG
+      partial class App { public void Enabled() => Log(++state); }`},
+    {path:'Disabled.cs',source:`#undef LOCAL_LOG
+      partial class App { public void Disabled() => Log(++state); }`}
+  ];
+  for (const symbols of [[],['LOCAL_LOG']]) {
+    const app = new CSharpInterpreter({symbols}).create(files,'App');
+    t.after(()=>app.dispose());
+    app.invoke('Disabled');
+    assert.equal(app.invoke('Current'),0);
+    app.invoke('Enabled');
+    assert.equal(app.invoke('Current'),2);
+    app.invokeWhere('Log',m=>m.parameters[0].type==='int',3);
+    assert.equal(app.invoke('Current'),5);
+  }
+});

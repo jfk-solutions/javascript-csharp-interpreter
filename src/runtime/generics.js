@@ -128,22 +128,38 @@ function outCall(expr) {
 // Infer only from syntax and parameter types. Never execute a lambda, a host
 // getter or an arbitrary conversion to decide which overload to invoke.
 const captured = Symbol('captured locals');
+function capturedSlot(params,name,tick) {
+  for (let frame=params.get(captured);frame;frame=frame.parent) {
+    tick();
+    const slot = frame.bindings.get(name);
+    if (slot) return slot;
+  }
+}
+
+// Keep inferred out declarations private to this probe. The caller's
+// bindings supply declared types only and are never read as values.
+export function inferExpressionType(node,locals,tick,scope,isType) {
+  return expressionType(node,new Map([[captured,locals]]),tick,scope,isType);
+}
+
 function expressionType(node,params,tick,scope,isType) {
   if (!node) return;
   tick();
   const read = child=>expressionType(child,params,tick,scope,isType);
   switch (node.kind) {
     case 'literal': return node.numericType ?? scalarType(node.value);
-    case 'interpolate': return 'string';
+    case 'interpolate': return node.utf8 ? 'ReadOnlySpan<byte>' : 'string';
     case 'name': {
-      if (params.has(node.name)) return params.get(node.name);
-      for (let frame=params.get(captured);frame;frame=frame.parent) {
-        tick();
-        const slot = frame.bindings.get(node.name);
-        if (slot) return slot.type === 'var' ? undefined : slot.type;
+      if (node.global || node.aliasRoot) return;
+      if (node.receiver) {
+        const owner = params.get(captured)?.declaring ?? scope;
+        if (owner) return node.name === 'base' ? owner.base : isType?.fullName?.(owner);
+        return;
       }
-      if (!node.receiver) return isType?.lambdaMember?.(node,undefined,scope,isType);
-      break;
+      if (params.has(node.name)) return params.get(node.name);
+      const slot = capturedSlot(params,node.name,tick);
+      if (slot) return slot.type === 'var' ? undefined : slot.type;
+      return isType?.lambdaMember?.(node,undefined,scope,isType);
     }
     // Keep heterogeneous range variables distinct across transparent rows.
     case 'array': {
@@ -157,7 +173,21 @@ function expressionType(node,params,tick,scope,isType) {
     case 'cast': case 'default': return node.name;
     case 'is': return 'bool';
     case 'typeof': return 'Type';
-    case 'unary': return node.op === '!' ? 'bool' : read(node.arg);
+    case 'assign': return read(node.left);
+    case 'unary': {
+      if (node.op === '^') return 'Index';
+      const type = read(node.arg);
+      const suffix = type?.endsWith('?') ? '?' : '';
+      if (node.op === '!') return 'bool' + suffix;
+      if (node.op === 'await' && type && ['Task','ValueTask'].includes(simple(type)))
+        return typeArguments(type)[0] ?? 'void';
+      if (type && ['+','-','~'].includes(node.op)) {
+        const name = simple(type);
+        if (['sbyte','byte','short','ushort','char'].includes(name)) return 'int'+suffix;
+        if (name === 'uint' && node.op === '-') return 'long'+suffix;
+      }
+      return type;
+    }
     case 'conditional': {
       const call = outCall(node.test);
       if (call) read(call);
@@ -191,6 +221,13 @@ function expressionType(node,params,tick,scope,isType) {
       break;
     }
     case 'call': {
+      if (node.callee?.kind === 'name' && !node.callee.global && !node.callee.aliasRoot) {
+        const name = node.callee.name;
+        const slot = params.has(name) ? undefined : capturedSlot(params,name,tick);
+        if (slot?.localMethod) return slot.localMethod.result;
+        if (slot || params.has(name))
+          return delegateSignature(slot?.type ?? params.get(name),isType?.lookupType,scope)?.result;
+      }
       const result = isType?.lambdaCall?.(node,read,scope,isType,params);
       if (result) return result;
       if (node.callee?.kind === 'member' && node.callee.name === 'ToString') return 'string';
@@ -199,17 +236,20 @@ function expressionType(node,params,tick,scope,isType) {
     case 'binary': {
       if (['==','!=','<','>','<=','>=','&&','||'].includes(node.op)) return 'bool';
       const left = read(node.left), right = read(node.right);
-      if (node.op === '+' && (left === 'string' || right === 'string')) return 'string';
       if (node.op === '??') {
         if (!left?.endsWith('?')) return left;
         if (right) return bestBound(new Set([left.slice(0,-1),right]));
         return;
       }
-      const a = left?.replace(/\?$/,''), b = right?.replace(/\?$/,'');
+      const a = canonicalToken(left?.replace(/\?$/,'')), b = canonicalToken(right?.replace(/\?$/,''));
+      const lifted = left?.endsWith('?') || right?.endsWith('?');
+      if (node.op === '+' && (a === 'string' || b === 'string')) return 'string';
+      if (a === 'bool' && b === 'bool' && ['&','|','^'].includes(node.op))
+        return lifted ? 'bool?' : 'bool';
       if (!widening.has(a) || !widening.has(b)) return;
       const result = ['double','float','decimal'].some(t=>t === a || t === b)
         ? bestBound(new Set([a,b])) : promotion(node.op,a,b,node.left,node.right);
-      return result && (left !== a || right !== b) ? result+'?' : result;
+      return result && lifted ? result+'?' : result;
     }
   }
 }
@@ -307,7 +347,7 @@ export function generics(tick,declaring) {
           copy[k] = substitute(v);
         } else if (['typeArgs','types','bases','caseTypes'].includes(k) && Array.isArray(v)) {
           copy[k] = v.map(t=>typeof t === 'string' ? substitute(t) : t);
-        } else if (['usings','attributes','generic','modifiers'].includes(k)) copy[k] = v;
+        } else if (['usings','attributes','generic','modifiers','conditionalSymbols'].includes(k)) copy[k] = v;
         else copy[k] = visit(v);
       }
       for (const [name,value] of shadowed) mapping.set(name,value);

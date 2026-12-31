@@ -92,6 +92,30 @@ The first entry created in a session runs methods marked with `System.Runtime.Co
 
 Parsing and project analysis never run these methods. Dependency results include the initializer types and their dependencies, even when the entry has no direct reference to them.
 
+### Omit conditional calls
+
+The interpreter checks a script method's `[Conditional]` attributes against the symbols at the call site. With no matching symbol, the receiver and arguments are skipped. The same applies to optional `partial void` declarations with no implementation. Host calls through `invoke` and `invokeWhere` remain explicit.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const source = `
+  using System.Diagnostics;
+  class Probe {
+    int calls;
+    [Conditional("LOG")] void Record(int value) { }
+    public int Run() { Record(++calls); return calls; }
+  }`;
+
+for (const symbols of [[], ['LOG']]) {
+  const probe = new CSharpInterpreter({ symbols }).create(source, 'Probe');
+  console.log(probe.invoke('Run')); // 0, then 1
+  probe.dispose();
+}
+```
+
+In a multi-file project, `#define` and `#undef` affect only the file containing the directive. Multiple conditional attributes on one method are alternatives. The built-in `Debug` and `Trace` callbacks keep their existing behavior and run when reached.
+
 ### Capture caller information
 
 Optional parameters can record the calling member and the original argument text.
@@ -403,6 +427,8 @@ Script types can declare implicit and explicit conversion operators, including c
 
 `OverloadResolutionPriority` filters applicable overloads within each declaring type before ordinary argument ranking. It accepts integer literals and simple constant expressions using fields of the declaring type. External invocation predicates still restrict the candidates first.
 
+Calls can infer the target of `new()`, `default` and collection expressions from a method, constructor or delegate signature. Common generic collection operations such as `List<T>.Add` also supply a target. See the [argument examples](test/parity/TargetArguments.cs) for nested expressions and overloads.
+
 Expanded `params` arguments can populate a `HashSet<T>`, a list for `IList<T>` or `ICollection<T>`, or a script collection that directly implements `IEnumerable<T>` and has a parameterless constructor and an `Add` method. Extension methods named `Deconstruct` work in assignments, declarations and positional patterns.
 
 Closed script types such as `Box<int>` and `Box<string>` have separate static storage. Generic methods support explicit arguments and inference from common primitive, array and constructed types.
@@ -433,7 +459,7 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | Namespace | Available examples |
 | --- | --- |
 | Core `System` | Strings, numeric parsing and conversions, `Math`, `Random`, `DateTime`, `TimeSpan`, `Guid`, `Console`, exceptions, `Array` and `BitConverter` |
-| `System.Collections.Generic`, `System.Linq` | `List<T>`, `LinkedList<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, `Queue<T>`, `PriorityQueue<TElement,TPriority>`, `Stack<T>`, `GroupBy`, `ToLookup`, `CountBy`, `AggregateBy`, `Index`, `Shuffle`, `LeftJoin` and `RightJoin` |
+| `System.Collections.Generic`, `System.Linq` | `List<T>`, `LinkedList<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, `SortedSet<T>`, `Queue<T>`, `PriorityQueue<TElement,TPriority>`, `Stack<T>`, `GroupBy`, `ToLookup`, `CountBy`, `AggregateBy`, `Index`, `Shuffle`, `Zip`, `SequenceEqual`, `LeftJoin` and `RightJoin` |
 | `System.Text`, `System.Globalization` | `StringBuilder`, `Rune`, UTF-8, ASCII and read-only culture, number and date information |
 | `System.Text.Json`, `System.Text.RegularExpressions`, `System.Xml.Linq` | Selected `JsonSerializer` operations, bounded regex matching, splitting and replacement, in-memory `XDocument.Parse` and attribute updates |
 | `System.IO` | `MemoryStream`, `BinaryReader`, `BinaryWriter`, `StreamReader`, `StreamWriter`, `StringReader`, `StringWriter`, `IOException`, `EndOfStreamException`, `InvalidDataException`. In-memory data only |

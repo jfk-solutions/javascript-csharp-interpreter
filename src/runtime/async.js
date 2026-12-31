@@ -123,10 +123,20 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
     return p.indexReference({...arg,args},frame,target,{receiverType:hint.type,owner:frame.owner});
   }
 
-  function* argumentsFor(nodes,frame,invocation,fn) {
+  function argumentPlans(fn,nodes,frame,invocation,delegateType) {
+    if (!fn || !nodes?.length) return;
+    const handler = p.handlerArguments?.(fn,nodes,frame,invocation?.types);
+    const targets = p.argumentTargets?.(fn,nodes,frame,invocation?.types,delegateType);
+    if (handler || targets) return {handler,targets};
+  }
+
+  function unavailableReference() {
+    throw new TypeError('Cannot access a reference during argument inference');
+  }
+
+  function* argumentsFor(nodes,frame,invocation,plans) {
     const args = [], hints = [], references = [];
     Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints});
-    const plan = fn && p.handlerArguments?.(fn,nodes,frame,invocation.types);
     const lastAwait = nodes.findLastIndex(asynchronous);
     for (const [i,arg] of nodes.entries()) {
       const hint = {modifier:arg.modifier,typeOwner:frame.owner ?? p.scriptType(frame.receiver)};
@@ -135,14 +145,18 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         if (ref.property || !ref.set && arg.modifier !== 'in') throw new TypeError('Expected writable argument');
         hint.type = ref.type;
         references.push({i,ref,modifier:arg.modifier});
-        args.push(undefined);
+        // A later target-typed argument can depend on this ref overload.
+        // Only expose its signature to the probe, never the live location.
+        args.push(plans && referenceArgument(ref.type ?? 'var',arg.modifier,
+          unavailableReference,unavailableReference));
       } else {
         // The compiler can bind an omitted "in" to storage too. Retain the
         // ordinary value independently for overloads that take it by value.
         if (i < lastAwait && ['name','member','index'].includes(arg.kind)) hint.receiverNode = arg;
-        const target = plan?.(i,args);
+        const target = plans?.handler?.(i,args);
         if (target) hint.handlerExtra = target.extra;
-        args.push(yield* expression(arg,frame,target?.type,hint));
+        const expected = target?.type ?? plans?.targets?.(i,args);
+        args.push(yield* expression(arg,frame,expected,hint));
         if (hint.receiverRef?.type && !hint.receiverRef.fork &&
             !(arg.kind === 'name' && fieldOf(frame.receiver,arg.name)?.refReturn))
           references.push({i,ref:hint.receiverRef,modifier:'in',implicit:true});
@@ -153,7 +167,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
       if (arg.callerText !== undefined) hint.callerText = arg.callerText;
       hints.push(hint);
     }
-    // Expose branded arguments only when no suspension remains before the call.
+    // Expose live arguments only when no suspension remains before the call.
     for (const {i,ref,modifier,implicit} of references) {
       const write = modifier === 'in' ? ()=>{ throw new TypeError('Read-only argument'); } : ref.set;
       const location = referenceArgument(ref.type ?? 'var',modifier,ref.get,write,p.signal,ref);
@@ -319,14 +333,19 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         if (node.args) reduced.args = yield* sequence(node.args);
         break;
       case 'call': {
+        if (p.omitCall?.(node,frame)) return;
         const callee = {call:true};
         const fn = yield* expression(node.callee,frame,undefined,callee);
         if (fn == null && node.callee.optional) return null;
         if (typeof fn !== 'function') throw new TypeError('Expected callable');
-        const {args,hints,names} = yield* argumentsFor(node.args,frame,node,fn);
+        const plans = argumentPlans(fn,node.args,frame,node,callee.type);
+        const {args,hints,names} = yield* argumentsFor(node.args,frame,node,plans);
         context.type = typeof callee.result === 'function' ? callee.result(hints,node.types) : callee.result;
         context.types = node.types;
-        if (callee.type) context.delegateType = callee.type;
+        if (callee.type) {
+          context.delegateType = callee.type;
+          context.delegateOwner = callee.typeOwner ?? frame.owner;
+        }
         context.cooperative = node.cooperative;
         const result = p.call(fn,args,names,context);
         return node.cooperative && p.suspended(result) ? yield result : result;
@@ -335,8 +354,9 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         let constructed;
         if (node.arg) reduced.arg = yield* snapshot(node.arg);
         if (node.kind === 'with') context.type = reduced.arg.numericType;
-        if (node.args?.some(arg=>arg.modifier || p.handlerArguments && arg.kind==='interpolate')) {
-          const {args,names} = yield* argumentsFor(node.args,frame,node,node.name || type);
+        const plans = argumentPlans(node.name || type,node.args,frame,node);
+        if (plans || node.args?.some(arg=>arg.modifier)) {
+          const {args,names} = yield* argumentsFor(node.args,frame,node,plans);
           context.type = node.name || type;
           constructed = p.construct(context.type,args,frame,names);
           if (!asynchronous(node.init)) return p.initialize(constructed,node.init,frame);
@@ -378,7 +398,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
             if (item.kind !== 'assign') {
               const add = p.member(receiver(),'Add',{call:true}).get();
               const nodes = item.kind === 'array' && item.initializer ? item.items : [item];
-              const {args,names} = yield* argumentsFor(nodes,frame);
+              const {args,names} = yield* argumentsFor(nodes,frame,undefined,argumentPlans(add,nodes,frame));
               p.call(add,args,names,{});
               continue;
             }
@@ -414,7 +434,8 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         let target, add;
         if (node.constructorArgs) {
           if (!type || type === 'var') throw new TypeError('Missing collection target type');
-          const {args,names} = yield* argumentsFor(node.constructorArgs,frame,node);
+          const plans = argumentPlans(type,node.constructorArgs,frame,node);
+          const {args,names} = yield* argumentsFor(node.constructorArgs,frame,node,plans);
           target = p.construct(type,args,frame,names);
           add = p.member(target,'Add',{call:true}).get();
         }
@@ -439,7 +460,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         if (target) return target;
         if (builder) return builder.build(values);
         if (type?.endsWith('[]')) Object.defineProperty(values,Symbol.for('csharp.arrayType'),{value:type});
-        if (collection && ['List','HashSet','ImmutableArray'].includes(simple(collection)))
+        if (collection && ['List','HashSet','SortedSet','ImmutableArray'].includes(simple(collection)))
           return p.construct(collection,[values],frame);
         return values;
       }

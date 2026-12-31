@@ -7,12 +7,14 @@ import { decimal, decimalOp, isDecimal } from '../decimal.js';
 import { equality } from './linq-equality.js';
 import { indexedType, linqOperator, operatorNames } from './linq-operators.js';
 import { keyedAggregates } from './linq-keyed.js';
+import { zipped, sequenceEqual } from './linq-zip.js';
 import { pairTypes } from './key-value-pair.js';
 import { boxedAt, markBox } from '../runtime/boxing.js';
 import { withCallContext } from '../runtime/host.js';
 import { simple } from '../runtime/types.js';
 import { scalarType } from '../runtime/generics.js';
 import { projectionType } from '../runtime/lambdas.js';
+import { isTuple, tupleFields, tupleSlot } from '../runtime/tuples.js';
 
 const identity = item => item;
 const elementResults = new Set(['First','FirstOrDefault','Last','LastOrDefault',
@@ -26,7 +28,7 @@ const extensions = new Set([
   'Select','SelectMany','Join','GroupJoin','LeftJoin','RightJoin',
   'Order','OrderDescending','OrderBy','OrderByDescending','ThenBy','ThenByDescending',
   'OfType','Cast','GroupBy','ToLookup','Skip','Take',
-  'Concat','Sum','Average','Min',
+  'Concat','Sum','Average','Min','Zip','SequenceEqual',
   'Max','ToDictionary','ToHashSet','ToList','ToArray',
   'CountBy','AggregateBy',...operatorNames
 ]);
@@ -175,6 +177,7 @@ export function linq(runtime) {
   const elementTypes = new WeakMap();
   runtime.linqElement = value => elementTypes.get(value);
   const knownElement = value => elementTypes.get(value) ?? runtime.immutableArrayType?.(value);
+  const elementOf = (value,declared) => knownElement(value) ?? sequenceElement(value,declared);
   const lookups = new WeakMap();
   const groupKeys = new WeakMap();
   function boxedScalar(value,declared,actual) {
@@ -356,7 +359,7 @@ export function linq(runtime) {
   }
   function resultOf(key,element,hint) {
     if (key === 'Count') return 'int';
-    if (key === 'Contains') return 'bool';
+    if (key === 'Contains' || key === 'SequenceEqual') return 'bool';
     if (key === 'ToHashSet' && element) return 'HashSet<' + element + '>';
     if (key === 'Chunk' && element) return 'IEnumerable<' + element + '[]>';
     if (key === 'Index') return 'IEnumerable<' + indexedType(element) + '>';
@@ -371,7 +374,7 @@ export function linq(runtime) {
 
   function operator(value,context,key) {
     const type = context.types?.[0];
-    const sourceType = knownElement(value) ?? sequenceElement(value,context.receiverType);
+    const sourceType = elementOf(value,context.receiverType);
     const element = type ?? sourceType;
     context.element = element;
     const items = box => values(value,sourceType ?? type,box);
@@ -618,6 +621,8 @@ export function linq(runtime) {
     }
 
     switch (key) {
+      case 'Zip': return zipped({items,values,element,context,typed,query,elementOf,selectorType,typedLambda,copyValue});
+      case 'SequenceEqual': return sequenceEqual({runtime,value,items,values,element,context,elementOf,boxedScalar});
       case 'Any': return (predicate) => {
         for (const _ of matching(predicate)) return true;
         return false;
@@ -728,17 +733,56 @@ export function linq(runtime) {
       case 'Average': return selector => aggregate('Average', selector);
       case 'Min': return selector => aggregate('Min', selector);
       case 'Max': return selector => aggregate('Max', selector);
-      case 'ToDictionary': return (selector, project, comparer) => {
-        if (typeof project !== 'function') {
+      case 'ToDictionary': return function ToDictionary(selector, project, comparer) {
+        const pairs = typeof selector !== 'function';
+        const fields = tupleFields(sourceType);
+        const pairSource = fields?.length === 2 || /KeyValuePair</.test(sourceType) || value instanceof Map;
+        if (pairs && (arguments.length > 1 || selector === null && !pairSource))
+          throw error('ArgumentNullException','Missing dictionary key selector');
+        if (pairs) comparer = selector;
+        else if (typeof project !== 'function') {
           comparer = project;
           project = identity;
         }
         const dictionary = generic.classes.Dictionary(undefined, comparer);
-        for (const item of items()) {
-          const key = selector(item), element = project(item);
+        const box = {};
+        let keyType, valueType;
+        if (pairs) {
+          keyType = context.types?.[0] ?? fields?.[0]?.type;
+          valueType = context.types?.[1] ?? fields?.[1]?.type;
+        } else {
+          keyType = context.types?.[1] ?? selectorType(selector,element);
+          valueType = context.types?.[2] ?? selectorType(project,element);
+          selector = typedLambda(selector,{declared:element,box});
+          project = typedLambda(project,{declared:element,box});
+        }
+        for (const item of values(value,sourceType,box)) {
+          let key, entry;
+          if (!pairs) {
+            key = selector(item);
+            entry = project(item);
+          } else if (isTuple(item) && item.length === 2) {
+            key = item[0];
+            entry = item[1];
+            keyType ??= tupleSlot(item,'Item1')?.type;
+            valueType ??= tupleSlot(item,'Item2')?.type;
+          } else {
+            // Only read Key and Value from CLR pairs or the fresh entries
+            // produced by values(Map). Never inspect host lookalikes.
+            const types = pairTypes(item);
+            if (!types && !(value instanceof Map)) throw new TypeError('Expected key-value pairs');
+            key = item.Key;
+            entry = item.Value;
+            keyType ??= types?.[0];
+            valueType ??= types?.[1];
+          }
           if (key == null) throw error('ArgumentNullException','Null dictionary key');
           if (dictionary.has(key)) throw error('ArgumentException','Duplicate dictionary key');
-          dictionary.set(key, element);
+          dictionary.set(key,entry,undefined,valueType);
+        }
+        if (keyType && valueType) {
+          const type = 'Dictionary<'+keyType+','+valueType+'>';
+          runtime.tag?.(dictionary,type,'System.Collections.Generic.'+type,'Dictionary');
         }
         return dictionary;
       };

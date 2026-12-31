@@ -180,15 +180,16 @@ export function expressions(p) {
     return ref;
   }
 
-  function argumentsList(nodes,locals,node,fn) {
+  function argumentsList(nodes,locals,node,fn,delegateType) {
     const hints = nodes.map(()=>({}));
     const values = [];
     Object.defineProperty(values,Symbol.for('csharp.hints'),{value:hints});
-    const plan = fn && p.handlerArguments?.(fn,nodes,locals,node.types);
+    const plan = fn && p.handlerArguments?.(fn,nodes,locals,node?.types);
+    const targets = fn && p.argumentTargets(fn,nodes,locals,node?.types,delegateType);
     for (let i=0;i<nodes.length;i++) {
       const target = plan?.(i,values);
       if (target) hints[i].handlerExtra = target.extra;
-      values.push(argument(nodes[i],locals,hints[i],target?.type));
+      values.push(argument(nodes[i],locals,hints[i],target?.type ?? targets?.(i,values)));
     }
     if (node?.callerLocation) Object.defineProperty(values,Symbol.for('csharp.caller'),{
       value:{...node.callerLocation,receiverText:(node.callee ?? node).target?.callerText}
@@ -291,7 +292,7 @@ export function expressions(p) {
       } else {
         const args = item.kind === 'array' && item.initializer ? item.items : [item];
         const add = member(receiver(),'Add',{call:true}).get();
-        p.call(add,argumentsList(args,locals),args.map(arg=>arg.argName));
+        p.call(add,argumentsList(args,locals,undefined,add),args.map(arg=>arg.argName));
       }
     }
     if (anonymous) projectionTypes.set(receiver(),fields);
@@ -444,13 +445,14 @@ export function expressions(p) {
           return row;
         }
         const collection = p.collectionTarget(expectedType,locals.owner);
+        if (expectedType && expectedType!=='var') context.type = expectedType;
         if (collection && !node.items.length && !node.constructorArgs) {
           context.type = collection;
           return construct(collection,simple(collection)==='ImmutableArray' ? [[]] : [],locals);
         }
         if (node.constructorArgs) {
           if (!expectedType || expectedType === 'var') throw new TypeError('Missing collection target type');
-          const args = argumentsList(node.constructorArgs,locals,node);
+          const args = argumentsList(node.constructorArgs,locals,node,expectedType);
           const result = construct(expectedType,args,locals,node.constructorArgs.map(arg=>arg.argName));
           const add = member(result,'Add',{call:true}).get();
           for (const [value,hint] of elements(node.items,locals,itemType(expectedType))) {
@@ -474,7 +476,7 @@ export function expressions(p) {
         }
         if (expectedType?.endsWith('[]'))
           Object.defineProperty(values,arrayType,{value:expectedType});
-        if (collection && ['List','HashSet','ImmutableArray'].includes(simple(collection)))
+        if (collection && ['List','HashSet','SortedSet','ImmutableArray'].includes(simple(collection)))
           return construct(collection,[values],locals);
         return values;
       }
@@ -493,6 +495,7 @@ export function expressions(p) {
         return makeTuple(tuple,fields,p.copyValue);
       }
       case 'call': {
+        if (p.omitCall?.(node,locals)) return;
         const callee = {chain:true,call:true,invocation:node};
         const fn = evaluate(node.callee,locals,undefined,callee);
         if (fn === skipped) {
@@ -500,11 +503,14 @@ export function expressions(p) {
           return lifted.finishAccess(context,node,skip());
         }
         if (typeof fn !== 'function') throw new TypeError('Expected callable');
-        const args = argumentsList(node.args,locals,node,fn);
+        const args = argumentsList(node.args,locals,node,fn,callee.type);
         context.type = typeof callee.result === 'function'
           ? callee.result(args[Symbol.for('csharp.hints')],node.types) : callee.result;
         context.types = node.types;
-        if (callee.type) context.delegateType = callee.type;
+        if (callee.type) {
+          context.delegateType = callee.type;
+          context.delegateOwner = callee.typeOwner ?? locals.owner;
+        }
         const result = p.call(fn,args,node.args.map(arg=>arg.argName),context);
         return callee.conditionalAccess ? lifted.finishAccess(context,node,result) : result;
       }

@@ -5,6 +5,109 @@ import { CSharpInterpreter, createReference } from '../src/index.js';
 
 const tick = () => {};
 
+test('HashSet capacity, iterator invalidation and SortedSet views match .NET 11', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Probe {
+     public static string Run() {
+       var h = new HashSet<long>(4) { 1, 3 };
+       string text = h.Capacity + "/" + h.EnsureCapacity(20);
+       h.TrimExcess(3);
+       h.TryGetValue(3,out var item);
+       text += "/" + h.Capacity + "/" + item.GetType().Name;
+       var e = h.GetEnumerator();
+       e.MoveNext();
+       h.Remove(e.Current);
+       text += "/" + e.MoveNext();
+       h.Add(2);
+       try {e.MoveNext();} catch (InvalidOperationException) { text += "/invalid"; }
+       return text;
+     }
+     public static string Ordered() {
+       var s = new SortedSet<string>(StringComparer.OrdinalIgnoreCase) {"D","a","B","b","C"};
+       var v = s.GetViewBetween("b","d");
+       v.Remove("D");
+       s.Add("ca");
+       v.TryGetValue("b",out var stored);
+       string text = s.Count + "/" + v.Count + "/" + v.Min + "/" + v.Max + "/" + stored;
+       foreach (var item in v.Reverse()) text += item;
+       try { v.Add("E"); } catch (ArgumentOutOfRangeException) { text += "/range"; }
+       v.Clear();
+       return text + "/" + s.Min + "/" + s.Count;
+     }
+     public static string MathSet() {
+       var set = new SortedSet<int>{8,1,3,7,9,2,4,0,6,5};
+       var sub = set.GetViewBetween(2,7);
+       sub.SymmetricExceptWith(new[] {3,3,4});
+       sub.IntersectWith(new[]{7,2,6});
+       set.UnionWith(new[]{9,4});
+       sub.Remove(2);
+       string text = "";
+       foreach (int i in set) text += i;
+       int[] target = new int[4];
+       sub.CopyTo(target,1,2);
+       return text + "/" + sub.IsProperSubsetOf(set) + "/" + sub.SetEquals(new[]{7,4,6,6}) + "/" + target[1] + target[2];
+     }
+    }
+  `, 'Probe');
+  assert.equal(instance.invoke('Run'), '7/23/3/Int64/True/invalid');
+  assert.equal(instance.invoke('Ordered'), '4/3/B/ca/BcaCB/range/a/1');
+  assert.equal(instance.invoke('MathSet'), '0146789/True/True/46');
+});
+
+test('SortedSet respects script order, bounds, struct copies and step limits', async () => {
+  let probes = 0;
+  const Fake = {get Compare() { probes++; return () => 0; }};
+  const source = `
+    using System;
+    using System.Linq;
+    using System.Collections.Generic;
+    struct Cell { public int N; }
+    class Desc : IComparer<Cell> { public int Compare(Cell a, Cell b) => b.N - a.N; }
+    class Probe {
+      string Run() {
+        var cell = new Cell { N=3 };
+        var s = new SortedSet<Cell>(new Desc()) { cell, new Cell{N=8} };
+        cell.N = 1;
+        s.Add(cell);
+        var first = s.Min;
+        first.N = 5;
+        s.RemoveWhere(x => x.N == 1);
+        return s.Count + "/" + s.Min.N + "/" + s.Max.N + "/" + s.Comparer.Compare(s.Min,s.Max);
+      }
+      bool Invalid() {
+        SortedSet<int> s = [2,3,1];
+        var e = s.GetViewBetween(1,2).GetEnumerator();
+        s.Add(4);
+        try { e.MoveNext(); } catch (InvalidOperationException) { return true; }
+        return false;
+      }
+      int[] Sort(int[] items) {
+        var s = new SortedSet<int>(items);
+        s.RemoveWhere(n => n % 3 == 0);
+        return s.GetViewBetween(21,167).ToArray();
+      }
+      void Untrusted() { new SortedSet<int>(Fake); }
+      bool Reuse() {
+        var first = new HashSet<int>() { 4 };
+        var second = new HashSet<int>(first.Comparer) { 4 };
+        return second.SetEquals(first) && first.Comparer.Equals(4,4);
+      }
+    }`;
+  const instance = await new CSharpInterpreter({globals:{Fake}}).createAsync(source, 'Probe');
+  assert.equal(instance.invoke('Run'), '2/8/3/-5');
+  assert.equal(instance.invoke('Invalid'), true);
+  assert.equal(instance.invoke('Reuse'), true);
+  const items = Array.from({length:400},(_,i)=>i*59%199);
+  const expected = [...new Set(items)].filter(i=>i >= 21 && i <= 167 && i%3).sort((a,b)=>a-b);
+  assert.deepEqual(instance.invoke('Sort',items),expected);
+  assert.throws(() => instance.invoke('Untrusted'),/Unsupported sorted set comparer/);
+  assert.equal(probes,0);
+  const limited = await new CSharpInterpreter({maxSteps:300}).createAsync(source,'Probe');
+  assert.throws(() => limited.invoke('Sort',items),/Step limit/);
+});
+
 test('PriorityQueue copies structs, preserves boxed ranges, bounds iteration and rejects host comparers', async () => {
   let probes = 0;
   const Fake = {get Compare() { probes++; return () => 0; }};

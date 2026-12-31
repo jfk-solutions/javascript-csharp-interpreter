@@ -6,6 +6,82 @@ import { CSharpInterpreter } from '../src/index.js';
 const { globals, classes, member } = system();
 const method = (value, name) => member(value, name).get();
 
+test('Conditional supports aliases, const strings, nameof and alternative symbols',t=>{
+  const instance = new CSharpInterpreter().create(`
+    #define ONE
+    using System.Diagnostics;
+    using D = System.Diagnostics;
+    using Enabled = System.Diagnostics.ConditionalAttribute;
+    namespace N;
+    static class Flags {
+      static Flags() { throw new System.Exception("Unexpected initialization"); }
+      public const string Name = "O"+"NE";
+    }
+    class App {
+      const string Off="DIS"+"ABLED";
+      const int ONE=1;
+      int x;
+      [Conditional(Off)] void Skip(int value) => x+=100;
+      [D.Conditional(Flags.Name)] void Direct()=>x+=1;
+      [Enabled(nameof(ONE))] void ViaAlias()=>x+=2;
+      [global::System.Diagnostics.ConditionalAttribute("OFF"), Conditional("ONE")] void Any()=>x+=4;
+      public int Run(){ Skip(++x); Direct(); ViaAlias(); Any(); return x; }
+    }
+  `,'N.App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),7);
+});
+
+test('only the overridden slot inherits Conditional through intermediate base classes',t=>{
+  const source = `
+    using System.Diagnostics;
+    namespace N;
+    class Parent {
+      protected int x;
+      [Conditional("VERBOSE")] public virtual void Log(int value) => x+=100;
+      public virtual void Log(string value) => x+=100;
+    }
+    class Middle : Parent {}
+    class App : Middle {
+      public override void Log(int value) => x+=10;
+      public override void Log(string value) => x+=2;
+      public int Run(){ Log(++x); Log("test"); return x; }
+    }
+  `;
+  for (const [symbols,expected] of [[[],2],[['VERBOSE'],13]]) {
+    const instance = new CSharpInterpreter({symbols}).create(source,'N.App');
+    t.after(()=>instance.dispose());
+    assert.equal(instance.invoke('Run'),expected);
+  }
+});
+
+test('a same-named script attribute shadows only the unqualified Conditional spelling',t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System.Diagnostics;
+    namespace N;
+    class ConditionalAttribute : System.Attribute { public ConditionalAttribute(string s) {} }
+    class App {
+      int x;
+      [Conditional("OFF")] void Log()=>x++;
+      [System.Diagnostics.Conditional("OFF")] void Other()=>x+=100;
+      public int Run(){ Log(); Other(); return x; }
+    }
+  `,'N.App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),1);
+});
+
+test('a new method starts a separate slot even when the base method is conditional',t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System.Diagnostics;
+    namespace N;
+    class Parent { [Conditional("VERBOSE")] public virtual void Log(){} }
+    class App:Parent { int x; public new void Log()=>x++; public int Run(){ Log();return x;} }
+  `,'N.App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),1);
+});
+
 test('handler overloads forward the evaluated receiver and prior named arguments exactly once',t=>{
   const instance = new CSharpInterpreter().create(`
     using System.Runtime.CompilerServices;

@@ -372,6 +372,25 @@ for (int i = 0; i < 4; i++)
 
 [InlineArray(4)]
 struct Channels { private int first; }`
+  },
+  {
+    title: 'Zip · compare two runs',
+    file: 'Compare.cs',
+    source: `using System;
+using System.Linq;
+using System.Collections.Generic;
+
+int[] before = [12, 31, 26, 44];
+int[] after  = [12, 28, 27, 38];
+
+var changes = new SortedSet<int>();
+foreach (var (oldTime, newTime) in before.Zip(after))
+    changes.Add(newTime - oldTime);
+
+Console.WriteLine($"Identical: {before.SequenceEqual(after)}");
+Console.WriteLine("Changes in milliseconds");
+foreach (var change in changes)
+    Console.WriteLine($"{change,4} ms");`
   }
 ];
 

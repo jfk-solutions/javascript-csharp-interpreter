@@ -58,7 +58,8 @@ export function statements(p) {
       bindParameters(frame,select([method],args,names,isType,p.scriptType,owner),evaluate,declare);
       return invokeBody(method.body,frame,context);
     },node.parameters.length);
-    declare(locals,node.name,fn);
+    p.extraLevels.set(fn,[{owner:locals.owner ?? p.scriptType(locals.receiver),methods:[node]}]);
+    declare(locals,node.name,fn).localMethod = node;
   }
 
   function acquire(node, locals, resources) {

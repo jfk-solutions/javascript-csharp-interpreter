@@ -28,6 +28,10 @@ import {inlineSpan} from './spans.js';
 import {collectionBuilders} from './collection-builder.js';
 import {interpolationHandlers,isHandler} from './interpolation-handlers.js';
 import {handlerArguments} from './handler-arguments.js';
+import {argumentTargets,positionalArguments} from './argument-targets.js';
+import {delegateLevels,delegateArguments} from './lambdas.js';
+import {staticHints} from './static-hints.js';
+import {omittedCalls} from './omitted-calls.js';
 import {isTuple,makeTuple,tupleReference,tupleFields} from './tuples.js';
 import {conditions} from './conditions.js';
 import {dispatchTable} from './dispatch.js';
@@ -166,7 +170,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     },(owner,args)=>construct(fullName(owner),args,null,undefined,owner));
   const {copyValue,structKey,clone,valueEquals} = scriptValues(objects,lookupType,coerce,tick,()=>inline);
   const inline = inlineArrays({objects,lookupType,tick,coerce,copyValue,defaultValue});
-  const execution = {tick,run,resume,capture,bindEntry,copyValue,structKey,valueEquals,running:()=>depth>0,signal:lifetime.signal};
+  const execution = {tick,run,resume,capture,bindEntry,copyValue,structKey,valueEquals,extraLevels:new WeakMap(),running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     call,constructScript:cls=>construct(fullName(cls),[],null,undefined,cls),
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,httpTransport:options.httpTransport,
@@ -248,6 +252,13 @@ export function createSession(unit,options,extra,perEntry=true) {
   const p = {...execution,diagnostics:options.diagnostics,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,userConversion,callback,
     defaultValue,implicit,format:clr.format,deconstruct:clr.deconstruct,clone,call,operator,statement:(...args)=>statement(...args)};
   p.scriptType = value=>objects.get(value)?.chain[0];
+  Object.assign(p,{imports,staticImports,methodsFor});
+  p.argumentLevels = (fn,type,locals)=>{
+    const declared = type && delegateLevels(type,locals,p);
+    if (declared) return declared;
+    const levels = p.extraLevels.get(fn);
+    return typeof levels==='function' ? levels(type,locals) : levels;
+  };
   p.inlineAccess = inline.access;
   isType.inlineElement = value=>inline.access(value)?.element;
   p.collectionTarget = (name,owner)=>{
@@ -326,6 +337,10 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (closed && satisfiesConstraints(closed,owner,lookupType,tick)) return closed;
   }
   p.resolveMethod = resolveMethod;
+  p.staticHint = staticHints(p);
+  p.argumentTargets = argumentTargets(p);
+  if (unit.hasConditionalCalls || unit.classes.some(c=>c.partial && c.methods.some(m=>m.partial && !m.body)))
+    p.omitCall = omittedCalls(p,unit.classes);
   isType.resolveMethod = resolveMethod;
   isType.lambdaCall = lambdaCall;
   isType.lambdaMember = lambdaMember;
@@ -375,6 +390,8 @@ export function createSession(unit,options,extra,perEntry=true) {
     finally { currentMethod = previous; }
   }
   function call(fn,args,names,context) {
+    if (context?.delegateType && names?.some(Boolean))
+      ({args,names}=delegateArguments(fn,args,names,context,p));
     if (wait && fn===sleepCall && context?.cooperative) {
       const pending = wait(...args);
       suspensions.add(pending);
@@ -383,6 +400,8 @@ export function createSession(unit,options,extra,perEntry=true) {
     const dispatch = callbacks.get(fn);
     if (!dispatch && context?.requestReference) throw new TypeError('Expected a script ref return');
     if (dispatch) return dispatch(args,names,context);
+    if (args.length>1 && names?.some(Boolean) && p.extraLevels.has(fn))
+      args = positionalArguments(p.argumentLevels(fn),args,names);
     const result = hostCall(fn,args,context?.types,context);
     // Closed CLR factories can infer type arguments from the supplied values.
     if (context && !context.type) {
@@ -755,7 +774,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       }
     }
     const init = ctor?.initializer;
-    const baseArgs = init ? p.argumentsList(init.args,frame,init) : [];
+    const baseArgs = init ? p.argumentsList(init.args,frame,init,init.target==='this' ? fullName(cls) : cls.base) : [];
     const baseNames = init?.args.map(n=>n.argName);
     if (init?.target === 'this') resume(()=>initialize(info,level,baseArgs,false,baseNames));
     else if (!info.static) initialize(info,level+1,baseArgs,true,baseNames);

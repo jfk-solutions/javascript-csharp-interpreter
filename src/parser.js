@@ -62,14 +62,42 @@ function labelLocations(classes) {
   }
 }
 
+// Label before merging partial declarations so each call keeps its own
+// file's symbols. Async evaluation copies nodes with object spread.
+function labelConditionalCalls(unit, symbols) {
+  const pending = [unit], seen = new WeakSet();
+  while (pending.length) {
+    const node = pending.pop();
+    if (seen.has(node)) continue;
+    seen.add(node);
+    for (const key of Object.keys(node)) {
+      const value = node[key];
+      if (value && typeof value === 'object') pending.push(value);
+    }
+    if (node.kind === 'call') node.conditionalSymbols = symbols;
+  }
+}
+
 export function parse(source, symbols, retainTupleNames = false, diagnostics = false, analysis) {
   let remaining = 100000;
   // An attribute in one source file can affect call sites in every file.
   // Avoid retaining source text in ordinary projects and public parse results.
-  const needsCaller = text => typeof text === 'string' &&
-    /Caller(?:ArgumentExpression|FilePath|MemberName|LineNumber)|\\[uU]|\p{Cf}/u.test(text);
-  const callers = retainTupleNames && !analysis && (Array.isArray(source)
-    ? source.some(file=>needsCaller(file?.source)) : needsCaller(source));
+  let callers = false, conditional = false;
+  function checkAttributes(text) {
+    if (typeof text !== 'string') return;
+    // Escapes and ignored format characters can hide either attribute.
+    if (/\\[uU]|\p{Cf}/u.test(text)) callers = conditional = true;
+    callers ||= /Caller(?:ArgumentExpression|FilePath|MemberName|LineNumber)/.test(text);
+    conditional ||= text.includes('Conditional');
+  }
+  if (retainTupleNames && !analysis) {
+    if (Array.isArray(source)) {
+      for (const file of source) {
+        checkAttributes(file?.source);
+        if (callers && conditional) break;
+      }
+    } else checkAttributes(source);
+  }
   // Speculative branches routinely backtrack (e.g. a call can start
   // like a declaration). Reuse one private exception within this parse.
   let mismatch;
@@ -86,10 +114,13 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
     try { return read(); }
     finally { asynchronous = previous; }
   }
+  let fileSymbols;
+  const captureSymbols = conditional ? value => { fileSymbols = value; } : undefined;
   function parser(text, initialDepth = 0, position, base = 0, mapping) {
     if (diagnostics || callers) position ??= sourcePositions(text);
     if (callers) mapping ??= lineMap(position);
-    const tokens = tokenize(text,symbols,callers,base ? undefined : mapping?.directive);
+    const tokens = tokenize(text,symbols,callers,base ? undefined : mapping?.directive,
+      initialDepth ? undefined : captureSymbols);
     remaining -= tokens.length - 1;
     if (remaining < 0) throw new SyntaxError('Token limit exceeded');
     // Keep dotted names from real tokens, excluding strings and comments.
@@ -264,14 +295,18 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
     return p;
   }
   function parseFile(text) {
-    try { return parser(text).unit(!Array.isArray(source)); }
-    catch (error) {
+    try {
+      const unit = parser(text).unit(!Array.isArray(source));
+      if (conditional) labelConditionalCalls(unit,fileSymbols);
+      return unit;
+    } catch (error) {
       // Do not expose a speculative branch's stack to callers.
       if (error === mismatch && mismatch) throw new SyntaxError(error.message);
       throw error;
     }
   }
   const unit = Array.isArray(source) ? compilation(source,parseFile,analysis) : parseFile(source);
+  if (conditional) unit.hasConditionalCalls = true;
   if (diagnostics || callers) labelLocations(unit.classes);
   return {...unit,qualified};
 }

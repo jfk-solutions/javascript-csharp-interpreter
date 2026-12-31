@@ -23,10 +23,48 @@ export function typedLambda(fn,...types) {
   return body ? (...args)=>body(args,types) : fn;
 }
 
-function signature(node,target,p,owner) {
-  const declared = target && target !== 'var' && target !== 'dynamic' &&
+// At an invocation the declared delegate, not its implementation, supplies
+// the argument names, defaults and types. This also covers method groups.
+export function delegateLevels(type,locals,p) {
+  if (!type || type === 'var' || type === 'dynamic') return;
+  const owner = locals.owner ?? p.scriptType(locals.receiver);
+  const cls = p.lookupType(type,owner);
+  if (cls?.kind === 'delegate') {
+    const invoke = cls.methods.find(m=>m.name === 'Invoke');
+    return [{owner:cls,methods:[invoke]}];
+  }
+  const declared = delegateSignature(type,p.lookupType,owner);
+  if (!declared) return;
+  const invoke = signature({params:declared.args},type,p,owner,declared);
+  return [{owner,methods:[invoke]}];
+}
+
+// Named arguments belong to Invoke, even when the underlying method uses
+// different names. Bind only after evaluating the arguments in source order.
+export function delegateArguments(fn,args,names,context,p) {
+  if (signatures.has(fn) || !p.isType.methodGroups.has(fn) && !p.extraLevels.has(fn))
+    return {args,names};
+  const level = delegateLevels(context.delegateType,{owner:context.delegateOwner},p)?.[0];
+  if (!level) return {args,names};
+  const {methods,owner} = level;
+  const selection = select(methods,args,names,p.isType,p.scriptType,owner);
+  const frame = p.scope(null);
+  frame.owner = methods[0].lexical ?? owner;
+  bind(frame,selection,p.evaluate,p.declare);
+  const hints = [], values = methods[0].parameters.map(({name,type,modifier},i)=>{
+    const ref = frame.bindings.get(name);
+    hints.push({type,modifier,boxedType:ref.boxedType,typeOwner:frame.owner});
+    return isReference(selection.values[i]) ? selection.values[i] : ref.get();
+  });
+  Object.defineProperty(values,Symbol.for('csharp.hints'),{value:hints});
+  return {args:values,names:undefined};
+}
+
+function signature(node,target,p,owner,declared) {
+  declared ??= target && target !== 'var' && target !== 'dynamic' &&
     delegateSignature(target,p.lookupType,owner);
-  const contract = declared && p.lookupType(target,owner)?.methods.find(m=>m.name==='Invoke');
+  const cls = declared && p.lookupType(target,owner);
+  const contract = cls?.methods?.find(m=>m.name==='Invoke');
   const builtinNames = declared && !contract && ({
     Predicate:['obj'],Converter:['input'],Comparison:['x','y'],
     Action:node.params.length===1 ? ['obj'] : undefined
@@ -40,7 +78,8 @@ function signature(node,target,p,owner) {
     ...contract?.parameters?.[i]
   }));
   const result = declared?.result ?? node.result;
-  return {name:'Invoke',parameters,lexical:owner,declared:!!declared,result:result?.replace(/^ref (readonly )?/, ''),
+  return {name:'Invoke',parameters,lexical:contract?.lexical ?? (contract ? cls : owner),
+    declared:!!declared,result:result?.replace(/^ref (readonly )?/, ''),
     refReturn:contract?.refReturn || result?.startsWith('ref '),
     readonlyReturn:contract?.readonlyReturn || result?.startsWith('ref readonly ')};
 }
@@ -103,6 +142,7 @@ export function lambda(node,locals,expectedType,context,p) {
     return result;
   });
   const fn = p.callback((args,names,call)=>body(args,undefined,names,call),node.params.length);
+  p.extraLevels.set(fn,[{owner:context.lambdaOwner,methods:[original]}]);
   signatures.set(fn,{node,locals,p,body,owner:context.lambdaOwner});
   const expr = node.body.kind === 'return' ? node.body.expr : undefined;
   const result = original.result ?? (expr?.kind === 'cast' ? expr.name :

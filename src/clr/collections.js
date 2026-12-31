@@ -10,7 +10,9 @@ import { aliasBoxes, boxedAt, markBox } from '../runtime/boxing.js';
 import { genericMethod, hostCall, withCallContext } from '../runtime/host.js';
 import { decimalOp, isDecimal } from '../decimal.js';
 import { queueOperations } from './queue.js';
+import { withCollectionSignatures } from './collection-signatures.js';
 import { priorityQueues } from './priority-queue.js';
+import { absent, setRelations, sortedSets } from './sorted-set.js';
 import { linkedLists } from './linked-list.js';
 import { keyValuePairs, entryBoxes } from './key-value-pair.js';
 import { equality } from './linq-equality.js';
@@ -187,14 +189,39 @@ class KeyedSet extends Set {
   #lookup;
   #copy;
   #keys;
-  constructor(keys, copy) {
+  #version = 0;
+  #capacity = 0;
+  #comparer;
+  get version() { return this.#version; }
+  get capacity() { return this.#capacity; }
+  get comparer() { return this.#comparer; }
+  ensureCapacity(size, trim = false) {
+    checkCapacity(size,trim ? super.size : 0);
+    if (trim ? size >= this.#capacity : size <= this.#capacity) return this.#capacity;
+    const capacity = size ? dictionaryCapacity(size) : 0;
+    if (!trim || capacity < this.#capacity) {
+      this.#capacity = capacity;
+      if (trim) this.#version++;
+    }
+    return this.#capacity;
+  }
+  constructor(keys, copy, comparer) {
     super();
     this.#keys = keys;
     this.#lookup = keys();
     this.#copy = copy;
+    this.#comparer = comparer;
   }
-  empty() { return new KeyedSet(this.#keys,this.#copy); }
-  add(item) { return super.add(this.#lookup(this.#copy(item))); }
+  empty() { return new KeyedSet(this.#keys,this.#copy,this.#comparer); }
+  add(item) {
+    const key = this.#lookup(this.#copy(item));
+    if (!super.has(key)) {
+      if (super.size === this.#capacity) this.ensureCapacity(Math.max(3,super.size*2));
+      this.#version++;
+      super.add(key);
+    }
+    return this;
+  }
   canonical(item) { return this.#lookup(item, false); }
   has(item) { return super.has(this.#lookup(item, false)); }
   delete(item) {
@@ -254,9 +281,14 @@ export function collections(runtime) {
   const queues = queueOperations({tick, defaultValue, copyValue});
   const priorities = priorityQueues(runtime, {compare, checkCapacity, grow, contextual, objectSlot, boxType});
   const linked = linkedLists(runtime, copyTo, contains);
-  const isComparer = value => stringComparerKey(value) ||
+  const sorted = sortedSets(runtime, compare, copyTo, contains, listEnumerators);
+  // LINQ, immutable collections and the generic namespace can each bind
+  // this factory. A comparer retrieved through any binding must be reusable.
+  const defaultEquality = runtime.defaultSetEquality ??= Object.freeze({Equals:equality(null,runtime).equals});
+  const isComparer = value => value === defaultEquality || stringComparerKey(value) ||
     (runtime.scriptType?.(value) && isType(value, 'IEqualityComparer'));
   function keyIndex(comparer, sorted = false) {
+    if (comparer === defaultEquality && !sorted) comparer = undefined;
     if (comparer != null && !(sorted ? stringComparerKey(comparer) : isComparer(comparer)))
       throw new TypeError('Unsupported collection comparer');
     return equality(comparer, runtime).keys();
@@ -285,6 +317,7 @@ export function collections(runtime) {
   // Resolve boxed keys once per operation. Enumeration projects the original
   // primitives, never the interned tokens.
   function objectKeys(comparer) {
+    if (comparer === defaultEquality) comparer = undefined;
     const buckets = new Map(), tokens = new WeakMap();
     if (comparer != null) {
       const lookup = equality(comparer,runtime).mutableKeys();
@@ -449,19 +482,21 @@ export function collections(runtime) {
 
   function HashSet(input, comparer) {
     if (isComparer(input)) [input, comparer] = [undefined, input];
-    const result = new KeyedSet(()=>keyIndex(comparer), copyValue);
+    if (comparer === defaultEquality) comparer = undefined;
+    const result = new KeyedSet(()=>keyIndex(comparer), copyValue, comparer);
+    if (typeof input === 'number') result.ensureCapacity(input);
     for (const item of contents(input)) result.add(item);
     return result;
   }
 
   function objectSetFactory(input, comparer) {
     if (isComparer(input)) [input,comparer] = [undefined,input];
-    if (typeof input === 'number') { checkCapacity(input); input = undefined; }
+    if (comparer === defaultEquality) comparer = undefined;
     const strings = stringComparerKey(comparer);
     const table = HashSet(undefined,strings ? comparer : undefined);
+    if (typeof input === 'number') { table.ensureCapacity(input); input = undefined; }
     const keys = objectKeys(strings ? undefined : comparer);
     const types = new Map();
-    let version = 0;
     const resolve = (item,hint,insert) => strings ? item : keys.resolve(item,hint,insert);
     const unpack = token => keys.tokens.has(token) ? keys.tokens.get(token).key : token;
     const typeOf = token => keys.tokens.get(token)?.type ?? types.get(token) ?? scalarType(token);
@@ -470,7 +505,6 @@ export function collections(runtime) {
       if (table.has(token)) return false;
       table.add(token);
       if (strings && argumentType(hint)) types.set(table.canonical(token),argumentType(hint));
-      version++;
       return true;
     }
     function remove(item) {
@@ -488,13 +522,13 @@ export function collections(runtime) {
     function* entries(box,initial) {
       for (const token of Set.prototype.values.call(table)) {
         tick();
-        if (initial !== version) fail('InvalidOperationException','Set changed during enumeration');
+        if (initial !== table.version) fail('InvalidOperationException','Set changed during enumeration');
         if (box) box.type = typeOf(token);
         yield unpack(token);
       }
-      if (initial !== version) fail('InvalidOperationException','Set changed during enumeration');
+      if (initial !== table.version) fail('InvalidOperationException','Set changed during enumeration');
     }
-    const sequence = box => deferred(() => entries(box,version));
+    const sequence = box => deferred(() => entries(box,table.version));
     const result = sequence();
     typedEnumerables.set(result,sequence);
     function iterator() {
@@ -629,28 +663,29 @@ export function collections(runtime) {
         const incoming = other => objectSet ? objectSet.tokens(other) : iterate(other,tick);
         const remove = item => objectSet ? objectSet.remove(item) : prototype.delete.call(value,item);
         if (objectSet && key === 'GetEnumerator') return read(objectSet.iterator);
-        // Count distinct matches using the receiver's own representatives.
-        // Preserve early exits even when the argument is a lazy sequence.
-        function relation(other,kind,proper=false) {
-          const seen = new Set(), count = size();
-          let extra = false;
-          if (other == null) fail('ArgumentNullException','Missing sequence');
-          if (!count && kind === 'overlap') return false;
-          if (!count && kind === 'subset' && !proper) return true;
-          for (const item of incoming(other)) {
-            if (has(item)) {
-              if (kind === 'overlap') return true;
-              seen.add(original(item));
-            } else {
-              if (kind === 'equal' || kind === 'superset') return false;
-              extra = true;
-            }
-            if (kind === 'subset' && seen.size === count && (!proper || extra)) return true;
-            if (kind === 'superset' && proper && seen.size === count) return false;
-          }
-          if (kind === 'equal') return seen.size === count;
-          if (kind === 'superset') return !proper || seen.size < count;
-          return false;
+        if (value instanceof KeyedSet) {
+          if (key === 'Comparer') return read(objectSet?.comparer ?? value.comparer ?? defaultEquality);
+          if (key === 'Capacity') return read(value.capacity);
+          if (key === 'EnsureCapacity') return read(size => value.ensureCapacity(size));
+          if (key === 'TrimExcess') return read((size = value.size) => { value.ensureCapacity(size,true); });
+          if (key === 'GetEnumerator') return read(() => {
+            const version = value.version;
+            const iterator = Set.prototype.values.call(value);
+            let current = defaultValue(args[0]);
+            const result = Object.freeze({
+              get Current() { return copyValue(current,args[0]); },
+              MoveNext() {
+                tick();
+                if (value.version !== version) fail('InvalidOperationException','Set changed during enumeration');
+                const next = iterator.next();
+                current = next.done ? defaultValue(args[0]) : next.value;
+                return !next.done;
+              },
+              Dispose() {}
+            });
+            listEnumerators.set(result,{type:args[0]});
+            return result;
+          });
         }
         return operations({
           Add:objectSet ? contextual((_,hints,item) => objectSet.add(item,hints[0])) : item => {
@@ -665,6 +700,7 @@ export function collections(runtime) {
           }) : contains(value,has),
           TryGetValue:contextual((_,hints,item,output) => {
             checkOutput(output);
+            inferOutType(output,objectSet ? 'object' : args[0]);
             if (objectSet) item = objectSet.resolve(item,hints[0]);
             const found = has(item);
             if (objectSet) {
@@ -700,12 +736,7 @@ export function collections(runtime) {
             }
             return removed;
           },
-          IsSubsetOf:other=>relation(other,'subset'),
-          IsProperSubsetOf:other=>relation(other,'subset',true),
-          IsSupersetOf:other=>relation(other,'superset'),
-          IsProperSupersetOf:other=>relation(other,'superset',true),
-          Overlaps:other=>relation(other,'overlap'),
-          SetEquals:other=>relation(other,'equal'),
+          ...setRelations(size,incoming,item=>has(item) ? original(item) : absent),
           UnionWith(other) {
             if (other === receiver) return;
             if (objectSet) return objectSet.union(other);
@@ -832,7 +863,7 @@ export function collections(runtime) {
         TryGetValue:contextual((_,hints,k,output) => retrieve(output,resolve(k,hints),false))
       });
     }
-    return priorities.member(value, key, context) ?? queues.member(value, key, context);
+    return sorted.member(value,key,context) ?? priorities.member(value, key, context) ?? queues.member(value, key, context);
   }
 
   function listMember(value, key, context, state) {
@@ -1243,19 +1274,20 @@ export function collections(runtime) {
       },
       Dictionary:dictionaryFactory,
       HashSet:hashSetFactory,
+      SortedSet:sorted.construct,
       KeyValuePair: pairs.construct,
       SortedList: (input, comparer) => Dictionary(input, comparer, true),
       Queue: input => queues.create(input),
       PriorityQueue: priorities.construct,
       Stack
     },
-    collectionTargets:['List','HashSet','Dictionary','SortedList','Queue','Stack','LinkedList'],
+    collectionTargets:['List','HashSet','SortedSet','Dictionary','SortedList','Queue','Stack','LinkedList'],
     defaults: {KeyValuePair:pairs.empty},
     objectSetFactory,
     registerImmutable:(value,dictionary,types) => readOnlyMaps.set(value,{dictionary,types}),
     addObject:(set,item,hint) => objectSets.get(set).add(item,hint),
     deconstruct:pairs.deconstruct,
     index,
-    member
+    member:withCollectionSignatures(member,runtime)
   };
 }

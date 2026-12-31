@@ -32,15 +32,25 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
     const cls = p.scriptType(value);
     return cls ? fullName(cls) : (Array.isArray(value) ? value[Symbol.for('csharp.arrayType')] : scalarType(value));
   }
+  // Conditional extension calls must be resolved without obtaining a
+  // receiver. Reuse the normal file, namespace and extension-block filters.
+  p.extensionCandidates = (name,type,scope)=>index.get(name)?.filter(({owner,method})=>
+    !method.extensionStatic && visible(owner,scope) &&
+    extensionBlockTypes(method,type,p.lookupType,owner)!==false);
 
-  function selectCandidate(entry,type,args,names,explicit) {
+  function resolve(entry,type,args,names,explicit) {
     const {method,owner} = entry;
     const types = extensionTypes(method,type,explicit,p.lookupType,owner);
     if (types===false) return;
     const seed = !types && method.extensionGeneric?.length
       ? extensionBlockTypes(method,type,p.lookupType,owner) : undefined;
     if (seed===false) return;
-    const closed = p.resolveMethod(method,args,names,types,owner,seed);
+    return p.resolveMethod(method,args,names,types,owner,seed);
+  }
+
+  function selectCandidate(entry,type,args,names,explicit) {
+    const {method,owner} = entry;
+    const closed = resolve(entry,type,args,names,explicit);
     if (!closed || closed.generic?.length && !closed.closedTypes) return;
     const match = candidate(closed,args,names,p.isType,p.scriptType,owner);
     if (match) {
@@ -111,7 +121,46 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
       return execute(choose(candidates,name),result);
     }
     const calls = applicable(methods);
-    if (calls?.length) return read(callback((args,names,result)=>dispatch(calls,args,names,result)));
+    if (calls?.length) {
+      const fn = callback((args,names,result)=>dispatch(calls,args,names,result));
+      // Only target-typed calls need reduced signatures. Reuse the captured
+      // receiver and infer from its declared type without invoking the method.
+      p.extraLevels.set(fn,()=>{
+        function reduced(entry,args,names) {
+          if (!staticType) {
+            args = argumentsWithHints([target,...args],[{type},...(args[hints] ?? [])]);
+            if (names) names = [undefined,...names];
+          }
+          const method = resolve(entry,type,args,names,context.types);
+          if (!method) return;
+          const open = method.generic?.length && !method.closedTypes;
+          if (!staticType) {
+            const param = method.parameters[0];
+            if (param.modifier === 'ref' && !param.readonly && !context.receiverRef?.set) return;
+            if (!open && target != null && !p.isType(target,param.type,type)) return;
+          }
+          const signature = staticType ? {...method} : {...method,
+            parameters:method.parameters.slice(1),params:method.params.slice(1)};
+          // A sibling may supply the last missing generic argument. Resolve
+          // against the complete original signature, including the receiver.
+          if (open) signature.resolveReduced = (values,labels)=>{
+            const closed = reduced(entry,values,labels);
+            return closed?.closedTypes ? closed : undefined;
+          };
+          return signature;
+        }
+        const groups = new Map();
+        for (const entry of calls) {
+          p.tick();
+          const method = reduced(entry,[]);
+          if (!method) continue;
+          if (!groups.has(entry.owner)) groups.set(entry.owner,[]);
+          groups.get(entry.owner).push(method);
+        }
+        return Array.from(groups,([owner,methods])=>({owner,methods}));
+      });
+      return read(fn);
+    }
     const get = applicable(getters), set = applicable(setters);
     if (!get?.length && !set?.length) return;
     const args = context.indices ?? (context.index

@@ -1,15 +1,17 @@
-import { deferred, integer, isArray, itemAt, method, read } from './sequence.js';
+import { deferred, integer, isArray, itemAt, method, read, typedEnumerables } from './sequence.js';
 import { isReference } from '../runtime/references.js';
 import { boxedAt, markBox } from '../runtime/boxing.js';
 import { withCallContext } from '../runtime/host.js';
-import { simple } from '../runtime/types.js';
+import { canonicalToken, simple } from '../runtime/types.js';
+import { createRectangularArray } from '../arrays.js';
+import { Thrown, makeException } from '../runtime/errors.js';
 import { decimalOp, isDecimal } from '../decimal.js';
 import { stringComparerKey } from './system/strings.js';
 
 const dimensions = Symbol.for('csharp.dimensions');
 const arrayType = Symbol.for('csharp.arrayType');
 const arrayMethods = new Set(['Clone','CopyTo','GetLongLength','GetLowerBound','GetUpperBound',
-  'GetLength','GetValue','SetValue']);
+  'GetLength','GetValue','SetValue','GetEnumerator','IsReadOnly','IsFixedSize','IsSynchronized','SyncRoot']);
 
 function shape(value) {
   if (!isArray(value)) throw new TypeError('Expected array');
@@ -81,6 +83,122 @@ function compareScalar(a, b) {
 
 export function array(runtime) {
   const { tick, defaultValue = () => null, copyValue = item => item, valueEquals = Object.is } = runtime;
+  const emptyArrays = new Map(), enumerators = new WeakMap(), views = new WeakMap();
+  function fail(name,message) { throw new Thrown(makeException(name,message)); }
+  function empty(context) {
+    const type = canonicalToken(context.types?.[0] ?? 'object');
+    context.type = type+'[]';
+    if (!emptyArrays.has(type)) {
+      if (emptyArrays.size >= 4096) throw new RangeError('Array type limit exceeded');
+      emptyArrays.set(type,createRectangularArray(type,[0]));
+    }
+    return emptyArrays.get(type);
+  }
+
+  function lengths(value) {
+    if (!Array.isArray(value) || !value.length || value.length > 32)
+      fail('ArgumentException','Expected one to 32 array dimensions');
+    const result = [];
+    for (let i=0;i<value.length;i++) {
+      tick();
+      const length = Object.getOwnPropertyDescriptor(value,i)?.value;
+      if (!Number.isSafeInteger(length) || length < 0)
+        fail('ArgumentOutOfRangeException','Expected nonnegative array dimensions');
+      result.push(length);
+    }
+    return result;
+  }
+
+  function create(fromArrayType) {
+    return (descriptor,...args)=>{
+      if (descriptor == null) fail('ArgumentNullException','Missing array type');
+      const type = runtime.descriptorType(descriptor);
+      if (!type) fail('ArgumentException','Expected a local type descriptor');
+      let name = typeof type === 'string' ? type : type.closedName ??
+        [type.namespace,type.declaringType,type.name].filter(Boolean).join('.');
+      const dimensions = lengths(Array.isArray(args[0]) ? args[0] : args);
+      if (Array.isArray(args[0]) && args.length > 1) {
+        const bounds = lengths(args[1]);
+        if (args.length !== 2 || bounds.length !== dimensions.length)
+          fail('ArgumentException','Array ranks differ');
+        if (bounds.some(Boolean)) fail('NotSupportedException','Only zero-based arrays are supported');
+      }
+      if (fromArrayType) {
+        const suffix = /\[,*\]$/.exec(name)?.[0];
+        if (!suffix || suffix.length-1 !== dimensions.length)
+          fail('ArgumentException','Expected an array type of the specified rank');
+        name = name.slice(0,-suffix.length);
+      }
+      if (descriptor.ContainsGenericParameters || type.modifiers?.includes('ref') ||
+          /^(?:void|System\.Void)$/.test(name) || name.includes('*'))
+        fail('NotSupportedException','Unsupported array element type');
+      const element = canonicalToken(name);
+      // Charge intermediate rows as well: [100000,0] has no leaf slots.
+      // The shared builder also checks total shape limits before allocation.
+      let count = 1;
+      for (const length of dimensions) {
+        count *= integer(length,100000);
+        if (count > 100000) throw new RangeError('Array size limit exceeded');
+        for (let i=0;i<count;i++) tick();
+      }
+      function* initial() {
+        if (!count) return;
+        const zero = defaultValue(element);
+        for (let i=0;i<count;i++) yield copyValue(zero,element);
+      }
+      return createRectangularArray(element,dimensions,initial());
+    };
+  }
+
+  function slot(value,index,type) {
+    return {type,boxedType:boxedAt(value,index) ?? type,get:()=>{
+      const entry = Object.getOwnPropertyDescriptor(value,index);
+      if (!entry || !Object.hasOwn(entry,'value')) throw new TypeError('Expected array data');
+      return copyValue(entry.value,type);
+    }};
+  }
+
+  function enumerator(value,dims) {
+    const count = size(dims), type = elementType(value);
+    let position = -1;
+    const result = Object.freeze({
+      MoveNext() { tick(); if (position < count) position++; return position < count; },
+      Reset() { position = -1; },
+    });
+    enumerators.set(result,()=>{
+      if (position < 0 || position >= count) fail('InvalidOperationException','Enumerator is not on an element');
+      const cell = linear(value,dims,position);
+      const ref = slot(cell.value,cell.index,type);
+      return {...ref,type:'object'};
+    });
+    return result;
+  }
+
+  function asReadOnly(context,hints,value) {
+    if (value == null) fail('ArgumentNullException','Missing array');
+    const length = vector(value).length;
+    const type = context.types?.[0] ?? elementType(value) ?? 'object';
+    const locate = index=>slot(value,integer(index,length-1),type);
+    function* entries(box) {
+      for (let i=0;i<length;i++) {
+        tick();
+        const ref = locate(i);
+        if (box) box.type = ref.boxedType;
+        yield ref.get();
+      }
+    }
+    const result = deferred(entries,{
+      Count:length, IsReadOnly:true,
+      IndexOf:typed((call,args,item)=>findItem(value,item,args[0])),
+      Contains:typed((call,args,item)=>findItem(value,item,args[0]) >= 0),
+      CopyTo:(target,index)=>copy(value,0,target,index,length),
+    });
+    views.set(result,{locate,value});
+    typedEnumerables.set(result,box=>deferred(()=>entries(box)));
+    context.type = 'ReadOnlyCollection<'+type+'>';
+    runtime.tag(result,context.type,'IReadOnlyList<'+type+'>','IList<'+type+'>');
+    return result;
+  }
   function vector(value) {
     if (shape(value).length !== 1) throw new RangeError('Expected a one-dimensional array');
     return value;
@@ -143,13 +261,15 @@ export function array(runtime) {
     return -1;
   }
 
+  function findItem(value,item,hint,start,count,reverse) {
+    const expected = hint?.boxedType ?? hint?.type;
+    return find(value,valueEquals,start,count,reverse,(equals,current,box)=>
+      (!box || !expected || boxedElement(expected) || simple(box) === simple(expected)) &&
+      equals(current,item));
+  }
+
   function indexOf(reverse) {
-    return typed((context, hints, value, item, start, count) => {
-      const expected = hints[1]?.boxedType ?? hints[1]?.type;
-      return find(value, valueEquals, start, count, reverse, (equals, current, box) =>
-        (!box || !expected || boxedElement(expected) || simple(box) === simple(expected)) &&
-        equals(current, item));
-    });
+    return typed((context,hints,value,item,start,count)=>findItem(value,item,hints[1],start,count,reverse));
   }
 
   function matches(value, predicate, reverse, context) {
@@ -255,19 +375,29 @@ export function array(runtime) {
   function member(value, key) {
     // Numeric indexes and unrelated collection methods are resolved elsewhere.
     // Do not build every Array method and its call context for each a[i].
-    if (typeof key !== 'string' || !isArray(value)) return;
+    if (typeof key !== 'string') return;
+    if (key === 'Current') return enumerators.get(value)?.();
+    if (key === 'GetEnumerator' && views.has(value)) {
+      const source = views.get(value).value;
+      return read(()=>enumerator(source,shape(source)));
+    }
+    if (!isArray(value)) return;
     if (key === 'Length' || key === 'LongLength') {
       const dims = value[dimensions];
-      return read(dims ? size(dims) : value.length);
+      return {type:key === 'Length' ? 'int' : 'long',get:()=>dims ? size(dims) : value.length};
     }
     if (key === 'Rank') return read(value[dimensions]?.length ?? 1);
     if (!arrayMethods.has(key)) return;
-    if (key === 'CopyTo' && runtime.isList?.(value)) return;
+    if (runtime.isList?.(value)) return;
     const dims = shape(value);
+    if (key === 'GetEnumerator') return read(()=>enumerator(value,dims));
+    if (key === 'GetLongLength') return {result:'long',get:()=>dimension=>dims[integer(dimension,dims.length-1)]};
+    if (key === 'SyncRoot') return read(value);
+    if (key === 'IsFixedSize') return read(true);
+    if (key === 'IsReadOnly' || key === 'IsSynchronized') return read(false);
     return method({
       Clone: () => clone(value, dims.length),
       CopyTo: (target, index) => copy(value, 0, target, index, vector(value).length),
-      GetLongLength: dimension => dims[integer(dimension, dims.length - 1)],
       GetLowerBound(dimension) { integer(dimension, dims.length - 1); return 0; },
       GetUpperBound: dimension => dims[integer(dimension, dims.length - 1)] - 1,
       GetLength(dimension) {
@@ -294,7 +424,10 @@ export function array(runtime) {
     classes: { ArraySegment: segment },
     globals: {
       Array: {
-        Empty: () => [],
+        Empty: typed(empty),
+        AsReadOnly: typed(asReadOnly),
+        CreateInstance: create(false),
+        CreateInstanceFromArrayType: create(true),
         Resize: resize,
         Fill: typed((context, hints, value, item, start = 0, count) => {
           const end = start + range(vector(value).length, start, count);
@@ -378,6 +511,7 @@ export function array(runtime) {
       },
       Buffer: { BlockCopy: copy } // byte[] only
     },
-    member
+    member,
+    index:(value,key)=>views.get(value)?.locate(key)
   };
 }

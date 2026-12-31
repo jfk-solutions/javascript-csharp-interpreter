@@ -78,6 +78,57 @@ test('handler constructor and append gates suppress remaining interpolation side
   assert.equal(instance.invoke('Run'),'##!#b1/1');
 });
 
+test('conditional overloads use expression types before any argument side effects', t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System.Diagnostics;
+    class Demo {
+      int visits;
+      int Number { get { visits++; return 3; } }
+      Demo Make() { visits++; return this; }
+      int Next() { visits++; return 4; }
+      long Wide() { visits++; return 5L; }
+      [Conditional("LOG_VERBOSE")] void Record(int x) { visits += 100; }
+      void Record(long x) { visits += 10; }
+      [Conditional("LOG_VERBOSE")] void Optional(int? x) { visits += 100; }
+      void Optional(int x) { visits += 10; }
+      string Run() {
+        int i = 0;
+        int Local() { visits++; return i; }
+        Record(i++);
+        Record(i = Next());
+        Record(Number);
+        Record(Next());
+        Record(Local());
+        Record(++i + Number);
+        Record((int)Wide());
+        Record(Wide());
+        Optional(Make()?.Next());
+        return $"{i}/{visits}";
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'0/11');
+});
+
+test('conditional probing uses declarations without reading host or script getters', t=>{
+  let reads = 0;
+  const host = {get Count() { reads++; return 3; }};
+  const instance = new CSharpInterpreter({globals:{Host:host}}).create(`
+    class Demo {
+      long Count => Host.Count;
+      [System.Diagnostics.ConditionalAttribute("TRACE_HOST")] void Log(long value) {}
+      void Log(string value) {}
+      string Run() {
+        Log((long)Host.Count);
+        Log(this.Count + 2);
+        return "ok";
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'ok');
+  assert.equal(reads,0);
+});
+
 test('parentheses terminate conditional access before the next member',()=>{
   assert.equal(run('string x=null; return x?.Trim().Length;'),null);
   assert.equal(run('string x=null; return (x?.Trim())?.Length;'),null);

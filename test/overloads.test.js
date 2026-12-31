@@ -906,6 +906,55 @@ test('incomparable conversion inputs are ambiguous without running either operat
   assert.equal(script.invoke('Count'),0);
 });
 
+test('argument targets use later getter metadata without reading it before construction',t=>{
+  const script = create(`
+    static int Order;
+    class A { public A() { Order = Order * 10 + 1; } }
+    class B { public B() { Order = Order * 10 + 2; } }
+    string Key { get { Order = Order * 10 + 3; return "b"; } }
+    int Pick(A a, int key) => -1;
+    int Pick(B b, string key) => Order;
+    int Run() => Pick(new(), Key);
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),23);
+});
+
+test('target typing follows named arguments, expanded params and inferred generic types',t=>{
+  const script = create(`
+    class Value {
+      public int N;
+      public Value(int n) { N = n; }
+    }
+    class Pair {
+      public int Code;
+      public Pair(Value x, Value y) { Code = 10 * x.N + y.N; }
+    }
+    int Packed(params Value[] items) => items[0].N + items[1].N;
+    T First<T>(T x, T other) => x;
+    int Named() => new Pair(y: new(4), x: new(7)).Code;
+    int Branches(bool yes) => Packed(yes ? new(2) : new(4), yes switch { true => new(5), _ => new(7) });
+    int Generic() => First(default, 13);
+    int Explicit() => First<Value>(new(9), new(1)).N;
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Named'),74);
+  assert.equal(script.invoke('Branches',true),7);
+  assert.equal(script.invoke('Branches',false),11);
+  assert.equal(script.invoke('Generic'),0);
+  assert.equal(script.invoke('Explicit'),9);
+});
+
+test('literal elements rule out incompatible collection parameter types',t=>{
+  const script = create(`
+    string Choose(int[] values) => "number";
+    string Choose(string[] values) => "text";
+    string Run() => Choose([1, 2]) + "/" + Choose(["a", "b"]);
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'number/text');
+});
+
 test('collection builders run only for selected params calls and receive a read-only span',t=>{
   const script = create(`
     [CollectionBuilder(typeof(Factory), nameof(Factory.Make))]

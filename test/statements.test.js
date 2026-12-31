@@ -6,6 +6,94 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('target-typed arguments follow reduced extensions, local functions and delegate signatures', t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Cell { public int Value=6; }
+    class Bag<T> { }
+    delegate int Report(Cell data, int number, int[] items);
+    static class Tools {
+      public static int Run(this Cell c, Cell value, int number, int[] items)
+        => c.Value+value.Value+number+items[0];
+      public static int Run(this string c, string value, string number, string[] items)
+        => -1;
+      public static T Put<T>(this Bag<T> bag, T item) => item;
+      public static T Mixed<T,U>(this Bag<T> bag, T item, U extra) => item;
+      public static T Read<T>(this Cell c, T item) => item;
+      extension<T>(Bag<T> bag) {
+        public T Accept(T item) => item;
+      }
+    }
+    class Sample {
+      int calls;
+      Cell Next() { calls++; return new Cell(); }
+      int Add(Cell data,int number,int[] items) => data.Value+number+items[1];
+      public int Extension() => Next().Run(items:[4],number:default,value:new())+100*calls;
+      public int Generic() {
+        var bag = new Bag<Cell>();
+        return bag.Put(new()).Value + new Cell().Read<Cell>(new()).Value + bag.Accept(new()).Value;
+      }
+      public int Local() {
+        int Count(Cell data,int number,int[] items) => data.Value+number+items[0];
+        T Pick<T>(T item) => item;
+        return Count(new(),default,[2,3]) + Pick<Cell>(new()).Value;
+      }
+      public int Named() {
+        Report d = (item,n,array) => item.Value+n+array[1];
+        return d(items:[1,5], data:new(), number:default);
+      }
+      public int Builtin() {
+        Func<Cell,int,int[],int> d=(data,n,a)=>data.Value+n+a[0];
+        return d.Invoke(new(),default,[3]);
+      }
+      public int Natural() {
+        var apply=(Cell data,int number,int[] values)=>data.Value+number+values[1];
+        return apply(new(),default,[3,4]);
+      }
+      public int Group() {
+        Report d=Add;
+        return d(new(),default,[1,7]);
+      }
+      int Different(Cell c,int n,int[] xs) => c.Value+n+xs[0];
+      public int GroupNamed() {
+        Report d=Different;
+        return d(number:default,data:new(),items:[2]);
+      }
+      public int MixedMethod() => new Bag<Cell>().Mixed(new(),42).Value;
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  for (const [method,expected] of [
+    ['Extension',116],['Generic',18],['Local',14],['Named',11],
+    ['Builtin',9],['Natural',10],['Group',13],['GroupNamed',8],['MixedMethod',6]
+  ]) assert.equal(instance.invoke(method),expected,method);
+});
+
+test('named delegate calls preserve declaration scope, defaults, writable arguments and boxes',t=>{
+  const instance = new CSharpInterpreter().create(`
+    namespace Data {
+      public class Item { public int Value=6; }
+      public delegate int Use(Item data);
+    }
+    class Item { public int Value=99; }
+    delegate int Count(int x,int y=4);
+    delegate int Change(ref int x,int y);
+    delegate int Box(object x,int y);
+    class Sample {
+      int Read(Data.Item x) => x.Value;
+      int Add(ref int p,int q) { p+=q; return p; }
+      int Check(object item,int n) => item is long ? n : -1;
+      public int Group() { Data.Use d=Read; return d(data:new()); }
+      public int Lambda() { Data.Use d=x=>x.Value; return d(data:new()); }
+      public int Default() { int F(int p,int q)=>p+q; Count d=F; return d(x:2); }
+      public int ByRef() { Change d=Add; int i=2; return d(y:4,x:ref i)*10+i; }
+      public int Boxed() { Box d=Check; return d(y:7,x:4L); }
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  for (const [method,expected] of [
+    ['Group',6],['Lambda',6],['Default',6],['ByRef',66],['Boxed',7]
+  ]) assert.equal(instance.invoke(method),expected,method);
+});
+
 test('ref locals and ref returns include the entire unparenthesized conditional', () => {
   const instance = script(`
     int[] cells = { 2, 4 };
