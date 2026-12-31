@@ -18,5 +18,8 @@
     <Compile Include="../../test/parity/GenericConstraints.cs" Link="GenericConstraints.cs" />
     <Compile Include="../../test/parity/StructValues.cs" Link="StructValues.cs" />
     <Compile Include="../../test/parity/ExtensionMembers.cs" Link="ExtensionMembers.cs" />
+    <Compile Include="../../test/parity/ConditionalOperators.cs" Link="ConditionalOperators.cs" />
+    <Compile Include="../../test/parity/NullableOperators.cs" Link="NullableOperators.cs" />
+    <Compile Include="../../test/parity/QueryExpressions.cs" Link="QueryExpressions.cs" />
   </ItemGroup>
 </Project>

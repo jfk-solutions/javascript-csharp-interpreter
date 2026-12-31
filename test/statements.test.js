@@ -384,3 +384,43 @@ test('generic local functions accept attributes and type constraints', () => {
   `);
   assert.equal(instance.invoke('Run'),42);
 });
+
+test('operator true is evaluated once per if, while, do and for condition',()=>{
+  const instance = script(`
+    static int checks;
+    bool enabled;
+    public static bool operator true(Sample s) { checks++; return s.enabled; }
+    public static bool operator false(Sample s) { throw new Exception(); }
+    string Run() {
+      int n = 0;
+      if (this) return "unexpected";
+      enabled = true;
+      while (this) { n++; enabled = false; if (n > 1) return "loop"; }
+      do { n++; if (n > 2) return "loop"; } while (this);
+      for (enabled = true; this; enabled = false) { n++; if (n > 3) return "loop"; }
+      return $"{n} {checks}";
+    }
+  `);
+  assert.equal(instance.invoke('Run'),'3 6');
+});
+
+test('switch guards and exception filters invoke implicit bool conversions in their own scopes',()=>{
+  const instance = script(`
+    static int checks;
+    int number;
+    public static implicit operator bool(Sample s) { checks++; return s.number == 2; }
+    Sample Check(int number) => new Sample { number = number };
+    string Run() {
+      int n = 0;
+      switch (2) {
+        case int x when Check(x - 1): return "unexpected";
+        case int y when Check(y): n = y; break;
+      }
+      try { throw new Exception("ab"); }
+      catch (Exception ex) when (Check(ex.Message.Length - 1)) { return "unexpected"; }
+      catch (Exception ex) when (Check(ex.Message.Length)) { n += ex.Message.Length; }
+      return $"{n} {checks}";
+    }
+  `);
+  assert.equal(instance.invoke('Run'),'4 4');
+});

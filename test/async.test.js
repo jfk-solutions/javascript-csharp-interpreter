@@ -387,3 +387,82 @@ test('suspended calls keep overload, pattern and generic lambda argument hints',
   assert.equal(await script.invoke('Generic'),6);
   assert.equal(await script.invoke('AsyncGeneric'),6);
 });
+
+test('awaited logical operators evaluate user-defined true and false exactly once', async () => {
+  let log = '';
+  const script = await create(`
+    class Gate(bool open) {
+      public bool Open => open;
+      public static bool operator true(Gate g) { Trace("T"); return g.Open; }
+      public static bool operator false(Gate g) { Trace("F"); return !g.Open; }
+      public static Gate operator &(Gate a, Gate b) { Trace("&"); return b; }
+      public static Gate operator |(Gate a, Gate b) { Trace("|"); return b; }
+    }
+    async Task<Gate> Read(bool open) {
+      Trace(open ? "1" : "0");
+      await Task.Yield();
+      return new Gate(open);
+    }
+    async Task<bool> And(bool first) {
+      var gate = await Read(first) && await Read(false);
+      return gate.Open;
+    }
+    async Task<bool> Or(bool first) {
+      var gate = await Read(first) || await Read(true);
+      return gate.Open;
+    }
+    async Task<int> Branch() => await Read(false) ? 1 : 2;
+  `,{globals:{Trace:part=>{log += part;}}});
+  for (const [method,arg,expected,trace] of [
+    ['And',false,false,'0F'], ['And',true,false,'1F0&'],
+    ['Or',true,true,'1T'], ['Or',false,true,'0T1|']
+  ]) {
+    log = '';
+    assert.equal(await script.invoke(method,arg),expected);
+    assert.equal(log,trace);
+  }
+  log = '';
+  assert.equal(await script.invoke('Branch'),2);
+  assert.equal(log,'0T');
+});
+
+test('async control flow, pattern guards and exception filters honor implicit bool', async () => {
+  const script = await create(`
+    class Flag(bool flag) {
+      public bool Value => flag;
+      public static implicit operator bool(Flag f) => f.Value;
+    }
+    Task<Flag> Read(bool value) => Task.FromResult(new Flag(value));
+    async Task<int> Count() {
+      int n = 0;
+      if (await Read(false)) return -1;
+      for (int i = 0; await Read(i < 2); i++) {
+        if (++n > 2) return -2;
+      }
+      while (await Read(n < 3)) {
+        if (++n > 3) return -3;
+      }
+      do { if (++n > 4) return -4; } while (await Read(false));
+      return n;
+    }
+    async Task<int> Switch() {
+      switch (1) {
+        case 1 when await Read(false): return -1;
+        default: break;
+      }
+      return 2 switch { 2 when await Read(false) => -2, _ => 2 };
+    }
+    async Task<int> Filter() {
+      try { await Task.Yield(); throw new Exception(); }
+      catch (Exception) when (new Flag(false)) { return -1; }
+      catch (Exception) { return 1; }
+    }
+    async Task<bool> Or() => new Flag(false) || await Read(true);
+    async Task<bool> And() => new Flag(true) && await Read(false);
+  `);
+  assert.equal(await script.invoke('Count'),4);
+  assert.equal(await script.invoke('Switch'),2);
+  assert.equal(await script.invoke('Filter'),1);
+  assert.equal(await script.invoke('Or'),true);
+  assert.equal(await script.invoke('And'),false);
+});

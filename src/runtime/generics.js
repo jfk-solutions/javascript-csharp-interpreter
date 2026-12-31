@@ -23,6 +23,22 @@ export function canonical(type) {
   });
 }
 
+// Keep both spellings equivalent during inference, including when a nullable
+// type is nested inside a collection, an array or another constructed type.
+// The open definition Nullable<> is not a constructed nullable value.
+export function nullableSyntax(type) {
+  if (!type?.includes('Nullable<')) return type;
+  const stack = [];
+  return type.replace(/[\w.]+<?|[<>]/g,(token,index)=>{
+    if (token === '>') return stack.pop() ? '?' : token;
+    if (!token.endsWith('<')) return token;
+    const nullable = (token === 'Nullable<' || token === 'System.Nullable<') &&
+      type[index+token.length] !== '>';
+    stack.push(nullable);
+    return nullable ? '' : token;
+  });
+}
+
 export function scalarType(value) {
   if (typeof value === 'string') return 'string';
   if (typeof value === 'boolean') return 'bool';
@@ -43,6 +59,11 @@ function bestBound(bounds) {
   if (bounds.size === 1) return bounds.values().next().value;
   if (bounds.has('object')) return 'object';
   const choices = [...bounds];
+  // T can be lifted to T? for any value type, including a script struct.
+  if (choices.length === 2) {
+    const lifted = choices.find(type=>type.endsWith('?') && bounds.has(type.slice(0,-1)));
+    if (lifted) return lifted;
+  }
   if (choices.every(type=>widening.has(type.replace(/\?$/,'')))) {
     const lifted = choices.some(type=>type.endsWith('?'));
     return choices.find(type=>{
@@ -264,6 +285,8 @@ export function generics(tick,declaring) {
     }
     function infer(formal,actual,cls) {
       if (!formal || !actual) return;
+      formal = nullableSyntax(formal);
+      actual = nullableSyntax(actual);
       while (formal.endsWith(']')) {
         const start = formal.lastIndexOf('[');
         if (start < 0 || !actual.endsWith(formal.slice(start))) return;

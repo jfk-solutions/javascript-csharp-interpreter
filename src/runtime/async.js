@@ -43,6 +43,10 @@ export function asyncBody(p, body, locals) {
   const {evaluate,statement,scope,tick,capture} = p;
   const caught = [];
 
+  function* condition(node,frame) {
+    return p.condition(yield* expression(node,frame),frame);
+  }
+
   function* awaitValue(value,context = {}) {
     if (value instanceof Promise) return yield value;
     const getAwaiter = p.member(value,'GetAwaiter',{call:true,optional:true})?.get();
@@ -109,10 +113,26 @@ export function asyncBody(p, body, locals) {
         reduced.arg = yield* snapshot(node.arg,node.name);
         break;
       case 'binary': {
+        if (node.op === '&&' || node.op === '||') {
+          // A user-defined true/false operator can have side effects. Keep
+          // its decision across the suspension instead of replaying the LHS.
+          const leftHint = {};
+          const a = yield* expression(node.left,frame,undefined,leftHint);
+          const first = p.logicalStart(node.op,a,leftHint,frame);
+          let result = first;
+          if (!first.done) {
+            const rightHint = {};
+            const b = yield* expression(node.right,frame,undefined,rightHint);
+            result = p.logicalEnd(node.op,first,b,rightHint,frame);
+          }
+          context.type = result.type;
+          context.constant = false;
+          return result.value;
+        }
         reduced.left = yield* snapshot(node.left);
         const left = reduced.left.value;
-        if ((node.op === '&&' && !left) || (node.op === '||' && left) || (node.op === '??' && left != null)) {
-          context.type = node.op === '??' ? reduced.left.numericType?.replace(/\?$/,'') : 'bool';
+        if (node.op === '??' && left != null) {
+          context.type = reduced.left.numericType?.replace(/\?$/,'');
           return left;
         }
         if (node.op === '??') return yield* expression(node.right,frame,type,context);
@@ -120,7 +140,7 @@ export function asyncBody(p, body, locals) {
         break;
       }
       case 'conditional':
-        return yield* expression((yield* run(node.test)) ? node.yes : node.no,frame,type,context);
+        return yield* expression((yield* condition(node.test,frame)) ? node.yes : node.no,frame,type,context);
       case 'assign': {
         if (node.left.kind === 'tuple') {
           reduced.right = yield* snapshot(node.right);
@@ -211,7 +231,7 @@ export function asyncBody(p, body, locals) {
         const value = yield* expression(node.arg,frame,undefined,hint);
         for (const arm of node.arms) {
           const inner = scope(frame);
-          if (p.match(arm.pattern,value,inner,hint.boxedType ?? hint.type) && (!arm.guard || (yield* expression(arm.guard,inner))))
+          if (p.match(arm.pattern,value,inner,hint.boxedType ?? hint.type) && (!arm.guard || (yield* condition(arm.guard,inner))))
             return yield* expression(arm.expr,inner,type,context);
         }
         throw new Thrown({Message:'No matching switch arm',Name:'SwitchExpressionException'});
@@ -288,7 +308,7 @@ export function asyncBody(p, body, locals) {
         break;
       case 'throw': throw new Thrown(yield* run(node.expr));
       case 'if': {
-        const branch = (yield* run(node.test)) ? node.yes : node.no;
+        const branch = (yield* condition(node.test,frame)) ? node.yes : node.no;
         if (branch) return yield* execute(branch,frame);
         break;
       }
@@ -296,7 +316,7 @@ export function asyncBody(p, body, locals) {
         const inner = scope(frame);
         if (node.init) yield* execute(node.init,inner);
         let first = node.kind === 'do';
-        while (first || !node.test || (yield* expression(node.test,inner))) {
+        while (first || !node.test || (yield* condition(node.test,inner))) {
           first = false;
           const result = yield* execute(node.body,inner);
           if (result?.label && result.label !== node.label) return result;
@@ -350,7 +370,7 @@ export function asyncBody(p, body, locals) {
               if (label.fallback) fallback = section;
               else if (!defaultOnly) {
                 const inner = scope(frame);
-                if (p.match(label.pattern,value,inner,hint.boxedType ?? hint.type) && (!label.guard || (yield* expression(label.guard,inner)))) {
+                if (p.match(label.pattern,value,inner,hint.boxedType ?? hint.type) && (!label.guard || (yield* condition(label.guard,inner)))) {
                   selected = {body:section.body,inner};
                   break search;
                 }
@@ -375,7 +395,7 @@ export function asyncBody(p, body, locals) {
             if (clause.type && !p.isType(error.value,clause.type)) continue;
             const inner = scope(frame);
             if (clause.name) p.declare(inner,clause.name,error.value,clause.type);
-            if (clause.guard && !evaluate(clause.guard,inner)) continue;
+            if (clause.guard && !p.condition(evaluate(clause.guard,inner),inner)) continue;
             caught.push(error);
             try { return yield* execute(clause.body,inner); }
             finally { caught.pop(); }

@@ -59,6 +59,34 @@ try {
 
 For separate downloads in a browser or module worker, enable ESM code splitting in the bundler and deploy all generated chunks alongside the entry point. The loader uses the closest matching namespace and ignores comments and string literals. Unrecognized imports do not load assemblies.
 
+## Run a LINQ query
+
+Use `createAsync` to load `System.Linq`. Here `let` computes a value once per input element, `where` filters it and `ToArray()` enumerates the result.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const report = await new CSharpInterpreter().createAsync(`
+  using System.Linq;
+  class Report {
+    public int[] Run(int[] numbers) {
+      var query = from n in numbers
+                  let square = n * n
+                  where square >= 5
+                  orderby square descending
+                  select square;
+      return query.ToArray();
+    }
+  }`);
+try {
+  console.log(report.invoke('Run', [3, 1, 4, 2])); // [16, 9]
+} finally {
+  report.dispose();
+}
+```
+
+The parser translates query clauses to method calls and lambdas. The [reference cases](test/parity/QueryExpressions.cs) also cover multiple `from` clauses, joins, group joins, `group … by` and continuations with `into`.
+
 ## Pass objects and classes from JavaScript
 
 ```js

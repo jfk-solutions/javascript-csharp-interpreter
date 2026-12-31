@@ -6,6 +6,7 @@ import { scalar, bounded } from './operators.js';
 import {checked,narrow,arithmetic,arithmeticResult,promotion} from './integral.js';
 import {simple} from './types.js';
 import {fit64} from '../integer.js';
+import {liftedOperators,requireValue} from './lifted.js';
 import {decimal,isDecimal,decimalParts,makeDecimal} from '../decimal.js';
 
 const skipped = Symbol('null chain');
@@ -59,21 +60,20 @@ export function expressions(p) {
     if (defaultValue(name) != null) return name;
   }
 
+  const lifted = liftedOperators(p,nullableType);
   function nullableMember(value,type,name,context) {
     if (name === 'HasValue') {
       context.type = 'bool';
       return value != null;
     }
     if (name === 'Value') {
-      if (value == null)
-        throw new Thrown({Name:'InvalidOperationException',Message:'Nullable object must have a value.'});
       context.type = type;
-      return value;
+      return p.copyValue(requireValue(value),type);
     }
     context.result = type;
     return (...args)=>{
       if (args.length > 1) throw new TypeError('Expected at most one default value');
-      return value ?? (args.length ? convert(args[0],type) : defaultValue(type));
+      return value!=null ? p.copyValue(value,type) : args.length ? convert(args[0],type) : defaultValue(type);
     };
   }
 
@@ -395,6 +395,8 @@ export function expressions(p) {
         // Explicit operators are selected by the operand's declared type,
         // including small long/ulong values stored as JavaScript numbers.
         if (node.soft) return isType(value,node.name,source.boxedType ?? source.type) ? value : null;
+        if (value==null && nullableType(source.type) && !nullableType(node.name) &&
+            nullableType(node.name+'?')) requireValue(value);
         return convert(checked(value,node.name,locals),node.name,'explicit',locals.checked,source.type);
       }
       case 'default':
@@ -421,7 +423,8 @@ export function expressions(p) {
         const value = evaluate(node.arg,locals,undefined,source);
         for (const arm of node.arms) {
           const inner = scope(locals);
-          if (match(arm.pattern,value,inner,source.boxedType ?? source.type,source.type) && (!arm.guard || evaluate(arm.guard,inner)))
+          if (match(arm.pattern,value,inner,source.boxedType ?? source.type,source.type) &&
+              (!arm.guard || p.condition(evaluate(arm.guard,inner),inner)))
             return evaluate(arm.expr,inner,expectedType,context);
         }
         throw new Thrown({Message:'No matching switch arm',Name:'SwitchExpressionException'});
@@ -429,7 +432,7 @@ export function expressions(p) {
 
       case 'range': return {[range]:true,left:node.left && run(node.left),right:node.right && run(node.right)};
       case 'conditional': {
-        const yes = run(node.test);
+        const yes = p.condition(run(node.test),locals);
         const result = evaluate(yes ? node.yes : node.no,locals,expectedType,context);
         // The unselected arm can widen the result. Inspect only syntactic
         // type information here, without reading a property or invoking code.
@@ -476,6 +479,11 @@ export function expressions(p) {
         const right = {};
         const rhs = evaluate(node.right,locals,ref.type,right);
         const op = node.op.slice(0,-1);
+        const liftedResult = lifted.binary({...node,op},old,rhs,ref.type,right.type,locals);
+        if (liftedResult) {
+          context.type = ref.type ?? liftedResult.type;
+          return write(ref,narrow(liftedResult.value,nullableType(ref.type) ?? ref.type,locals));
+        }
         const mutation = p.operator?.(node.op,locals.checked,true,old,rhs);
         if (mutation) return mutation.value;
         const overloaded = p.binaryOperator(op,locals.checked,old,rhs,ref.type,right.type,p.scriptType(locals.receiver));
@@ -498,6 +506,10 @@ export function expressions(p) {
         if (node.op === '++' || node.op === '--') {
           const ref = reference(node.arg,locals);
           const old = ref.get();
+          if (old==null && nullableType(ref.type)) {
+            context.type = ref.type;
+            return write(ref,null);
+          }
           if (!node.postfix || context.discard) {
             const mutation = p.operator?.(node.op,locals.checked,true,old);
             if (mutation) return mutation.value;
@@ -514,9 +526,14 @@ export function expressions(p) {
         let value = evaluate(node.arg,locals,expectedType,context);
         if (node.op === 'ref') return value;
         if (node.postfix && node.op === '!') return value;
+        const inner = nullableType(context.type);
+        if (inner) {
+          context.type = lifted.unaryType(node.op,inner);
+          if (value==null) return null;
+        }
         const overloaded = p.unaryOperator(node.op,locals.checked,value,context.type,p.scriptType(locals.receiver));
         if (overloaded) { context.type = overloaded.type; return overloaded.value; }
-        value = p.operand(value,context,node.op === '!' ? 'bool' : 'int');
+        value = node.op === '!' ? p.asBool(value,context) : p.operand(value,context,'int');
         if (isDecimal(value)) {
           if (node.op === '+') return value;
           if (node.op === '-') {
@@ -526,7 +543,7 @@ export function expressions(p) {
           throw new TypeError('Invalid decimal operator '+node.op);
         }
         context.type = integerType(value,context.type);
-        if (node.op === '!') { context.type = 'bool'; return !value; }
+        if (node.op === '!') { context.type = inner ? 'bool?' : 'bool'; return !value; }
         if (node.op === '-') {
           if (simple(context.type) === 'ulong') throw new TypeError('Unary minus is unavailable for ulong');
           if (simple(context.type) === 'uint') context.type = 'long';
@@ -546,9 +563,11 @@ export function expressions(p) {
         const left = {}, right = {};
         let a = evaluate(node.left,locals,undefined,left);
         if (node.op === '&&' || node.op === '||') {
-          a = p.operand(a,left,'bool');
-          if (node.op === '&&' ? !a : a) return a;
-          return p.operand(run(node.right),right,'bool');
+          const first = p.logicalStart(node.op,a,left,locals);
+          const result = first.done ? first :
+            p.logicalEnd(node.op,first,evaluate(node.right,locals,undefined,right),right,locals);
+          context.type = result.type;
+          return result.value;
         }
         if (node.op === '??') {
           const type = nullableType(left.type);
@@ -563,6 +582,8 @@ export function expressions(p) {
           return value;
         }
         let b = evaluate(node.right,locals,undefined,right);
+        const liftedResult = lifted.binary(node,a,b,left.type,right.type,locals);
+        if (liftedResult) { context.type = liftedResult.type; return liftedResult.value; }
         const overloaded = p.binaryOperator(node.op,locals.checked,a,b,left.type,right.type,p.scriptType(locals.receiver));
         if (overloaded) { context.type = overloaded.type; return overloaded.value; }
         if ((node.op==='==' || node.op==='!=') && simple(left.type)!=='object' && simple(right.type)!=='object' &&

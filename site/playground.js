@@ -196,6 +196,31 @@ class Program
         Console.WriteLine($"Combined length: {total.Meters:F3} m");
     }
 }`
+  },
+  {
+    title: 'LINQ query syntax',
+    file: 'Restock.cs',
+    source: `using System;
+using System.Linq;
+
+var bins = new[]
+{
+    new { Part = "Nuts",    Stock = 18, Min = 30 },
+    new { Part = "Washers", Stock = 42, Min = 40 },
+    new { Part = "Clips",   Stock = 16, Min = 20 },
+    new { Part = "Bolts",   Stock = 28, Min = 40 }
+};
+
+var restock =
+    from bin in bins
+    let needed = bin.Min - bin.Stock
+    where needed > 0
+    orderby needed descending, bin.Part
+    select $"{bin.Part}: order {needed}";
+
+Console.WriteLine("Parts below minimum stock");
+foreach (var line in restock)
+    Console.WriteLine(line);`
   }
 ];
 

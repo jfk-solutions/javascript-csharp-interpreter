@@ -15,7 +15,8 @@ const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | Binding
 object[] fixtures = [
     new IntegerArithmetic(), new IntegerConversions(), new IntegerLiterals(), new IntegerSources(),
     new DecimalArithmetic(), new DecimalConversions(), new DecimalFormatting(), new UserConversions(),
-    new GenericConstraints(), new StructValues(), new ExtensionMembers()
+    new GenericConstraints(), new StructValues(), new ExtensionMembers(), new ConditionalOperators(),
+    new NullableOperators(), new QueryExpressions()
 ];
 foreach (object fixture in fixtures)
 {

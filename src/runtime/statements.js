@@ -10,6 +10,10 @@ export function statements(p) {
   const {tick, evaluate, match, scope, invokeBody, declare, member, isType, defaultValue} = p;
   const caught = [];
 
+  function condition(expr,locals) {
+    return p.condition(evaluate(expr,locals),locals);
+  }
+
   function alias(node, ref, locals) {
     const type = node.type === 'var' ? ref.type : node.type;
     const binding = declare(locals,node.name,undefined,type,true);
@@ -112,7 +116,7 @@ export function statements(p) {
     let first = node.kind === 'do';
     for (;;) {
       const iteration = scope(locals);
-      if (!first && node.test && !evaluate(node.test,iteration)) break;
+      if (!first && node.test && !condition(node.test,iteration)) break;
       first = false;
       const result = yield* execute(node.body,iteration);
       if (result?.label && result.label !== node.label) return result;
@@ -184,7 +188,7 @@ export function statements(p) {
           else if (!defaultOnly) {
             const frame = scope(locals);
             if (match(label.pattern,value,frame,hint.boxedType ?? hint.type,hint.type) &&
-                (!label.guard || evaluate(label.guard,frame))) {
+                (!label.guard || condition(label.guard,frame))) {
               selected = {body:section.body,frame};
               break search;
             }
@@ -211,7 +215,7 @@ export function statements(p) {
         if (clause.type && !isType(error.value,clause.type)) continue;
         if (clause.name) declare(frame,clause.name,error.value,clause.type);
         try {
-          if (clause.guard && !evaluate(clause.guard,frame)) continue;
+          if (clause.guard && !condition(clause.guard,frame)) continue;
         } catch (filterError) {
           if (filterError instanceof Thrown) continue;
           throw filterError;
@@ -257,7 +261,7 @@ export function statements(p) {
         return {value,type:hint.type};
       }
       case 'if': {
-        const branch = evaluate(node.test,locals) ? node.yes : node.no;
+        const branch = condition(node.test,locals) ? node.yes : node.no;
         return branch ? yield* execute(branch,locals) : undefined;
       }
       case 'break': case 'continue': return {flow:node.kind,label:node.label};

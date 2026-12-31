@@ -118,5 +118,9 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
   }
 
   const hasStatic = classes.some(cls=>cls.methods.some(m=>m.extensionStatic));
-  return {member,operator,hasStatic};
+  function hasOperator(value,op,hint,scope) {
+    return index.get('operator '+op)?.some(({owner,method})=>method.extensionStatic &&
+      visible(owner,scope) && extensionBlockTypes(method,actual(value,hint),p.lookupType,owner)!==false);
+  }
+  return {member,operator,hasStatic,hasOperator};
 }

@@ -1,5 +1,5 @@
 import {convert, simple} from './types.js';
-import {canonical,scalarType,widening} from './generics.js';
+import {canonical,nullableSyntax,scalarType,widening} from './generics.js';
 import {isReference} from './references.js';
 
 export const blocked = new Set(['constructor','prototype','__proto__','caller','callee','arguments']);
@@ -61,8 +61,16 @@ function bindingType(name) {
   return simple(name) + canonical(name.slice(start).replace(/\?$/,''));
 }
 
-function argumentType(value,hint,scriptType,isType) {
-  const declared = hint?.type ?? (isReference(value) ? value.type : undefined);
+const valueTypes = new Set([...widening.keys(),'bool','Guid','DateTime','DateTimeOffset','TimeSpan',
+  'DateOnly','TimeOnly','ValueTuple','KeyValuePair','Index','Range']);
+function valueType(name,isType) {
+  if (!name || /\]\??$/.test(name)) return false;
+  if (valueTypes.has(simple(name)) || name.startsWith('(')) return true;
+  const cls = isType.lookupType?.(name);
+  return cls?.kind === 'struct' || cls?.kind === 'enum' || !!cls?.recordStruct;
+}
+
+function argumentType(value,declared,scriptType,isType) {
   if (declared && declared !== 'var' && declared !== 'dynamic') return bindingType(declared);
   const scalar = scalarType(value);
   if (scalar) return scalar;
@@ -75,7 +83,7 @@ function argumentType(value,hint,scriptType,isType) {
 
 // Lower ranks are better. Unknown wrapper types are opaque, so a host can
 // keep passing untyped objects to methods declared against its interfaces.
-function conversion(value,source,target,isType,hint) {
+function conversion(value,source,target,isType,hint,nullableSource,nullableTarget) {
   const declared = hint?.type;
   const type = bindingType(target);
   const allowed = isType.hostTypes?.get(value);
@@ -90,13 +98,12 @@ function conversion(value,source,target,isType,hint) {
     if (isType.hostConversions?.get(value)) return 2;
     if (allowed || !/^(?:Action|Func|Task|ValueTask)$/.test(simple(target))) return;
   }
-  const nullableSource = declared?.endsWith('?') && (widening.has(source) || source === 'bool' || source === 'DateTime');
-  const nullableTarget = target.endsWith('?') && (widening.has(type) || type === 'bool' || type === 'DateTime');
-  if (nullableSource && !nullableTarget && (widening.has(type) || type === 'bool' || type === 'DateTime')) return;
+  if (nullableSource && !nullableTarget && valueType(target,isType)) return;
   if (source && source === type) return nullableTarget && !nullableSource ? 1 : 0;
   if (type === 'object' || type === 'dynamic') return 3;
   if (value == null) {
-    if (!target.endsWith('?') && (widening.has(type) || type === 'bool' || type === 'DateTime')) return;
+    if (!nullableTarget && valueType(target,isType)) return;
+    if (source && !nullableSource && nullableTarget) return;
     if (nullableSource && !(nullableTarget && widening.get(source)?.has(type))) return;
     return 1;
   }
@@ -146,8 +153,10 @@ export function candidate(method,args,names,isType,scriptType) {
     if (index < 0 || (supplied.has(index) && (!expanded || name))) return;
     if (name && i !== index) displaced = true;
     const param = params[index];
-    let target = param.type;
+    let target = nullableSyntax(param.type);
     const byRef = isReference(value);
+    const declared = nullableSyntax(hint?.type ?? (byRef ? value.type : undefined));
+    const nullableSource = !!declared?.endsWith('?') && valueType(declared,isType);
     const mode = hint?.modifier ?? (byRef ? value.modifier : undefined);
     const readOnly = param.modifier === 'in' || param.readonly;
     if (mode === 'in' && !readOnly || mode === 'out' && param.modifier !== 'out' ||
@@ -155,26 +164,28 @@ export function candidate(method,args,names,isType,scriptType) {
     if (byRef && !['ref','out','in'].includes(param.modifier)) return;
     if (!byRef && !readOnly && ['ref','out'].includes(param.modifier)) return;
     if (rest && index === last) {
-      if (args.length > params.length || (value !== null && !Array.isArray(value))) {
+      if (args.length > params.length || (value !== null && !Array.isArray(value)) ||
+          value === null && nullableSource) {
         if (name) return;
         if (!expanded) values[last] = [];
         expanded = true;
         target = elementType(target);
       }
     }
-    const source = argumentType(value,hint,scriptType,isType);
+    const source = argumentType(value,declared,scriptType,isType);
     if (method.generic?.includes(target) && source) target = source;
-    if (byRef && source && source !== bindingType(target)) return;
-    let rank = byRef ? 0 : conversion(value,source,target,isType,hint);
+    const nullableTarget = target.endsWith('?') && valueType(target,isType);
+    if (byRef && source && (source !== bindingType(target) || nullableSource !== nullableTarget)) return;
+    let rank = byRef ? 0 : conversion(value,source,target,isType,hint,nullableSource,nullableTarget);
     if (rank == null) {
       // Probe applicability only. The selected method's local bindings run
       // conversions, so rejected or ambiguous calls cannot trigger user code.
-      const sourceType = hint?.type ?? source;
+      const sourceType = declared ?? source;
       if (!isType.userConversion?.(value,target,'implicit',false,sourceType)) return;
       rank = 2;
     }
-    if (hint?.type || source) {
-      const sourceType = hint?.type ?? source;
+    if (declared || source) {
+      const sourceType = declared ?? source;
       // Preserve source types across argument reordering and params packing.
       // A JS number alone cannot distinguish e.g. 1U from 1.
       sourceTypes ??= [];
@@ -182,7 +193,7 @@ export function candidate(method,args,names,isType,scriptType) {
       else sourceTypes[index] = sourceType;
     }
     const type = bindingType(target);
-    conversions.push({rank,type,nullable:target.endsWith('?') && widening.has(type),implicitIn:readOnly && !mode});
+    conversions.push({rank,type,nullable:nullableTarget,implicitIn:readOnly && !mode});
     let bound = value;
     if (source === 'char' && typeof value === 'string' && widening.get('char').has(type)) {
       bound = value.charCodeAt(0);

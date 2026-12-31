@@ -112,12 +112,13 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
       else yield copyValue(item,element);
     }
   }
-  function group(items, selector, canonical, element, project = identity) {
+  function group(items, selector, canonical, element, project = identity, skipNullKeys = false) {
     const groups = new Map();
     const keyType = selectorType(selector,element);
     const groupType = selectorType(project,element);
     for (const item of items) {
       const key = canonical(copyValue(normalized(selector(item)),keyType));
+      if (skipNullKeys && key == null) continue;
       if (!groups.has(key)) {
         const members = [];
         Object.defineProperty(members,'Key',{get:()=>copyValue(key,keyType)});
@@ -163,16 +164,20 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
         const call = {types:context.types};
         return {...read(staticMethod(key,call)),result(hints) {
           call.receiverType = hints[0]?.type;
+          call.innerType = hints[1]?.type;
           return resultOf(key,call.types?.[0] ?? sequenceElement(null,call.receiverType),hints[1]);
         }};
       }
       return;
     }
     if (!isSequence(value)) return;
-    const ref = generic.member(value,key,context) ?? method(methods(value,context),key);
-    if (ref && extensions.has(key))
-      ref.result = hints=>resultOf(key,context.types?.[0] ?? elementTypes.get(value) ??
+    const call = {...context};
+    const ref = generic.member(value,key,context) ?? method(methods(value,call),key);
+    if (ref && extensions.has(key)) ref.result = hints => {
+      call.innerType = hints[0]?.type;
+      return resultOf(key,context.types?.[0] ?? elementTypes.get(value) ??
         sequenceElement(value,context.receiverType),hints[0]);
+    };
     return ref;
   }
   function resultOf(key,element,hint) {
@@ -290,14 +295,19 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
     }
 
     function join(inner, outerKey, innerKey, project, grouped) {
+      if (inner == null) throw error('ArgumentNullException','Missing inner sequence');
+      const innerType = context.types?.[1] ?? elementTypes.get(inner) ?? sequenceElement(inner,context.innerType);
       return query(function* () {
         let groups;
         const canonical = makeKeySelector(tick, structKey);
-        const innerType = elementTypes.get(inner) ?? sequenceElement(inner);
+        const empty = typed([],innerType);
         for (const item of items()) {
-          groups ??= group(values(inner,innerType),innerKey,canonical,innerType);
+          // Don't start the inner iterator until an outer item exists. An
+          // ordinary join can stop immediately when there are no usable keys.
+          groups ??= group(values(inner,innerType),innerKey,canonical,innerType,identity,true);
+          if (!grouped && !groups.size) return;
           const key = canonical(normalized(outerKey(item)),false);
-          const matches = key == null ? [] : groups.get(key) ?? [];
+          const matches = groups.get(key) ?? empty;
           if (grouped) yield project(item, matches);
           else for (const match of values(matches,innerType)) yield project(item, match);
         }

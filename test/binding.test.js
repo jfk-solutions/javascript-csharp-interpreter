@@ -4,6 +4,85 @@ import { CSharpInterpreter } from '../src/index.js';
 import {decimal,isDecimal,decimalText} from '../src/decimal.js';
 import {extensionTypes,extensionBlockTypes} from '../src/runtime/extension-types.js';
 
+test('nullable overloads use declared argument types across both spellings and method results', t=>{
+  const script = new CSharpInterpreter().create(`
+    class Handler {
+      string Pick(int n) => "I";
+      string Pick(System.Nullable<System.Int32> n) => "N";
+      string Pick(object n) => "O";
+      string Widen(long n) => "L";
+      string Widen(long? n) => "W";
+      string Widen(object n) => "O";
+      int? Echo(Nullable<int> n) => n;
+      string Run(int? n) {
+        Nullable<int> a = n;
+        object boxed = null;
+        return Pick(1) + Pick(a) + Pick(Echo(n)) + Pick(null) + Pick(boxed) + Widen(a);
+      }
+    }`);
+  t.after(()=>script.dispose());
+  for (const value of [null,5]) assert.equal(script.invoke('Run',value),'INNNOW');
+});
+
+test('nullable structs, enums and refs stay distinct from their non-nullable forms', t=>{
+  const script = new CSharpInterpreter().create(`
+    struct Point { public int X; }
+    enum Flag { One }
+    class Handler {
+      string Pick(Point p) => "P";
+      string Pick(Point? p) => "N";
+      string Pick(object p) => "O";
+      string Read(Flag flag) => "F";
+      string Read(object flag) => "O";
+      string Ref(ref Point p) => "R";
+      string Ref(ref Nullable<Point> p) => "N";
+      string Run() {
+        Point p = new Point();
+        Point? some = p;
+        System.Nullable<Point> empty = null;
+        Flag? flag = Flag.One;
+        return Pick(p) + Pick(some) + Pick(empty) + Pick(null) + Read(flag)
+          + Ref(ref p) + Ref(ref some);
+      }
+    }`,'Handler');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'PNNNORN');
+});
+
+test('nullable generic bounds, named arguments and expanded null arguments retain their types', t=>{
+  const script = new CSharpInterpreter().create(`
+    class Handler {
+      string Type<T>(Nullable<T> value) where T:struct => typeof(T).Name;
+      string Pair<T,U>(T? left,Nullable<U> right) where T:struct where U:struct
+        => typeof(T).Name + typeof(U).Name;
+      int Count(params int?[] items) => items.Length;
+      string Run() {
+        int? a = null;
+        System.Nullable<long> b = 3;
+        return Type(a) + Type(b) + Pair(right:b,left:a) + Count(a);
+      }
+    }`);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int32Int64Int32Int641');
+});
+
+test('generic inference lifts matching value types and normalizes nested Nullable arguments', t=>{
+  const script = new CSharpInterpreter().create(`
+    struct Point {}
+    class Box<T> {}
+    class Handler {
+      bool Common<T>(T a,T b) => typeof(T) == typeof(Point?);
+      string Inner<T>(Box<Nullable<T>> box) where T:struct => typeof(T).Name;
+      bool Run() {
+        Point? empty = null;
+        return Common(empty,new Point()) && Common(new Point(),empty)
+          && Inner(new Box<int?>()) == "Int32";
+      }
+    }`,'Handler');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),true);
+});
+
 test('extension receiver matching preserves rank, namespace and repeated type parameters', ()=>{
   const method = {extensionStatic:true,extensionGeneric:['T'],generic:['T','U'],
     extensionType:'Data.Pair<T[,],T[]>'};

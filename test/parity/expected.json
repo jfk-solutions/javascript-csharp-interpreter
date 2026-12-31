@@ -351,5 +351,189 @@
     "StaticProperty": "1",
     "StaticSetter": "12",
     "UnaryMinus": "-4"
+  },
+  "ConditionalOperators": {
+    "CheckedChain": "119",
+    "EagerAnd": "119",
+    "EagerOr": "121",
+    "FalseAndSkips": "9",
+    "FalseCondition": "2",
+    "FalseOrEvaluates": "121",
+    "ImplicitConditional": "2",
+    "ImplicitFilter": "2",
+    "ImplicitGuard": "2",
+    "ImplicitIf": "2",
+    "ImplicitShortCircuit": "True",
+    "ImplicitWhile": "3",
+    "MixedChain": "131",
+    "TrueAndEvaluates": "119",
+    "TrueCondition": "True",
+    "TrueOrSkips": "11",
+    "UnknownAndEvaluates": "120",
+    "UnknownAndFalse": "119",
+    "UnknownCondition": "2",
+    "UnknownOrEvaluates": "120",
+    "UnknownOrTrue": "121"
+  },
+  "NullableOperators": {
+    "Addition": "9",
+    "BitwiseComplement": "-4",
+    "BooleanAnd": "--F-TFFFF",
+    "BooleanNot": "-FT",
+    "BooleanOr": "-T-TTT-TF",
+    "BooleanXor": "----FT-TF",
+    "CheckedOverflow": "throws OverflowException",
+    "CompoundMissing": "-1",
+    "CompoundValue": "7",
+    "DecimalMissing": "-1",
+    "DecimalProduct": "3.600",
+    "DecrementMissing": "True",
+    "DifferentFromZero": "True",
+    "Division": "2",
+    "EqualNulls": "True",
+    "EvaluateRightSide": "1",
+    "GreaterThanNull": "False",
+    "IncrementValue": "45",
+    "LessThanValue": "False",
+    "MissingLeft": "-1",
+    "MissingProduct": "True",
+    "MissingRight": "-1",
+    "ShiftByNull": "-1",
+    "SkippedDivision": "-1",
+    "SkippedOverflow": "-1",
+    "TwoNullsOrdered": "False",
+    "UnaryMinus": "6",
+    "UnwrapValue": "7",
+    "ValueComparison": "True",
+    "WideDifference": "True",
+    "WideMissing": "False"
+  },
+  "QueryExpressions": {
+    "CompositeJoin": [
+      8,
+      2,
+      4,
+      4,
+      2
+    ],
+    "CorrelatedRange": [
+      32,
+      33,
+      21,
+      22,
+      54,
+      55,
+      32,
+      33
+    ],
+    "CrossProduct": [
+      24,
+      23,
+      25,
+      14,
+      13,
+      15,
+      12,
+      45,
+      24,
+      23,
+      25
+    ],
+    "GroupJoin": [
+      41,
+      11,
+      30,
+      50,
+      22,
+      11
+    ],
+    "GroupOrder": [
+      14,
+      3,
+      25
+    ],
+    "GroupProjection": [
+      229,
+      118
+    ],
+    "InnerJoin": [
+      44,
+      11,
+      22,
+      22,
+      11
+    ],
+    "LeftJoin": [
+      44,
+      11,
+      29,
+      49,
+      22,
+      22,
+      11
+    ],
+    "LetAndWhere": [
+      20,
+      12
+    ],
+    "MultipleContinuations": [
+      2,
+      4
+    ],
+    "MultipleKeys": [
+      4,
+      2,
+      5,
+      3,
+      1,
+      1
+    ],
+    "NestedQuery": [
+      5,
+      0,
+      5,
+      9,
+      1,
+      0
+    ],
+    "Projection": [
+      16,
+      1,
+      9,
+      25,
+      4,
+      1
+    ],
+    "RepeatedEnumeration": [
+      13,
+      23
+    ],
+    "RepeatedOrdering": [
+      4,
+      2,
+      5,
+      3,
+      1,
+      1
+    ],
+    "SelectContinuation": [
+      4,
+      9,
+      16,
+      25
+    ],
+    "ShortCircuit": "5",
+    "StableOrdering": [
+      1,
+      3,
+      5,
+      1,
+      4,
+      2
+    ],
+    "TypedRange": [
+      5,
+      7
+    ]
   }
 }

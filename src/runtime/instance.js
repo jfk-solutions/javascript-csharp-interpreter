@@ -17,6 +17,7 @@ import {scriptAssignable} from './assignability.js';
 import {satisfiesConstraints} from './constraints.js';
 import {extensions} from './extensions.js';
 import {scriptValues} from './values.js';
+import {conditions} from './conditions.js';
 
 export function instantiate(unit,className,options,extra) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
@@ -166,6 +167,10 @@ export function instantiate(unit,className,options,extra) {
   p.resolveMethod = resolveMethod;
   const extension = extensions(unit.classes,p,callback,(selection,result)=>
     run(()=>execute(staticObject(selection.owner),selection,result)),fullName,imports);
+  p.hasLogicalOperator = (value,op,hint,owner)=>
+    p.scriptType(value)?.methods.some(m=>m.name==='operator '+op && m.static) ||
+    extension.hasOperator(value,op,hint,owner);
+  Object.assign(p,conditions(p));
   p.binaryOperator = (op,checked,a,b,left,right,scope)=>
     declaredOperator(op,checked,false,[a,b],[left,right]) ?? extension.operator(op,checked,[a,b],[left,right],scope);
   p.unaryOperator = (op,checked,value,type,scope)=>
