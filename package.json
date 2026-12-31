@@ -18,6 +18,7 @@
     "src"
   ],
   "scripts": {
+    "benchmark": "node scripts/benchmark.mjs",
     "test": "node --test test/*.test.js",
     "site:dev": "vite --config vite.config.js",
     "site:build": "vite build --config vite.config.js",

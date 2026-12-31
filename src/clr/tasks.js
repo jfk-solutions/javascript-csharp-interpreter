@@ -186,7 +186,8 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
     state.listeners.clear();
   }
   function track(task,status = TaskStatus.WaitingForActivation) {
-    if (states.has(task)) return states.get(task);
+    const known = states.get(task);
+    if (known) return known;
     const state = {status};
     states.set(task,state);
     tag(task,'Task','System.Threading.Tasks.Task');
@@ -205,6 +206,14 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
   }
   function FromResult(value) {
     const task = Promise.resolve(preserveTask(value));
+    // A primitive is already fulfilled and can never reject. Avoid a second
+    // promise and callback pair just to publish the same state again. Keep
+    // observing object results because host objects can be thenables.
+    if (value == null || typeof value !== 'object' && typeof value !== 'function') {
+      states.set(task,{status:TaskStatus.RanToCompletion,value});
+      tag(task,'Task','System.Threading.Tasks.Task');
+      return task;
+    }
     const state = track(task);
     state.value = value;
     state.status = TaskStatus.RanToCompletion;

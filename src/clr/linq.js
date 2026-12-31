@@ -1,17 +1,31 @@
 import { collections, list } from './collections.js';
-import { deferred, isSequence, iterate, method, read } from './sequence.js';
+import { deferred, isSequence, iterate, read } from './sequence.js';
 import { stringComparerKey } from './system/strings.js';
 import { Thrown } from '../runtime/errors.js';
 import { compact, fit64 } from '../integer.js';
 import { decimal, decimalOp, isDecimal } from '../decimal.js';
 import { equality } from './linq-equality.js';
-import { linqOperators } from './linq-operators.js';
+import { linqOperator, operatorNames } from './linq-operators.js';
 import { keyedAggregates } from './linq-keyed.js';
 import { pairTypes } from './key-value-pair.js';
 import { boxedAt, markBox } from '../runtime/boxing.js';
 import { withCallContext } from '../runtime/host.js';
 
 const identity = item => item;
+const elementResults = new Set(['First','FirstOrDefault','Last','LastOrDefault',
+  'Single','SingleOrDefault','ElementAt','ElementAtOrDefault']);
+// A miss must not construct an operator table, even on a string or array.
+// Share the names between static Enumerable calls and extension lookup.
+const extensions = new Set([
+  'Any','All','Count','Contains','First','Last',
+  'ElementAt','ElementAtOrDefault','DefaultIfEmpty','FirstOrDefault','LastOrDefault','Where',
+  'Select','SelectMany','Join','GroupJoin','LeftJoin','RightJoin',
+  'Order','OrderDescending','OrderBy','OrderByDescending','ThenBy','ThenByDescending',
+  'OfType','Cast','GroupBy','ToLookup','Skip','Take',
+  'Distinct','Except','Concat','Sum','Average','Min',
+  'Max','ToDictionary','ToHashSet','ToList','ToArray',
+  'CountBy','AggregateBy',...operatorNames
+]);
 const ordering = new WeakMap();
 const arrayType = Symbol.for('csharp.arrayType');
 const listElementType = Symbol.for('csharp.elementType');
@@ -109,22 +123,11 @@ function* sorted(order, tick, box) {
   }
 }
 
-function* flatten(value, tick, rank, box) {
-  let index = 0;
-  for (const item of iterate(value, tick)) {
-    if (rank > 1) yield* flatten(item, tick, rank - 1, box);
-    else {
-      if (box && Array.isArray(value)) box.type = boxedAt(value,index++);
-      yield normalized(item);
-    }
-  }
-}
-
 export function linq(runtime) {
   const { tick, isType, typedLambda = identity, resume = fn => fn(), capture, running, member: resolve, scriptType,
     defaultValue = () => null, lookupType, copyValue = identity } = runtime;
   const generic = collections(runtime);
-  runtime.linqContains = (source,item,comparer) => methods(source,{}).Contains(item,comparer);
+  runtime.linqContains = (source,item,comparer) => operator(source,{},'Contains')(item,comparer);
   function keySet(comparer,element) {
     const canonical = equality(comparer,runtime).keys();
     const keys = new Set();
@@ -147,16 +150,24 @@ export function linq(runtime) {
   }
   // Reading T copies value types. Preserve the declared source type so boxed
   // values in object and interface sequences can keep their reference identity.
-  function* values(source, element = elementTypes.get(source) ?? sequenceElement(source), box) {
-    const rank = source[Symbol.for('csharp.dimensions')]?.length ?? 1;
+  function* values(source, element = elementTypes.get(source) ?? sequenceElement(source), box,
+    rank = source[Symbol.for('csharp.dimensions')]?.length ?? 1) {
+    if (rank > 1) {
+      for (const row of iterate(source,tick)) yield* values(row,element,box,rank-1);
+      return;
+    }
     if (box) {
       box.type = undefined;
       source = boxedQueries.get(source)?.(box) ?? source;
     }
-    for (const item of flatten(source,tick,rank,box)) {
-      if (box) box.type ??= element;
-      if (source instanceof Map) yield {Key:copyValue(item.Key), Value:copyValue(item.Value)};
-      else yield copyValue(item,element);
+    const dictionary = source instanceof Map;
+    const array = box && Array.isArray(source);
+    let index = 0;
+    for (const item of iterate(source,tick)) {
+      if (array) box.type = boxedAt(source,index++) ?? element;
+      else if (box) box.type ??= element;
+      if (dictionary) yield {Key:copyValue(item.Key), Value:copyValue(item.Value)};
+      else yield copyValue(normalized(item),element);
     }
   }
   function group(source, selector, canonical, element, project = identity, skipNullKeys = false,
@@ -242,15 +253,16 @@ export function linq(runtime) {
       if (key === 'Count' && !context.call) return read(lookup.groups.size);
       if (key === 'Contains') return read(key => lookup.find(key) !== undefined);
     }
-    const call = {...context};
     const builtin = generic.member(value,key,context);
-    const ref = builtin ?? method(methods(value,call),key);
-    if (!builtin && ref && elementResults.has(key)) trackResult(ref.get(),call);
-    if (ref && extensions.has(key)) ref.result = hints => {
+    if (!extensions.has(key)) return builtin;
+    const call = {types:context.types,receiverType:context.receiverType};
+    const ref = builtin ?? read(operator(value,call,key));
+    if (!builtin && elementResults.has(key)) trackResult(ref.get(),call);
+    ref.result = hints => {
       call.innerType = hints[0]?.type;
       call.seedType = hints[1]?.type;
-      return resultOf(key,context.types?.[0] ?? elementTypes.get(value) ??
-        sequenceElement(value,context.receiverType),hints[0]);
+      return resultOf(key,builtin ? call.types?.[0] ?? elementTypes.get(value) ??
+        sequenceElement(value,call.receiverType) : call.element,hints[0]);
     };
     return ref;
   }
@@ -258,7 +270,7 @@ export function linq(runtime) {
     if (key === 'Count') return 'int';
     if (key === 'ToHashSet' && element) return 'HashSet<' + element + '>';
     if (key === 'Chunk' && element) return 'IEnumerable<' + element + '[]>';
-    if (['First','FirstOrDefault','Last','LastOrDefault','Single','SingleOrDefault','ElementAt','ElementAtOrDefault','MinBy','MaxBy'].includes(key))
+    if (elementResults.has(key) || key === 'MinBy' || key === 'MaxBy')
       return element;
     if (['Sum','Average','Min','Max'].includes(key)) {
       const selected = !hint || hint.selector === 'identity' ? element : hint.selector;
@@ -266,10 +278,11 @@ export function linq(runtime) {
     }
   }
 
-  function methods(value,context) {
+  function operator(value,context,key) {
     const type = context.types?.[0];
     const sourceType = elementTypes.get(value) ?? sequenceElement(value,context.receiverType);
     const element = type ?? sourceType;
+    context.element = element;
     const items = box => values(value,sourceType ?? type,box);
     const fallbackValue = () => element ? defaultValue(element) : null;
 
@@ -359,18 +372,22 @@ export function linq(runtime) {
       }),type);
     }
 
-    function* matching(predicate) {
-      const box = {};
-      const test = predicate && typedLambda(predicate,{declared:element,box});
-      for (const item of items(box)) {
-        if (!test || test(item)) yield {item,type:box.type};
-      }
+    function matching(predicate,box) {
+      if (!predicate) return items(box);
+      box ??= {};
+      const test = typedLambda(predicate,{declared:element,box});
+      return filtered(test,box);
+    }
+
+    function* filtered(test,box) {
+      for (const item of items(box)) if (test(item)) yield item;
     }
 
     function find(predicate, fallback, strict, last = false) {
       let found = false;
-      for (const {item,type} of matching(predicate)) {
-        if (context.result) context.result.boxedType = type;
+      const box = {};
+      for (const item of matching(predicate,box)) {
+        if (context.result) context.result.boxedType = box.type;
         if (!last) return item;
         fallback = item;
         found = true;
@@ -484,37 +501,33 @@ export function linq(runtime) {
       }),output);
     }
 
-    return {
-      ...keyedAggregates({runtime,context,items,element,query,typed,selectorType,normalized,
-        pair:generic.classes.KeyValuePair}),
-      ...linqOperators({items,values,query,typed,element,fallbackValue,callTypes:context.types,
-        matching,resultBox:()=>context.result,seedType:()=>context.innerType,copyValue,typedLambda,keySet,orderingComparer,orderingKey,compareOrdered}),
-      Any(predicate) {
+    switch (key) {
+      case 'Any': return (predicate) => {
         for (const _ of matching(predicate)) return true;
         return false;
-      },
-      All(predicate) {
+      };
+      case 'All': return (predicate) => {
         const box = {};
         const test = typedLambda(predicate,{declared:element,box});
         for (const item of items(box)) if (!test(item)) return false;
         return true;
-      },
-      Count(predicate) {
+      };
+      case 'Count': return (predicate) => {
         let count = 0;
         for (const _ of matching(predicate)) count++;
         return count;
-      },
-      Contains(other,comparer) {
+      };
+      case 'Contains': return (other,comparer) => {
         const {equals} = equality(comparer,runtime);
         other = normalized(other);
         for (const item of items()) if (equals(item,other)) return true;
         return false;
-      },
-      First: predicate => find(predicate, undefined, true),
-      Last: predicate => find(predicate, undefined, true, true),
-      ElementAt: index => elementAt(index,true),
-      ElementAtOrDefault: index => elementAt(index,false),
-      DefaultIfEmpty(fallback = fallbackValue()) {
+      };
+      case 'First': return predicate => find(predicate, undefined, true);
+      case 'Last': return predicate => find(predicate, undefined, true, true);
+      case 'ElementAt': return index => elementAt(index,true);
+      case 'ElementAtOrDefault': return index => elementAt(index,false);
+      case 'DefaultIfEmpty': return (fallback = fallbackValue()) => {
         const snapshot = copyValue(fallback,element);
         return typed(query(function* (box) {
           let empty = true;
@@ -524,14 +537,14 @@ export function linq(runtime) {
           }
           if (empty) yield copyValue(snapshot,element);
         }),element);
-      },
-      FirstOrDefault: (predicate, fallback = fallbackValue()) => typeof predicate === 'function' ?
-        find(predicate, fallback) : find(undefined, predicate ?? fallback),
-      LastOrDefault: (predicate, fallback = fallbackValue()) => typeof predicate === 'function' ?
-        find(predicate, fallback, false, true) : find(undefined, predicate ?? fallback, false, true),
-      Where: predicate => transform(predicate, true),
-      Select: selector => transform(selector, false,context.types?.[1] ?? selectorType(selector,element)),
-      SelectMany(selector, project) {
+      };
+      case 'FirstOrDefault': return (predicate, fallback = fallbackValue()) => typeof predicate === 'function' ?
+        find(predicate, fallback) : find(undefined, predicate ?? fallback);
+      case 'LastOrDefault': return (predicate, fallback = fallbackValue()) => typeof predicate === 'function' ?
+        find(predicate, fallback, false, true) : find(undefined, predicate ?? fallback, false, true);
+      case 'Where': return predicate => transform(predicate, true);
+      case 'Select': return selector => transform(selector, false,context.types?.[1] ?? selectorType(selector,element));
+      case 'SelectMany': return (selector, project) => {
         const select = typedLambda(selector,element,'int');
         return query(function* (box) {
           let i = 0;
@@ -546,26 +559,26 @@ export function linq(runtime) {
             i++;
           }
         });
-      },
-      Join: (inner, left, right, project, comparer) => join(inner, left, right, project, 'inner', comparer),
-      GroupJoin: (inner, left, right, project, comparer) => join(inner, left, right, project, 'group', comparer),
-      LeftJoin: (inner, left, right, project, comparer) => join(inner, left, right, project, 'left', comparer),
-      RightJoin: (inner, left, right, project, comparer) => join(inner, left, right, project, 'right', comparer),
-      Order: comparer => order(identity, false, comparer),
-      OrderDescending: comparer => order(identity, true, comparer),
-      OrderBy: (selector, comparer) => order(selector, false, comparer),
-      OrderByDescending: (selector, comparer) => order(selector, true, comparer),
-      ThenBy: (selector, comparer) => order(selector, false, comparer, ordering.get(value)),
-      ThenByDescending: (selector, comparer) => order(selector, true, comparer, ordering.get(value)),
-      OfType: () => cast(true),
-      Cast: () => cast(false),
-      GroupBy: (selector,...args) => grouping(false,selector,args),
-      ToLookup: (selector,...args) => grouping(true,selector,args),
-      Skip(count) {
+      };
+      case 'Join': return (inner, left, right, project, comparer) => join(inner, left, right, project, 'inner', comparer);
+      case 'GroupJoin': return (inner, left, right, project, comparer) => join(inner, left, right, project, 'group', comparer);
+      case 'LeftJoin': return (inner, left, right, project, comparer) => join(inner, left, right, project, 'left', comparer);
+      case 'RightJoin': return (inner, left, right, project, comparer) => join(inner, left, right, project, 'right', comparer);
+      case 'Order': return comparer => order(identity, false, comparer);
+      case 'OrderDescending': return comparer => order(identity, true, comparer);
+      case 'OrderBy': return (selector, comparer) => order(selector, false, comparer);
+      case 'OrderByDescending': return (selector, comparer) => order(selector, true, comparer);
+      case 'ThenBy': return (selector, comparer) => order(selector, false, comparer, ordering.get(value));
+      case 'ThenByDescending': return (selector, comparer) => order(selector, true, comparer, ordering.get(value));
+      case 'OfType': return () => cast(true);
+      case 'Cast': return () => cast(false);
+      case 'GroupBy': return (selector,...args) => grouping(false,selector,args);
+      case 'ToLookup': return (selector,...args) => grouping(true,selector,args);
+      case 'Skip': return (count) => {
         if (!Number.isSafeInteger(count)) throw new TypeError('Invalid count');
         return transform((item, index) => index >= count, true);
-      },
-      Take(count) {
+      };
+      case 'Take': return (count) => {
         if (!Number.isSafeInteger(count)) throw new TypeError('Invalid count');
         return typed(query(function* (box) {
           if (count <= 0) return;
@@ -575,18 +588,18 @@ export function linq(runtime) {
             if (--remaining === 0) break;
           }
         }),element);
-      },
-      Distinct: comparer => except([],comparer),
-      Except: except,
-      Concat: other => typed(query(function* (box) {
+      };
+      case 'Distinct': return comparer => except([],comparer);
+      case 'Except': return except;
+      case 'Concat': return other => typed(query(function* (box) {
         yield* items(box);
         yield* values(other,element,box);
-      }),element),
-      Sum: selector => aggregate('Sum', selector),
-      Average: selector => aggregate('Average', selector),
-      Min: selector => aggregate('Min', selector),
-      Max: selector => aggregate('Max', selector),
-      ToDictionary(selector, project, comparer) {
+      }),element);
+      case 'Sum': return selector => aggregate('Sum', selector);
+      case 'Average': return selector => aggregate('Average', selector);
+      case 'Min': return selector => aggregate('Min', selector);
+      case 'Max': return selector => aggregate('Max', selector);
+      case 'ToDictionary': return (selector, project, comparer) => {
         if (typeof project !== 'function') {
           comparer = project;
           project = identity;
@@ -599,14 +612,14 @@ export function linq(runtime) {
           dictionary.set(key, element);
         }
         return dictionary;
-      },
-      ToHashSet(comparer) {
+      };
+      case 'ToHashSet': return (comparer) => {
         const result = generic.classes.HashSet(undefined, comparer);
         for (const item of items()) result.add(item);
         if (element) runtime.tag?.(result, 'HashSet<' + element + '>', 'HashSet');
         return typed(result, element);
-      },
-      ToList() {
+      };
+      case 'ToList': return () => {
         const box = {}, types = [];
         function* collect() {
           for (const item of items(box)) {
@@ -620,16 +633,22 @@ export function linq(runtime) {
         for (const [i,type] of types) markBox(result,i,type);
         if (element) Object.defineProperty(result,listElementType,{value:element});
         return result;
-      },
-      ToArray() {
+      };
+      case 'ToArray': return () => {
         const result = [], box = {};
         for (const item of items(box)) {
           result.push(item);
           if (box.type !== element) markBox(result,result.length-1,box.type);
         }
         return typed(result,element);
-      }
-    };
+      };
+    }
+    if (key === 'CountBy' || key === 'AggregateBy')
+      return keyedAggregates({runtime,context,items,element,query,typed,selectorType,normalized,
+        pair:generic.classes.KeyValuePair})[key];
+    return linqOperator(key,{items,values,query,typed,element,fallbackValue,callTypes:context.types,
+      matching,resultBox:()=>context.result,seedType:()=>context.innerType,copyValue,typedLambda,keySet,
+      orderingComparer,orderingKey,compareOrdered});
   }
 
   function generate(count, selector) {
@@ -659,8 +678,6 @@ export function linq(runtime) {
     Repeat: (value,count) => repeat(value,count)
   };
   // Qualified calls and using static share the extension implementations.
-  const elementResults = new Set(['First','FirstOrDefault','Last','LastOrDefault',
-    'Single','SingleOrDefault','ElementAt','ElementAtOrDefault']);
   function trackResult(fn,context) {
     return withCallContext(fn,(result,hints,...args)=>{
       const previous = context.result;
@@ -673,11 +690,10 @@ export function linq(runtime) {
     const fn = (source,...args) => {
       if (source == null) throw error('ArgumentNullException','Missing sequence');
       if (!isSequence(source)) throw new TypeError('Expected a sequence');
-      return methods(source,context)[key](...args);
+      return operator(source,context,key)(...args);
     };
     return elementResults.has(key) ? trackResult(fn,context) : fn;
   }
-  const extensions = new Set(Object.keys(methods([],{})));
   for (const key of extensions) Enumerable[key] = staticMethod(key,{});
   return { globals: { Enumerable: Object.freeze(Enumerable) }, member, index, deconstruct:generic.deconstruct };
 }

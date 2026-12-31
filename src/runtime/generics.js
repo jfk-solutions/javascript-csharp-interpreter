@@ -1,4 +1,4 @@
-import {simple,typePath,typeArguments} from './types.js';
+import {simple,typePath,typeArguments,canonicalToken} from './types.js';
 import {promotion} from './integral.js';
 import {isReference} from './references.js';
 import {isDecimal} from '../decimal.js';
@@ -17,10 +17,9 @@ export const widening = new Map(Object.entries({
 }).map(([name,targets])=>[name,new Set(targets.split(' ').filter(Boolean))]));
 
 export function canonical(type) {
-  return type.replace(/[\w.]+/g,name=>{
-    const short = name.replace(/^System\./,'');
-    return !short.includes('.') && simple(short) !== short ? simple(short) : name;
-  });
+  if (typeof type !== 'string') throw new TypeError('Expected a type name');
+  if (/^[\w.]+$/.test(type)) return canonicalToken(type);
+  return type.replace(/[\w.]+/g,canonicalToken);
 }
 
 // Keep both spellings equivalent during inference, including when a nullable
@@ -214,7 +213,7 @@ export function generics(tick,declaring) {
 
   function close(cls,name,context) {
     if (!cls) return;
-    const parts = typePath(name.replace(/\?$/,''));
+    const parts = typePath(name.endsWith('?') ? name.slice(0,-1) : name);
     // A reference such as Inner<U> inside Outer<T> reuses the actual
     // enclosing instance of Outer<T>. A qualified reference provides its own.
     function bind(type,index) {

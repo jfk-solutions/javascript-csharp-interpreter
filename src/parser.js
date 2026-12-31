@@ -27,20 +27,28 @@ function sourcePositions(text) {
 // Store only the diagnostic fields so a thrown error retains no syntax tree.
 function labelLocations(classes) {
   const seen = new WeakSet();
+  // Flat pairs avoid allocating an array and a list of entries at every
+  // syntax node. The same work stack can serve all members in one unit.
+  const pending = [];
   for (const cls of classes) {
     const className = [cls.namespace,cls.declaringType,cls.name].filter(Boolean).join('.');
     for (const member of [...cls.methods,...cls.fields]) {
       const sourcePath = member.sourcePath ?? null;
-      const pending = [[member,member.name]];
+      pending.push(member,member.name);
       while (pending.length) {
-        const [node,owner] = pending.pop();
+        const owner = pending.pop(), node = pending.pop();
+        if (Array.isArray(node)) {
+          for (const item of node) if (item && typeof item === 'object') pending.push(item,owner);
+          continue;
+        }
         if (seen.has(node)) continue;
         seen.add(node);
         const methodName = node.kind === 'function' ? node.name : owner;
         if (node.location) node.location = {...node.location,sourcePath,className,methodName};
-        for (const [key,value] of Object.entries(node)) {
+        for (const key of Object.keys(node)) {
+          const value = node[key];
           if (key !== 'location' && key !== 'lexical' && value && typeof value === 'object')
-            pending.push([value,methodName]);
+            pending.push(value,methodName);
         }
       }
     }
@@ -49,6 +57,9 @@ function labelLocations(classes) {
 
 export function parse(source, symbols, retainTupleNames = false, diagnostics = false) {
   let remaining = 100000;
+  // Speculative branches routinely backtrack (e.g. a call can start
+  // like a declaration). Reuse one private exception within this parse.
+  let mismatch;
   const qualified = new Set();
   // Interpolation expressions get fresh tokens and contextual keywords,
   // but share their containing lambda's range variable conflict scope.
@@ -69,31 +80,39 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
     if (remaining < 0) throw new SyntaxError('Token limit exceeded');
     // Keep dotted names from real tokens, excluding strings and comments.
     // The language layer has no knowledge of the CLR module list.
-    for (let cursor = 0; cursor < tokens.length; cursor++) {
-      if (tokens[cursor+1]?.text !== '.' || !identifier(tokens[cursor].text)) continue;
-      const parts = [tokens[cursor].text];
-      while (tokens[cursor+1]?.text === '.' && identifier(tokens[cursor+2].text)) {
+    for (let cursor = 0; cursor + 1 < tokens.length; cursor++) {
+      if (tokens[cursor+1].text !== '.' || !identifier(tokens[cursor].text)) continue;
+      let name = tokens[cursor].text;
+      while (tokens[cursor+1].text === '.' && identifier(tokens[cursor+2].text)) {
         cursor += 2;
-        parts.push(tokens[cursor].text);
+        name += '.' + tokens[cursor].text;
       }
-      qualified.add(parts.join('.'));
+      qualified.add(name);
     }
     let i = 0, depth = initialDepth;
     const peek = (n = 0) => tokens[i + n]?.text ?? '';
     const take = t => !!t && peek() === t && !!tokens[i++];
     const mark = () => ({i,depth});
     function reset(point) { ({i,depth} = point); }
-    function fail(reason) { throw new SyntaxError(reason + ' at offset ' + tokens[i].index); }
+    function fail(reason) {
+      mismatch ??= new SyntaxError();
+      mismatch.message = reason + ' at offset ' + tokens[i].index;
+      throw mismatch;
+    }
     function expect(t) { if (!take(t)) fail('Expected ' + t); }
     function next() { if (!peek()) fail('Unexpected end'); return tokens[i++].text; }
     function enter() { if (++depth > 128) fail('Nesting limit exceeded'); }
     function leave() { depth--; }
     function identifier(t = peek()) {
-      return /^@?[_\p{L}\p{Nl}][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]*$/u.test(t) && !reserved.has(t);
+      // The lexer already validates each complete token, including Unicode
+      // escapes. Its first character distinguishes a name from a literal.
+      return /^@?[_\p{L}\p{Nl}]/u.test(t) && !reserved.has(t);
     }
     function id() {
-      if (!identifier() || queryKeyword(p)) fail('Expected identifier');
-      return next().replace(/^@/,'');
+      const token = tokens[i].text;
+      if (!identifier(token) || queryKeyword(p)) fail('Expected identifier');
+      i++;
+      return token[0] === '@' ? token.slice(1) : token;
     }
     function typeArgs() {
       expect('<');
@@ -201,9 +220,15 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
     for (const build of [expressions, statements, declarations]) Object.assign(p,build(p));
     return p;
   }
-  const unit = Array.isArray(source)
-    ? compilation(source,text=>parser(text).unit())
-    : parser(source).unit();
+  function parseFile(text) {
+    try { return parser(text).unit(); }
+    catch (error) {
+      // Do not expose a speculative branch's stack to callers.
+      if (error === mismatch && mismatch) throw new SyntaxError(error.message);
+      throw error;
+    }
+  }
+  const unit = Array.isArray(source) ? compilation(source,parseFile) : parseFile(source);
   if (diagnostics) labelLocations(unit.classes);
   return {...unit,qualified};
 }

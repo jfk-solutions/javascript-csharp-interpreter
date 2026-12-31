@@ -1,7 +1,7 @@
 import { parse } from './parser.js';
 import { captureNetworkInterfaces } from './clr/network-profile.js';
 import { captureEnvironment, loadNamespaces } from './clr/index.js';
-import { instantiate } from './runtime/instance.js';
+import { createSession } from './runtime/instance.js';
 import { markCooperative } from './runtime/cooperative.js';
 
 export { parse };
@@ -15,6 +15,11 @@ function limit(n, fallback) {
   if (!Number.isSafeInteger(n) || n < 1 || n > fallback)
     throw new RangeError('Expected a positive limit up to ' + fallback);
   return n;
+}
+
+function standalone(session,className) {
+  try { return {...session.create(className),dispose:session.dispose}; }
+  catch (error) { session.dispose(); throw error; }
 }
 
 export class CSharpInterpreter {
@@ -49,13 +54,21 @@ export class CSharpInterpreter {
   }
 
   create(source, className) {
-    return instantiate(parse(source,this.symbols,true,this.diagnostics), className, this, []);
+    return standalone(this.createSession(source),className);
   }
 
   async createAsync(source, className) {
+    return standalone(await this.createSessionAsync(source),className);
+  }
+
+  createSession(source) {
+    return createSession(parse(source,this.symbols,true,this.diagnostics),this,[]);
+  }
+
+  async createSessionAsync(source) {
     const unit = parse(source,this.symbols,true,this.diagnostics);
     const modules = await loadNamespaces(unit);
     if (this.cooperativeSleep && modules.some(([name])=>name==='System.Threading')) markCooperative(unit);
-    return instantiate(unit, className, this, modules);
+    return createSession(unit,this,modules);
   }
 }

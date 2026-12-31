@@ -36,6 +36,7 @@ function integerType(value,type,other) {
 }
 
 function commonType(left,right,node) {
+  if (left === 'int' && right === 'int') return 'int';
   if (!integralType.test(left) || !integralType.test(right)) return;
   return promotion(node?.op,left,right,node?.left,node?.right);
 }
@@ -44,6 +45,21 @@ function write(ref,value,sourceType,boxedType) {
   if (!ref.set) throw new Error('Invalid assignment');
   ref.set(value,sourceType,boxedType);
   return value;
+}
+
+function readReference(ref,node,context) {
+  if (context.receiverNode === node && ref.set && !ref.property && !ref.constant)
+    context.receiverRef = ref;
+  const value = ref.get();
+  context.type = ref.type;
+  context.boxedType = ref.boxedType;
+  context.result = ref.result;
+  context.constant = !!ref.constant;
+  return value;
+}
+
+function mayLift(type) {
+  return typeof type === 'string' && (type.endsWith('?') || type.endsWith('>'));
 }
 
 function offset(key,length) {
@@ -66,7 +82,7 @@ export function expressions(p) {
   // Nullable values cross the host boundary as T or null. Use the declared
   // type, so an ordinary host wrapper's Value remains its own property.
   function nullableType(type) {
-    if (typeof type !== 'string') return;
+    if (!mayLift(type)) return;
     if (!type.endsWith('?')) return /^(?:System\.)?Nullable<(.+)>$/.exec(type)?.[1];
     const name = type.slice(0,-1);
     const declaration = p.lookupType?.(name);
@@ -300,18 +316,8 @@ export function expressions(p) {
   // Propagate null only through the remainder of an unbroken ?. chain.
   function evaluateNode(node,locals,expectedType,context = {}) {
     tick();
-    const run = (n,type) => evaluate(n,locals,type);
-    const skip = () => context.chain && !node.parenthesized ? skipped : null;
-    const read = ref => {
-      if (context.receiverNode === node && ref.set && !ref.property && !ref.constant)
-        context.receiverRef = ref;
-      const value = ref.get();
-      context.type = ref.type;
-      context.boxedType = ref.boxedType;
-      context.result = ref.result;
-      context.constant = !!ref.constant;
-      return value;
-    };
+    // Keep frequent leaf reads out of the larger evaluator. They need no
+    // expression helpers, but still pass through diagnostics and tick().
     switch (node.kind) {
       case 'literal':
         context.constant = node.constant ?? true;
@@ -320,7 +326,16 @@ export function expressions(p) {
         context.type = node.numericType ?? (Number.isInteger(node.value) ? 'int' :
           typeof node.value === 'string' ? 'string' : typeof node.value === 'boolean' ? 'bool' : undefined);
         return node.decimalText !== undefined ? decimal(node.decimalText) : node.value;
-      case 'name': return read(reference(node,locals));
+      case 'name': return readReference(reference(node,locals),node,context);
+      default: return evaluateOperation(node,locals,expectedType,context);
+    }
+  }
+
+  function evaluateOperation(node,locals,expectedType,context) {
+    const run = (n,type) => evaluate(n,locals,type);
+    const skip = () => context.chain && !node.parenthesized ? skipped : null;
+    const read = ref => readReference(ref,node,context);
+    switch (node.kind) {
       case 'member': case 'index': {
         const {target,type,conditional,context:access} = receiver(node.target,locals);
         const inner = node.optional && nullableType(type);
@@ -588,18 +603,22 @@ export function expressions(p) {
         const right = {};
         const rhs = evaluate(node.right,locals,ref.type,right);
         const op = node.op.slice(0,-1);
-        const liftedResult = lifted.binary({...node,op},old,rhs,ref.type,right.type,locals);
-        if (liftedResult) {
-          context.type = ref.type ?? liftedResult.type;
-          return write(ref,narrow(liftedResult.value,nullableType(ref.type) ?? ref.type,locals));
+        if (mayLift(ref.type) || mayLift(right.type)) {
+          const liftedResult = lifted.binary({...node,op},old,rhs,ref.type,right.type,locals);
+          if (liftedResult) {
+            context.type = ref.type ?? liftedResult.type;
+            return write(ref,narrow(liftedResult.value,nullableType(ref.type) ?? ref.type,locals));
+          }
         }
-        const mutation = p.operator?.(node.op,locals.checked,true,old,rhs);
-        if (mutation) return mutation.value;
+        if (old !== null && typeof old === 'object') {
+          const mutation = p.operator?.(node.op,locals.checked,true,old,rhs);
+          if (mutation) return mutation.value;
+        }
         const overloaded = p.binaryOperator(op,locals.checked,old,rhs,ref.type,right.type,locals.owner ?? p.scriptType(locals.receiver));
         if (overloaded) return write(ref,overloaded.value);
         const left = {type:ref.type};
-        const a = p.paired(old,rhs,left,right);
-        const b = p.paired(rhs,a,right,left);
+        const a = typeof old === 'object' ? p.paired(old,rhs,left,right) : old;
+        const b = typeof rhs === 'object' ? p.paired(rhs,a,right,left) : rhs;
         const type = commonType(integerType(a,left.type,b),integerType(b,right.type,a),node);
         context.type = left.type ?? type;
         const value = arithmeticResult(op,a,b,format,type,locals);
@@ -619,7 +638,7 @@ export function expressions(p) {
             context.type = ref.type;
             return write(ref,null);
           }
-          if (!node.postfix || context.discard) {
+          if ((!node.postfix || context.discard) && typeof old === 'object' && old !== null) {
             const mutation = p.operator?.(node.op,locals.checked,true,old);
             if (mutation) return mutation.value;
           }
@@ -695,15 +714,17 @@ export function expressions(p) {
           return value;
         }
         let b = evaluate(node.right,locals,undefined,right);
-        const liftedResult = lifted.binary(node,a,b,left.type,right.type,locals);
-        if (liftedResult) { context.type = liftedResult.type; return liftedResult.value; }
+        if (mayLift(left.type) || mayLift(right.type)) {
+          const liftedResult = lifted.binary(node,a,b,left.type,right.type,locals);
+          if (liftedResult) { context.type = liftedResult.type; return liftedResult.value; }
+        }
         const overloaded = p.binaryOperator(node.op,locals.checked,a,b,left.type,right.type,locals.owner ?? p.scriptType(locals.receiver));
         if (overloaded) { context.type = overloaded.type; return overloaded.value; }
         if ((node.op==='==' || node.op==='!=') && simple(left.type)!=='object' && simple(right.type)!=='object' &&
             (isTuple(a) && isTuple(b) || p.scriptType(a)?.kind==='record' || p.scriptType(b)?.kind==='record'))
           return p.valueEquals(a,b)===(node.op==='==');
-        a = p.paired(a,b,left,right);
-        b = p.paired(b,a,right,left);
+        if (typeof a === 'object') a = p.paired(a,b,left,right);
+        if (typeof b === 'object') b = p.paired(b,a,right,left);
         if (arithmetic.has(node.op)) {
           context.type = commonType(integerType(a,left.type,b),integerType(b,right.type,a),node);
           context.constant = left.constant && right.constant;

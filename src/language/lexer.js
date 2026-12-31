@@ -1,6 +1,7 @@
 const trivia = /[\s\u001a\u0085]+|\/\/[^\r\n\u0085\u2028\u2029]*|\/\*[\s\S]*?\*\//y;
 const newline = /[\r\n\u0085\u2028\u2029]/;
 const horizontal = /[\p{Zs}\t\v\f\u001a\ufeff]/u;
+const asciiName = /[a-zA-Z_]\w*/y;
 const word = /@?(?:[_\p{L}\p{Nl}]|\\(?:u[\da-fA-F]{4}|U[\da-fA-F]{8}))(?:[_\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]|\\(?:u[\da-fA-F]{4}|U[\da-fA-F]{8}))*/uy;
 const number = /(?:0[xX](?:_*[\da-fA-F])+|0[bB](?:_*[01])+)(?:[uU][lL]?|[lL][uU]?)?|(?:\d(?:_*\d)*\.\d(?:_*\d)*|\.\d(?:_*\d)*)(?:[Ee][+-]?\d(?:_*\d)*)?[fFdDmM]?|\d(?:_*\d)*(?:[Ee][+-]?\d(?:_*\d)*[fFdDmM]?|[fFdDmM]|[uU][lL]?|[lL][uU]?)?/y;
 // Leave right-angle brackets separate so that nested generic arguments work.
@@ -11,6 +12,14 @@ const directive = /#[\p{Zs}\t\v\f\u001a\ufeff]*([a-z]+)(?![_\p{L}\p{Nl}\p{Mn}\p{
 function match(pattern, source, index) {
   pattern.lastIndex = index;
   return pattern.exec(source)?.[0];
+}
+
+function asciiSpace(code) {
+  return code === 32 || (code >= 9 && code <= 13) || code === 26;
+}
+
+function asciiLetter(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
 }
 
 function invalid(reason, index) {
@@ -80,8 +89,9 @@ export function tokenize(source, predefined = []) {
   for (const name of predefined) symbols.add(symbol(name, 0));
   let index = 0, sawConditional = false;
   while (index < source.length) {
-    const active = branches.at(-1)?.active ?? true;
-    if (source[index] === '#') {
+    const active = !branches.length || branches[branches.length - 1].active;
+    const char = source[index];
+    if (char === '#') {
       let before = index - 1;
       while (before >= 0 && horizontal.test(source[before])) before--;
       if (before >= 0 && !newline.test(source[before])) invalid('Directive must start a line', index);
@@ -168,23 +178,53 @@ export function tokenize(source, predefined = []) {
       index += match(/[\s\u001a\u0085]+|[^\r\n\u0085\u2028\u2029]+/y, source, index).length;
       continue;
     }
-    const ignored = match(trivia, source, index);
-    if (ignored) {
-      index += ignored.length;
+    const code = source.charCodeAt(index);
+    if (asciiSpace(code)) {
+      do { index++; } while (asciiSpace(source.charCodeAt(index)));
       continue;
     }
-    const literal = scanString(source, index, 0);
-    const name = !literal && match(word, source, index);
-    const text = literal ? source.slice(index, literal.end)
-      : name ?? match(number, source, index) ?? match(operator, source, index);
-    if (!text || source.startsWith('/*', index)) invalid('Invalid token', index);
-    // Escaped keyword spellings are identifiers, exactly like @if. Keep
-    // that distinction until the parser consumes the identifier.
-    const spelling = name ? identifier(text, index) : text;
-    const escaped = name && !text.startsWith('@') && spelling !== text;
-    tokens.push({ text: escaped ? '@' + spelling : spelling, index });
+    if (char === '/' || code >= 128) {
+      const ignored = match(trivia, source, index);
+      if (ignored) {
+        index += ignored.length;
+        continue;
+      }
+      if (source.startsWith('/*', index)) invalid('Invalid token', index);
+    }
+
+    const start = index;
+    let text;
+    if (asciiLetter(code)) {
+      // Only commit the fast path if an escape or Unicode character
+      // cannot continue this identifier. Both may change its spelling.
+      asciiName.lastIndex = index;
+      asciiName.test(source);
+      const end = asciiName.lastIndex;
+      if (end === source.length || (source.charCodeAt(end) < 128 && source[end] !== '\\'))
+        text = source.slice(index, end);
+    } else if ('{}()[],;~'.includes(char)) {
+      text = char;
+    } else if (char === '"' || char === "'" || char === '$' || char === '@') {
+      const literal = scanString(source, index, 0);
+      if (literal) text = source.slice(index, literal.end);
+    } else if ((code >= 48 && code <= 57) || char === '.') {
+      text = match(number, source, index);
+    }
+    if (text) index += text.length;
+    else if (asciiLetter(code) || code >= 128 || char === '\\' || char === '@') {
+      const name = match(word, source, index);
+      if (!name) invalid('Invalid token', index);
+      // Escaped keyword spellings are identifiers, exactly like @if.
+      text = identifier(name, index);
+      if (!name.startsWith('@') && name !== text) text = '@' + text;
+      index += name.length;
+    } else {
+      text = match(operator, source, index);
+      if (!text) invalid('Invalid token', index);
+      index += text.length;
+    }
+    tokens.push({ text, index:start });
     if (tokens.length > 100_000) throw new SyntaxError('Token limit exceeded');
-    index += text.length;
   }
   if (branches.length) invalid('Expected #endif', index);
   if (regions.length) invalid('Expected #endregion', index);
@@ -235,6 +275,10 @@ function condition(source, symbols, offset, end) {
 }
 
 const startString = /(?:\$+"{3,}|"{3,}|(?:\$@?|@\$?)?"|')/y;
+// Scan literal text and interpolation code in runs. Each delimiter that
+// can change the scanner state is handled individually in its own mode.
+const literalRun = /[^"'\\{}\r\n\u0085\u2028\u2029]+/y;
+const expressionRun = /[^"'@$\/#()[\]{},:]+/y;
 const escapeSequence = /\\(?:[\\'"0abefnrtv]|x[\da-fA-F]{1,4}|u[\da-fA-F]{4}|U[\da-fA-F]{8})/y;
 const escaped = { '0': '\0', a: '\x07', b: '\b', e: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
 const openingLine = /^[\p{Zs}\t\v\f\u001a\ufeff]*(?:\r\n|[\r\n\u0085\u2028\u2029])/u;
@@ -278,7 +322,7 @@ function scanString(source, index, depth, captureSpans = false) {
     if (verbatim && source.startsWith('""', i)) {
       value += '"';
       i += 2;
-    } else if (source.startsWith(close, i)) {
+    } else if (char === close[0] && source.startsWith(close, i)) {
       if (close === "'" && value.length !== 1) invalid('Expected one character', index);
       if (value || !parts.length) pushText(i);
       if (raw && source[i + close.length] === '"') invalid('Too many closing quotes', i + close.length);
@@ -318,8 +362,9 @@ function scanString(source, index, depth, captureSpans = false) {
       value += braces;
       i += braces.length;
     } else {
-      value += char;
-      i++;
+      const run = match(literalRun, source, i) ?? char;
+      value += run;
+      i += run.length;
     }
   }
   invalid('Unterminated literal', index);
@@ -397,6 +442,8 @@ function scanHole(source, start, width, depth, raw, verbatim, captureSpans) {
       }
       continue;
     }
+    expressionRun.lastIndex = i;
+    if (expressionRun.test(source)) { i = expressionRun.lastIndex; continue; }
     const literal = scanString(source, i, depth);
     if (literal) { i = literal.end; continue; }
     if (source[i] === '$') invalid('Invalid string prefix', i);

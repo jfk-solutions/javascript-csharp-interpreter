@@ -597,57 +597,64 @@ function charEnumerator(s,tick,index = -1) {
   });
 }
 
+function padding(c = ' ') {
+  if (typeof c !== 'string' || c.length !== 1) throw new TypeError('Expected a character');
+  return c;
+}
+
+// A lookup may fall through to a user extension or another namespace.
+// Construct only the requested delegate and keep overload metadata on it.
 export function stringMember(s, key, tick, newLine = '\n') {
   checked(s);
-  if (key === 'IndexOf' || key === 'LastIndexOf' || key === 'IndexOfAny' || key === 'LastIndexOfAny') {
-    const find = search.bind(null, s, tick, key.startsWith('Last'), key.endsWith('Any'));
-    return withArgumentTypes(find.bind(null, []), find);
-  }
-  if (key === 'Split') {
-    const parts = (types,...args) => typedArray(split(s,tick,types,...args),'string[]');
-    return withArgumentTypes(parts.bind(null,[]),parts);
-  }
-  const substring = (start, count) => MemoryExtensions.AsSpan(s, start, count);
-  function padding(c = ' ') {
-    if (typeof c !== 'string' || c.length !== 1) throw new TypeError('Expected a character');
-    return c;
-  }
-  const members = {
-    Length: s.length,
-    Clone: () => s,
-    GetTypeCode: () => 18,
-    GetHashCode: mode => stringHash(s,mode),
-    GetEnumerator: () => charEnumerator(s,tick),
-    Normalize: form => unicodeNormalized(s,form),
-    IsNormalized: form => unicodeNormalized(s,form) === s,
-    CopyTo: (...args) => copyCharacters(s,tick,false,...args),
-    TryCopyTo: target => copyCharacters(s,tick,true,target),
-    Equals: withArgumentTypes((other, mode) => equals(s, other, mode),
-      ([type],other,mode) => !guidType(type) && equals(s, other, mode)),
-    CompareTo: other => compare(s, other),
-    Contains: (value, mode) => normalize(s, mode).includes(normalize(value, mode)),
-    StartsWith: (value, mode) => normalize(s, mode).startsWith(normalize(value, mode)),
-    EndsWith: (value, mode) => normalize(s, mode).endsWith(normalize(value, mode)),
-    Substring: substring, AsSpan: substring, ToCharArray: (...args) => typedArray(substring(...args).split(''),'char[]'),
-    Trim: (...chars) => trim(s, chars, true, true, tick),
-    TrimStart: (...chars) => trim(s, chars, true, false, tick),
-    TrimEnd: (...chars) => trim(s, chars, false, true, tick),
-    ToLower: culture => changeCase(s,false,culture), ToUpper: culture => changeCase(s,true,culture),
-    ToLowerInvariant: () => changeCase(s,false), ToUpperInvariant: () => changeCase(s,true),
-    PadLeft: (width, c) => s.padStart(size(width), padding(c)),
-    PadRight: (width, c) => s.padEnd(size(width), padding(c)),
-    Remove(start, count) {
+  switch (key) {
+    case 'Length': return s.length;
+    case 'Clone': return () => s;
+    case 'GetTypeCode': return () => 18;
+    case 'GetHashCode': return mode => stringHash(s,mode);
+    case 'GetEnumerator': return () => charEnumerator(s,tick);
+    case 'Normalize': return form => unicodeNormalized(s,form);
+    case 'IsNormalized': return form => unicodeNormalized(s,form) === s;
+    case 'CopyTo': return (...args) => copyCharacters(s,tick,false,...args);
+    case 'TryCopyTo': return target => copyCharacters(s,tick,true,target);
+    case 'Equals': return withArgumentTypes((other, mode) => equals(s, other, mode),
+      ([type],other,mode) => !guidType(type) && equals(s, other, mode));
+    case 'CompareTo': return other => compare(s, other);
+    case 'Contains': return (value, mode) => normalize(s, mode).includes(normalize(value, mode));
+    case 'StartsWith': return (value, mode) => normalize(s, mode).startsWith(normalize(value, mode));
+    case 'EndsWith': return (value, mode) => normalize(s, mode).endsWith(normalize(value, mode));
+    case 'Substring':
+    case 'AsSpan': return (start,count) => MemoryExtensions.AsSpan(s,start,count);
+    case 'ToCharArray': return (...args) => typedArray(MemoryExtensions.AsSpan(s,...args).split(''),'char[]');
+    case 'Trim': return (...chars) => trim(s, chars, true, true, tick);
+    case 'TrimStart': return (...chars) => trim(s, chars, true, false, tick);
+    case 'TrimEnd': return (...chars) => trim(s, chars, false, true, tick);
+    case 'ToLower': return culture => changeCase(s,false,culture);
+    case 'ToUpper': return culture => changeCase(s,true,culture);
+    case 'ToLowerInvariant': return () => changeCase(s,false);
+    case 'ToUpperInvariant': return () => changeCase(s,true);
+    case 'PadLeft': return (width, c) => s.padStart(size(width), padding(c));
+    case 'PadRight': return (width, c) => s.padEnd(size(width), padding(c));
+    case 'IndexOf': case 'LastIndexOf': case 'IndexOfAny': case 'LastIndexOfAny': {
+      const reverse = key.startsWith('Last'), any = key.endsWith('Any');
+      const find = (types,value,...args) => search(s,tick,reverse,any,types,value,...args);
+      return withArgumentTypes((value,...args) => find([],value,...args),find);
+    }
+    case 'Split': {
+      const parts = (types,...args) => typedArray(split(s,tick,types,...args),'string[]');
+      return withArgumentTypes(parts.bind(null,[]),parts);
+    }
+    case 'Remove': return (start, count) => {
       size(start, s.length);
       count ??= s.length - start;
       return s.slice(0, start) + s.slice(start + size(count, s.length - start));
-    },
-    Insert(start, value) {
+    };
+    case 'Insert': return (start, value) => {
       size(start, s.length);
       if (typeof value !== 'string') throw new TypeError('Expected string');
       size(s.length + value.length);
       return s.slice(0, start) + value + s.slice(start);
-    },
-    Replace(oldValue, replacement, mode) {
+    };
+    case 'Replace': return (oldValue, replacement, mode) => {
       if (typeof oldValue !== 'string' || !oldValue) throw new TypeError('Expected a non-empty string');
       const text = format(replacement);
       const source = normalize(s, mode), pattern = normalize(oldValue, mode);
@@ -659,8 +666,8 @@ export function stringMember(s, key, tick, newLine = '\n') {
         start = at + pattern.length;
       }
       return checked(result + s.slice(start));
-    },
-    ReplaceLineEndings(replacement = newLine) {
+    };
+    case 'ReplaceLineEndings': return (replacement = newLine) => {
       if (typeof replacement !== 'string') throw new TypeError('Expected string');
       let total = s.length;
       return s.replace(/\r\n|[\n\r\f\u0085\u2028\u2029]/g, match => {
@@ -668,7 +675,6 @@ export function stringMember(s, key, tick, newLine = '\n') {
         size(total += replacement.length - match.length);
         return replacement;
       });
-    },
-  };
-  if (Object.hasOwn(members, key)) return members[key];
+    };
+  }
 }

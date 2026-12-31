@@ -79,6 +79,88 @@ test('same short type name resolves against scope, aliases and static imports', 
   assert.equal(new CSharpInterpreter().create(code,'Third.Test').invoke('Run'),5);
 });
 
+test('one project session shares static state but isolates entry instances and other sessions',async ()=>{
+  const files = [
+    {path:'Shared.cs',source:'namespace Demo; static class Shared { public static int Total = Init(); }'},
+    {path:'Writer.cs',source:`namespace Demo;
+      class Writer {
+        int n;
+        public Writer(int seed) { n = seed; }
+        public int Add() { Shared.Total += ++n; return n; }
+      }`},
+    {path:'Reader.cs',source:`namespace Demo;
+      using System.Linq;
+      class Reader { public int Read() => new[] { Shared.Total }.Sum(); }`}
+  ];
+  let starts = 0;
+  const engine = new CSharpInterpreter({globals:{Init:()=>{ starts++; return 0; }}});
+  const first = await engine.createSessionAsync(files);
+  const second = await engine.createSessionAsync(files);
+  assert.equal(starts,0);
+  const a = first.create('Demo.Writer',1), b = first.create('Demo.Writer',2);
+  const reader = first.create('Demo.Reader'), isolated = second.create('Demo.Reader');
+  assert.equal(a.invoke('Add'),2);
+  assert.equal(b.invoke('Add'),3);
+  assert.equal(reader.invoke('Read'),5);
+  assert.equal(starts,1);
+  first.dispose();
+  first.dispose();
+  assert.throws(()=>a.invoke('Add'),/disposed/);
+  assert.throws(()=>reader.invokeWhere('Read',()=>true),/disposed/);
+  assert.throws(()=>first.create('Demo.Reader'),/disposed/);
+  assert.equal(isolated.invoke('Read'),0);
+  assert.equal(starts,2);
+  second.dispose();
+});
+
+test('sessions never expose partial static state after initialization fails',()=>{
+  let attempts = 0;
+  const session = new CSharpInterpreter({globals:{Fail(){attempts++;throw Error('failed init');}}})
+    .createSession('class Bad { static int X = Fail(); } class Good { int Run() => 3; }');
+  assert.throws(()=>session.create('Bad'),/failed init/);
+  assert.throws(()=>session.create('Bad'),/failed init/);
+  assert.equal(attempts,1);
+  assert.equal(session.create('Good').invoke('Run'),3);
+  session.dispose();
+});
+
+test('invokeOnWhere filters public methods of objects from the same script before resolution',()=>{
+  const registered = [];
+  const engine = new CSharpInterpreter({globals:{Register:item=>registered.push(item)}});
+  const code = `
+    namespace Demo;
+    class Base { public int Inherited() => 5; }
+    class Observer : Base {
+      int calls;
+      public int Hi(object arg) => ++calls;
+      public int Hi(int arg) => calls += 100;
+      private int Hidden() => ++calls;
+      public static int Static() => 10;
+      public int Property { get { calls++; return 0; } }
+    }
+    class App { public void Start() { Register(new Observer()); } }
+  `;
+  const app = engine.create(code,'Demo.App');
+  const other = engine.create(code,'Demo.App');
+  app.invoke('Start');
+  other.invoke('Start');
+  const [observer,foreign] = registered;
+  assert.equal(observer.Hi,undefined);
+  const allow = (method,owner)=>owner==='Demo.Observer' && method.parameters[0]?.type==='object';
+  assert.equal(app.invokeOnWhere(observer,'Hi',allow,1),1);
+  assert.throws(()=>app.invokeOnWhere(observer,'Hi',()=>false,1),/No approved/);
+  assert.throws(()=>app.invokeOnWhere(observer,'Hi',async ()=>true,1),/No approved/);
+  for (const name of ['Static','Hidden','Property','Observer'])
+    assert.throws(()=>app.invokeOnWhere(observer,name,()=>true),/Unknown method|No approved/);
+  for (const value of [foreign,null,{get Hi(){throw Error('must not inspect');}}])
+    assert.throws(()=>app.invokeOnWhere(value,'Hi',allow,1),/script instance/);
+  assert.equal(app.invokeOnWhere(observer,'Inherited',(_,owner)=>owner==='Demo.Base'),5);
+  assert.equal(app.invokeOnWhere(observer,'Hi',allow,1),2);
+  app.dispose();
+  assert.throws(()=>app.invokeOnWhere(observer,'Hi',allow,1),/disposed/);
+  other.dispose();
+});
+
 test('invokeWhere checks the actual declared overloads before selection and never caches approval',()=>{
   const instance = new CSharpInterpreter().create(`
     namespace Demo;

@@ -11,11 +11,12 @@ const suspends = new WeakMap();
 const yielded = Symbol('yield return');
 function asynchronous(node) {
   if (!node || typeof node !== 'object') return false;
-  if (!suspends.has(node)) {
-    const nested = node.kind === 'lambda' || node.kind === 'function' || node.kind === 'literal';
-    suspends.set(node, !nested && (node.cooperative || node.awaited || node.kind === 'yield' || node.op === 'await' || Object.values(node).some(asynchronous)));
-  }
-  return suspends.get(node);
+  const cached = suspends.get(node);
+  if (cached !== undefined) return cached;
+  const nested = node.kind === 'lambda' || node.kind === 'function' || node.kind === 'literal';
+  const result = !nested && (node.cooperative || node.awaited || node.kind === 'yield' || node.op === 'await' || Object.values(node).some(asynchronous));
+  suspends.set(node,result);
+  return result;
 }
 
 const literal = (value,numericType,constant = false) => ({kind:'literal',value,numericType,constant});
@@ -176,6 +177,17 @@ export function asyncBody(p, body, locals, enumerating = false) {
   function* expressionNode(node, frame, type, context = {}) {
     if (!asynchronous(node)) return evaluate(node,frame,type,context);
     tick();
+    // A direct await needs neither an AST snapshot nor a generator for a
+    // synchronous operand. Still yield to drive() for cancellation and limits.
+    if (node.kind === 'unary' && node.op === 'await') {
+      const hint = {};
+      const task = asynchronous(node.arg)
+        ? yield* expression(node.arg,frame,undefined,hint)
+        : evaluate(node.arg,frame,undefined,hint);
+      context.constant = false;
+      context.type = taskResult(hint.type);
+      return yield* awaitValue(task,context);
+    }
     const run = child => expression(child,frame);
     const reduced = {...node};
     // Keep the C# type even when the value fits in a narrower JS number.
@@ -196,13 +208,6 @@ export function asyncBody(p, body, locals, enumerating = false) {
     }
     switch (node.kind) {
       case 'unary':
-        if (node.op === 'await') {
-          const hint = {};
-          const task = yield* expression(node.arg,frame,undefined,hint);
-          context.constant = false;
-          context.type = taskResult(hint.type);
-          return yield* awaitValue(task,context);
-        }
         if (node.op === 'checked' || node.op === 'unchecked') {
           const inner = scope(frame);
           inner.checked = node.op === 'checked';

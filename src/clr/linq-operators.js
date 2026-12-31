@@ -11,7 +11,12 @@ function required(value, name) {
   return value;
 }
 
-export function linqOperators({
+export const operatorNames = [
+  'Single','SingleOrDefault','Aggregate','Chunk','DistinctBy','ExceptBy','IntersectBy','UnionBy',
+  'MinBy','MaxBy','SkipWhile','TakeWhile','SkipLast','TakeLast','Union','Intersect'
+];
+
+export function linqOperator(key,{
   items, values, query, typed, element, fallbackValue, callTypes, seedType, matching, resultBox,
   copyValue, typedLambda, keySet, orderingComparer, orderingKey, compareOrdered
 }) {
@@ -27,9 +32,10 @@ export function linqOperators({
     if (filtered && typeof required(args[0],'callback') !== 'function')
       throw new TypeError('Expected a callback');
     let found = false, result;
-    for (const {item,type} of matching(filtered ? args[0] : undefined)) {
+    const box = {};
+    for (const item of matching(filtered ? args[0] : undefined,box)) {
       const output = resultBox();
-      if (output) output.boxedType = type;
+      if (output) output.boxedType = box.type;
       // Stop as soon as the second match is known. Returning or throwing
       // here also disposes a script iterator with a pending finally block.
       if (found) invalid(filtered ? 'Sequence contains more than one matching element' :
@@ -178,22 +184,22 @@ export function linqOperators({
     }),element);
   }
 
-  return {
-    Single: (...args) => single(args, false),
-    SingleOrDefault: (...args) => single(args, true),
-    Aggregate,
-    Chunk,
-    DistinctBy: (selector,comparer) => byKey('distinct',null,selector,comparer),
-    ExceptBy: (keys,selector,comparer) => byKey('except',keys,selector,comparer),
-    IntersectBy: (keys,selector,comparer) => byKey('intersect',keys,selector,comparer),
-    UnionBy: (other,selector,comparer) => byKey('union',other,selector,comparer),
-    MinBy: (selector,comparer) => extremum(selector,comparer,-1),
-    MaxBy: (selector,comparer) => extremum(selector,comparer,1),
-    SkipWhile: predicate => prefix(predicate,false),
-    TakeWhile: predicate => prefix(predicate,true),
-    SkipLast: count => suffix(count,false),
-    TakeLast: count => suffix(count,true),
-    Union: (other, comparer) => combineSets(other, comparer, false),
-    Intersect: (other, comparer) => combineSets(other, comparer, true)
-  };
+  switch (key) {
+    case 'Single': return (...args) => single(args, false);
+    case 'SingleOrDefault': return (...args) => single(args, true);
+    case 'Aggregate': return Aggregate;
+    case 'Chunk': return Chunk;
+    case 'DistinctBy': return (selector,comparer) => byKey('distinct',null,selector,comparer);
+    case 'ExceptBy': return (keys,selector,comparer) => byKey('except',keys,selector,comparer);
+    case 'IntersectBy': return (keys,selector,comparer) => byKey('intersect',keys,selector,comparer);
+    case 'UnionBy': return (other,selector,comparer) => byKey('union',other,selector,comparer);
+    case 'MinBy': return (selector,comparer) => extremum(selector,comparer,-1);
+    case 'MaxBy': return (selector,comparer) => extremum(selector,comparer,1);
+    case 'SkipWhile': return predicate => prefix(predicate,false);
+    case 'TakeWhile': return predicate => prefix(predicate,true);
+    case 'SkipLast': return count => suffix(count,false);
+    case 'TakeLast': return count => suffix(count,true);
+    case 'Union': return (other, comparer) => combineSets(other, comparer, false);
+    case 'Intersect': return (other, comparer) => combineSets(other, comparer, true);
+  }
 }

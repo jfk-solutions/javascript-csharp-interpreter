@@ -79,29 +79,30 @@ export function statements(p) {
   }
 
   function* block(items, locals) {
-    const resources = [];
-    const labels = new Map();
-    items.forEach((item,index) => {
+    let resources, labels;
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
       if (item.kind === 'function') localFunction(item,locals);
       if (item.kind === 'label') {
+        labels ??= new Map();
         if (labels.has(item.name)) throw new Error('Duplicate label ' + item.name);
         labels.set(item.name,{index});
       }
-    });
+    }
     try {
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         if (item.kind === 'label') {
           const label = labels.get(item.name);
           label.bindings = locals.bindings.size;
-          label.resources = resources.length;
+          label.resources = resources?.length ?? 0;
         }
         if (item.kind === 'using' && !item.body) {
-          acquire(item,locals,resources);
+          acquire(item,locals,resources ??= []);
           continue;
         }
         const result = yield* execute(item,locals);
-        if (result?.flow === 'goto' && labels.has(result.name)) {
+        if (result?.flow === 'goto' && labels?.has(result.name)) {
           const label = labels.get(result.name);
           if (label.index <= i && label.bindings < locals.bindings.size) {
             // A backward jump re-enters declarations after the target label.
@@ -111,22 +112,57 @@ export function statements(p) {
               tick();
               if (count++ >= label.bindings) locals.bindings.delete(name);
             }
-            dispose(resources.splice(label.resources));
+            if (resources) dispose(resources.splice(label.resources));
           }
           i = label.index - 1;
         } else if (result) return result;
       }
-    } finally { dispose(resources); }
+    } finally { if (resources) dispose(resources); }
+  }
+
+  function variable(node,locals) {
+    if (node.type.endsWith('*') || node.type.startsWith('delegate*')) throw new Error('Unsupported unsafe pointer');
+    if (node.modifier) return alias(node,p.reference(node.init.arg,locals,node.modifier==='ref readonly'),locals);
+    const hint = {};
+    const value = node.init ? evaluate(node.init,locals,node.type,hint) : defaultValue(node.type);
+    const type = node.type === 'var' && hint.type ? hint.type : node.type;
+    const cell = bind(type === node.type ? node : {...node,type},value,locals,hint.type);
+    if (cell && ['object','dynamic'].includes(simple(type))) cell.boxedType = hint.boxedType ?? hint.type;
+  }
+
+  // Straight-line bodies cannot suspend or transfer control. Check their
+  // shape once per loop, then skip the generator protocol for each statement.
+  // Keep the normal diagnostic wrappers when source locations are enabled.
+  function simpleBody(body) {
+    if (p.diagnostics) return false;
+    return body.kind === 'block' ? body.items.every(simpleItem) : simpleItem(body);
+  }
+  function simpleItem(node) {
+    return node.kind === 'expr' || node.kind === 'var' || node.kind === 'empty';
+  }
+  function executeItem(node,locals) {
+    if (node.kind === 'expr') evaluate(node.expr,locals,undefined,{discard:true});
+    else if (node.kind === 'var') variable(node,locals);
+  }
+  function executeBody(body,locals) {
+    tick();
+    if (body.kind !== 'block') return executeItem(body,locals);
+    const inner = scope(locals);
+    for (let i = 0; i < body.items.length; i++) {
+      tick();
+      executeItem(body.items[i],inner);
+    }
   }
 
   function* loop(node, locals) {
     if (node.init) yield* execute(node.init,locals);
+    const direct = simpleBody(node.body);
     let first = node.kind === 'do';
     for (;;) {
       const iteration = scope(locals);
       if (!first && node.test && !condition(node.test,iteration)) break;
       first = false;
-      const result = yield* execute(node.body,iteration);
+      const result = direct ? executeBody(node.body,iteration) : yield* execute(node.body,iteration);
       if (result?.label && result.label !== node.label) return result;
       if (result?.flow === 'break') break;
       if (result && result.flow !== 'continue') return result;
@@ -201,8 +237,9 @@ export function statements(p) {
     if (node.awaited) throw new Error('Async enumeration is unavailable');
     const hint = {};
     const source = evaluate(node.source,locals,undefined,hint);
+    const direct = simpleBody(node.body);
     for (const iteration of iterationScopes(node,source,locals,hint.type)) {
-      const result = yield* execute(node.body,iteration);
+      const result = direct ? executeBody(node.body,iteration) : yield* execute(node.body,iteration);
       if (result?.label && result.label !== node.label) return result;
       if (result?.flow === 'break') break;
       if (result && result.flow !== 'continue') return result;
@@ -280,17 +317,7 @@ export function statements(p) {
         }
         for (const item of node.items) yield* execute(item,locals);
         break;
-      case 'var': {
-        if (node.type.endsWith('*') || node.type.startsWith('delegate*')) throw new Error('Unsupported unsafe pointer');
-        if (node.modifier) return alias(node,p.reference(node.init.arg,locals,node.modifier==='ref readonly'),locals);
-        const hint = {};
-        const value = node.init ? evaluate(node.init,locals,node.type,hint) : defaultValue(node.type);
-        const type = node.type === 'var' && hint.type ? hint.type : node.type;
-        const cell = bind(type === node.type ? node : {...node,type},value,locals,hint.type);
-        if (cell && ['object','dynamic'].includes(simple(type))) cell.boxedType = hint.boxedType ?? hint.type;
-        break;
-      }
-      case 'expr': evaluate(node.expr,locals,undefined,{discard:true}); break;
+      case 'var': case 'expr': executeItem(node,locals); break;
       case 'expressions':
         for (const item of node.items) evaluate(item,locals,undefined,{discard:true});
         break;

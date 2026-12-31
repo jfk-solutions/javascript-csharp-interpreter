@@ -75,7 +75,10 @@ export function hostReference(target,key,host,readonly = false) {
 
 const hintsTag = Symbol.for('csharp.hints');
 const arrayTag = Symbol.for('csharp.arrayType');
-const objectSlot = type=>['object','dynamic'].includes(simple(type));
+function objectSlot(type) {
+  const name = builtins.has(type) ? type : simple(type);
+  return name === 'object' || name === 'dynamic';
+}
 
 // Nullable<T> boxes its underlying T when it has a value. Keep this identity
 // separate from the declared argument type used for static overload selection.
@@ -138,6 +141,7 @@ function referenceTarget(x,y,isType) {
 // simple() deliberately returns the open type name for CLR dispatch. Binding
 // also needs the arguments, including those of nested constructed types.
 function bindingType(name) {
+  if (builtins.has(name)) return name;
   // Tuple labels name fields at the access site, not distinct CLR types.
   if (name.includes('(')) {
     name = name.replace(/ [\p{L}\p{M}\p{N}_]+(?=[,)])/gu,'');
@@ -176,9 +180,8 @@ function argumentType(value,declared,scriptType,isType) {
 
 // Lower ranks are better. Unknown wrapper types are opaque, so a host can
 // keep passing untyped objects to methods declared against its interfaces.
-function conversion(value,source,target,isType,hint,nullableSource,nullableTarget,definition) {
+function conversion(value,source,target,type,isType,hint,nullableSource,nullableTarget,definition) {
   const declared = hint?.type;
-  const type = bindingType(target);
   const allowed = isType.hostTypes?.get(value);
   if (allowed?.includes(target.replace(/\?$/,'')))
     return allowed[0] === target.replace(/\?$/,'') ? 0 : 1;
@@ -266,9 +269,10 @@ export function candidate(method,args,names,isType,scriptType) {
   const rest = params[last]?.modifier === 'params';
   if (!rest && args.length > params.length) return;
   const values = [], supplied = new Set(), conversions = [];
+  const hints = args[hintsTag];
   let displaced = false, expanded = false, sourceTypes, boxes;
   for (let i=0;i<args.length;i++) {
-    const value = args[i], name = names?.[i], hint = args[hintsTag]?.[i];
+    const value = args[i], name = names?.[i], hint = hints?.[i];
     if (displaced && !name) return;
     const index = name ? params.findIndex(p=>p.name === name) : rest ? Math.min(i,last) : i;
     if (index < 0 || (supplied.has(index) && (!expanded || name))) return;
@@ -296,10 +300,11 @@ export function candidate(method,args,names,isType,scriptType) {
     }
     const source = argumentType(value,declared,scriptType,isType);
     if (method.generic?.includes(target) && source) target = source;
+    const type = bindingType(target);
     const nullableTarget = target.endsWith('?') && valueType(target,isType);
-    if (byRef && source && (source !== bindingType(target) || nullableSource !== nullableTarget)) return;
+    if (byRef && source && (source !== type || nullableSource !== nullableTarget)) return;
     const definition = byRef ? undefined : referenceDeclaration(target,isType,method.lexical);
-    let rank = byRef ? 0 : conversion(value,source,target,isType,hint,nullableSource,nullableTarget,definition);
+    let rank = byRef ? 0 : conversion(value,source,target,type,isType,hint,nullableSource,nullableTarget,definition);
     if (rank == null) {
       // Probe applicability only. The selected method's local bindings run
       // conversions, so rejected or ambiguous calls cannot trigger user code.
@@ -320,7 +325,6 @@ export function candidate(method,args,names,isType,scriptType) {
       if (expanded) (boxes[last] ??= [])[values[last].length] = hint.boxedType;
       else boxes[index] = hint.boxedType;
     }
-    const type = bindingType(target);
     conversions.push({rank,type,target,definition,index,nullable:nullableTarget,implicitIn:readOnly && !mode});
     let bound = value;
     if (readOnly && !mode && source === type && nullableSource === nullableTarget && isReference(hint?.location))
@@ -341,8 +345,9 @@ export function candidate(method,args,names,isType,scriptType) {
     values[last] = [];
     supplied.add(last);
   }
-  if (params.some((p,i)=>!supplied.has(i) && !p.init)) return;
-  return {method,values,supplied,conversions,expanded,sourceTypes,boxes,isType,defaults:supplied.size < params.length};
+  const defaults = supplied.size < params.length;
+  if (defaults && params.some((p,i)=>!supplied.has(i) && !p.init)) return;
+  return {method,values,supplied,conversions,expanded,sourceTypes,boxes,isType,defaults};
 }
 
 // When inference produced equivalent parameter lists, compare their original
@@ -405,11 +410,21 @@ function better(a,b) {
 }
 
 export function select(methods,args,names,isType,scriptType) {
-  const candidates = methods.map(method=>candidate(method,args,names,isType,scriptType)).filter(Boolean);
   const name = methods[0]?.name ?? 'constructor';
+  if (methods.length === 1) {
+    const match = candidate(methods[0],args,names,isType,scriptType);
+    if (match) return match;
+    throw new Error('Unknown method or wrong argument count: ' + name);
+  }
+  const candidates = [];
+  for (const method of methods) {
+    const match = candidate(method,args,names,isType,scriptType);
+    if (match) candidates.push(match);
+  }
   return choose(candidates,name);
 }
 export function choose(candidates,name) {
+  if (candidates.length === 1) return candidates[0];
   if (!candidates.length) throw new Error('Unknown method or wrong argument count: ' + name);
   const best = candidates.reduce((x,y)=>better(y,x) ? y : x);
   if (candidates.some(other=>other !== best && !better(best,other)))
@@ -419,7 +434,8 @@ export function choose(candidates,name) {
 
 export function bind(locals,selection,evaluate,define = declare) {
   const {method,values,supplied} = selection;
-  method.parameters.forEach(({name,type,init,modifier,readonly},i)=>{
+  for (let i=0;i<method.parameters.length;i++) {
+    const {name,type,init,modifier,readonly} = method.parameters[i];
     const value = supplied.has(i) ? values[i] : evaluate(init,locals,type);
     if (isReference(value)) {
       locals.bindings.set(name,aliasCell(type,value,readonly || modifier === 'in',define.copyValue));
@@ -447,5 +463,5 @@ export function bind(locals,selection,evaluate,define = declare) {
         }
       }
     }
-  });
+  }
 }

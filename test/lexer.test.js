@@ -44,6 +44,18 @@ test('escaped keywords stay identifiers and format controls do not change their 
   assert.deepEqual(words('// comment\u0085x\u2028// comment\u2029y'), ['x', 'y']);
 });
 
+test('ASCII runs stop at Unicode continuations, comments and embedded literal delimiters', () => {
+  const source = ' \tname9字,\u00a0alpha\u0301; /* block */ id\\u0041 /= 3; // line\r\nnext';
+  const expected = ['name9字', ',', 'alpha\u0301', ';', '@idA', '/=', '3', ';', 'next'];
+  assert.deepEqual(words(source), expected);
+  assert.equal(tokenize(source).at(-2).index, source.indexOf('next'));
+  const text = '$"prefix {F(items[0], @"}", $"inner {x}") /* } */ / scale,4:F2} suffix"';
+  assert.deepEqual(stringParts(text), [
+    'prefix ', {source:'F(items[0], @"}", $"inner {x}") /* } */ / scale', alignment:4, format:'F2'}, ' suffix',
+  ]);
+  assert.throws(() => tokenize('first/* missing end'), /Invalid token at offset 5/);
+});
+
 test('Roslyn identifier character categories, escapes and source positions', () => {
   const ids = ['\\u2164', '字\u0301', 'a\u203fb', 'क\u093e', '名٣'];
   // Enclosing marks (Me) are not spacing or non-spacing identifier marks.

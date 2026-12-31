@@ -111,6 +111,37 @@ try {
 
 The filter applies only to the current external entry. Initializers, internal C# calls and ordinary `invoke` calls retain their usual behavior. Keep the instance private to the host when enforcing a policy.
 
+### Reuse a compilation and its static fields
+
+For several entry classes in one project, use `createSessionAsync(files)` once. It parses the sources and loads the requested CLR modules. Each `session.create` constructs an entry with its own instance fields and optional constructor arguments. Static fields, host bindings and the lifetime of pending tasks belong to the session.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const engine = new CSharpInterpreter();
+const session = await engine.createSessionAsync([
+  { path: 'Total.cs', source: 'static class Total { public static int Value; }' },
+  { path: 'Counter.cs', source: `class Counter {
+      int step;
+      public Counter(int step) { this.step = step; }
+      public void Add() { Total.Value += step; }
+    }` },
+  { path: 'Display.cs', source: 'class Display { public int Read() => Total.Value; }' }
+]);
+try {
+  const display = session.create('Display');
+  session.create('Counter', 3).invoke('Add');
+  session.create('Counter', 4).invoke('Add');
+  console.log(display.invoke('Read')); // 7
+} finally {
+  session.dispose();
+}
+```
+
+Use the synchronous `createSession` for built-in types only. Dispose the session once to invalidate all entries. Separate sessions and standalone `create` calls have isolated script state. JavaScript objects explicitly supplied to both sessions remain shared.
+
+If a script registers a callback object with the host, keep the opaque receiver and use `entry.invokeOnWhere(receiver, 'Hi', (method, owner) => owner === 'Demo.Observer' && method.parameters.length === 0)`. This accepts only public instance methods of constructed objects belonging to the same session. As with `invokeWhere`, the predicate runs before overload selection on every call.
+
 ### Locate a runtime error
 
 Set `diagnostics: true` on the interpreter. Catch errors around `await script.invoke(...)` to cover synchronous and asynchronous failures. Where available, `error.location` contains `sourcePath`, `className`, `methodName`, `line` and `column`. Positions start at one and columns count UTF-16 code units. A single source string has a null path. Rethrowing preserves the original location. Frozen errors and thrown primitives can lack this property.
@@ -413,6 +444,12 @@ The interpreter tracks primitive types in script-created `object[]` and `List<ob
 - LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. Each enumeration of a script iterator gets its own parameters, including async iterators. Captured variables and the receiver remain shared. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
 - Regex supports named captures and replacement strings such as `${name}`. Lookarounds, balancing groups and pattern backreferences are unavailable.
 - The package supplies no filesystem, `System.IO.Path`, socket or process access. An application must explicitly register any external service it wants to expose.
+
+## Performance measurements
+
+Run `npm run benchmark` for local medians. To compare against a second checkout, run `npm run benchmark -- --compare ../baseline --rounds 21`. The harness uses the same inputs for both versions, alternates their order each round and verifies checksums. Add `--json` to get the individual timings. Run benchmarks on an idle machine when possible.
+
+The measurements separate parsing, standalone creation and disposal, session entry construction, repeated invocations, arithmetic, script and host calls, LINQ and boxed array access. Session entry creation reuses a loaded project and preserves its static state. Timings exclude initial module downloads. Node.js results can differ from a browser worker.
 
 ## Limits and host responsibilities
 

@@ -11,17 +11,30 @@ const aliases = new Map(Object.entries({
   Int16:'short', UInt16:'ushort', Boolean:'bool', Double:'double', Single:'float',
   Char:'char', Byte:'byte', SByte:'sbyte', Decimal:'decimal', Object:'object'
 }));
+// Fixed lookup tables only: don't retain arbitrary identifiers or slices of
+// script source from one interpreter instance in another.
+const shortNames = new Map(aliases);
+const qualifiedAliases = new Map(aliases);
+for (const [clr,keyword] of aliases) {
+  shortNames.set(keyword,keyword);
+  qualifiedAliases.set('System.'+clr,keyword);
+}
+export function canonicalToken(name) {
+  return qualifiedAliases.get(name) ?? name;
+}
 const integers = new Set(['byte','sbyte','short','ushort','int','uint','long','ulong','nint','nuint']);
 const floating = new Set(['float','double','decimal']);
 // Only top-level dots separate namespaces and nested types.
 export function typePath(name) {
+  if (!name.includes('.') && !name.includes('<')) return [{name,args:[]}];
   const parts = [];
   let start = 0, depth = 0;
   for (let i=0;i<=name.length;i++) {
     const c = name[i];
     if (i === name.length || !depth && c === '.') {
       const segment = name.slice(start,i);
-      parts.push({name:segment.split('<',1)[0],args:typeArguments(segment)});
+      const open = segment.indexOf('<');
+      parts.push(open < 0 ? {name:segment,args:[]} : {name:segment.slice(0,open),args:typeArguments(segment)});
       start = i+1;
     } else if ('<(['.includes(c)) depth++;
     else if ('>)]'.includes(c)) depth--;
@@ -45,7 +58,15 @@ export function typeArguments(name) {
   return result;
 }
 export function simple(type) {
-  const name = type?.replace(/\?$/,'').split('<')[0].split('.').pop();
+  if (type == null) return;
+  const known = shortNames.get(type);
+  if (known !== undefined) return known;
+  // Only dots before the first generic argument qualify the outer type.
+  const open = type.indexOf('<');
+  const end = open >= 0 ? open : type.endsWith('?') ? type.length-1 : type.length;
+  const start = type.lastIndexOf('.',end-1)+1;
+  if (!start && end === type.length) return type;
+  const name = type.slice(start,end);
   return aliases.get(name) ?? name;
 }
 export function defaultValue(type) {

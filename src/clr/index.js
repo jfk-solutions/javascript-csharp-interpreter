@@ -50,7 +50,7 @@ export async function loadNamespaces(unit) {
 export function library(context, extra) {
   const globals = Object.create(null), classes = Object.create(null), defaults = Object.create(null);
   const staticNames = new WeakMap(), namespaces = new WeakMap();
-  const modules = [];
+  const modules = [], converters = [], indexers = [], members = [];
   const namespacePaths = new Map();
   const reflection = metadata(context);
   context.descriptorType = reflection.descriptorType;
@@ -58,6 +58,9 @@ export function library(context, extra) {
     ['System',version],['System',uri],...extra]) {
     const module = factory(context);
     modules.push(module);
+    if (module.convert) converters.push(module);
+    if (module.index) indexers.push(module);
+    if (module.member) members.push(module);
     let namespace = globals;
     let prefix = '';
     for (const key of path.split('.')) {
@@ -65,12 +68,11 @@ export function library(context, extra) {
       prefix += key + '.';
       namespacePaths.set(prefix,namespace);
     }
-    Object.assign(namespace,module.globals);
-    Object.assign(globals,module.globals);
     Object.assign(classes,module.classes);
     Object.assign(defaults,module.defaults);
     for (const key of Object.keys(module.globals ?? {})) {
-      const value = globals[key];
+      const value = module.globals[key];
+      namespace[key] = globals[key] = value;
       if (value && (typeof value==='object' || typeof value==='function')) staticNames.set(value,key);
     }
     if (!namespaces.has(namespace)) namespaces.set(namespace,new Set());
@@ -95,21 +97,21 @@ export function library(context, extra) {
       return symbol;
     },
     convert(value,type) {
-      for (const module of modules) {
-        const result = module.convert?.(value,type);
+      for (const module of converters) {
+        const result = module.convert(value,type);
         if (result !== undefined) return result;
       }
     },
     dispose() { for (const module of modules) module.dispose?.(); },
     index(target,key) {
-      for (const module of modules) {
-        const ref = module.index?.(target,key);
+      for (const module of indexers) {
+        const ref = module.index(target,key);
         if (ref) return ref;
       }
     },
     member(target,key,context) {
-      for (const module of modules) {
-        const ref = module.member?.(target,key,context);
+      for (const module of members) {
+        const ref = module.member(target,key,context);
         if (ref) return ref;
       }
     }

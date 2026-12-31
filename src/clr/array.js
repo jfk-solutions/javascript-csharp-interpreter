@@ -8,6 +8,8 @@ import { stringComparerKey } from './system/strings.js';
 
 const dimensions = Symbol.for('csharp.dimensions');
 const arrayType = Symbol.for('csharp.arrayType');
+const arrayMethods = new Set(['Clone','CopyTo','GetLongLength','GetLowerBound','GetUpperBound',
+  'GetLength','GetValue','SetValue']);
 
 function shape(value) {
   if (!isArray(value)) throw new TypeError('Expected array');
@@ -251,11 +253,17 @@ export function array(runtime) {
   }
 
   function member(value, key) {
-    if (!isArray(value)) return;
+    // Numeric indexes and unrelated collection methods are resolved elsewhere.
+    // Do not build every Array method and its call context for each a[i].
+    if (typeof key !== 'string' || !isArray(value)) return;
+    if (key === 'Length' || key === 'LongLength') {
+      const dims = value[dimensions];
+      return read(dims ? size(dims) : value.length);
+    }
+    if (key === 'Rank') return read(value[dimensions]?.length ?? 1);
+    if (!arrayMethods.has(key)) return;
     if (key === 'CopyTo' && runtime.isList?.(value)) return;
     const dims = shape(value);
-    if (key === 'Length' || key === 'LongLength') return read(size(dims));
-    if (key === 'Rank') return read(dims.length);
     return method({
       Clone: () => clone(value, dims.length),
       CopyTo: (target, index) => copy(value, 0, target, index, vector(value).length),

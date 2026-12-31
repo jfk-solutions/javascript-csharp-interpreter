@@ -24,12 +24,11 @@ import {isTuple,makeTuple,tupleField,tupleFields} from './tuples.js';
 import {conditions} from './conditions.js';
 import {dispatchTable} from './dispatch.js';
 
-export function instantiate(unit,className,options,extra) {
+export function createSession(unit,options,extra) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
   const {root,lookupType:definition,namespace,namespaceMember,namespacePath,nested,declaring,expand,imports,fullName} = names(unit);
   const generic = generics(tick,declaring);
   const lookupType = (name,owner)=>generic.close(definition(name,owner),name && expand(name,owner),owner);
-  const entry = root(className);
   const host = hostBindings();
   const suspensions = new WeakSet();
   let sleepCall,wait;
@@ -289,13 +288,31 @@ export function instantiate(unit,className,options,extra) {
     }
     return read(info.methods.get(key));
   }
+  // Only declarations are cached. Receiver, overload and argument conversions
+  // depend on each call, and external entry policies run independently.
+  const methodTables = new WeakMap();
+  function methodsFor(type,key,isStatic) {
+    let tables = methodTables.get(type);
+    if (!tables) {
+      tables = [new Map(),new Map()];
+      for (const m of type.methods) {
+        if (m.explicitInterface || !(m.body || type.kind==='interface' || m.modifiers?.includes('abstract'))) continue;
+        const table = tables[m.static ? 1 : 0];
+        const group = table.get(m.name);
+        if (group) group.push(m);
+        else table.set(m.name,[m]);
+      }
+      methodTables.set(type,tables);
+    }
+    return tables[isStatic ? 1 : 0].get(key);
+  }
   function scriptMember(info,key,indices,context) {
-    const levels = [];
+    let levels;
     const visible = dispatch.visible(info,context);
     for (const type of visible) {
       const declared = dispatch.field(type,key,info.static,indices);
       if (declared) {
-        if (levels.length) break;
+        if (levels) break;
         if (info.static && type!==info.chain[0])
           return scriptMember(objects.get(staticObject(type)),key,indices);
         const {member:field,owner} = dispatch.implementation(info,type,declared,'fields');
@@ -338,11 +355,17 @@ export function instantiate(unit,className,options,extra) {
           get:field.get ? ()=>accessor(field.get) : ()=>copyValue(storage.get(),field.type),
           set:field.set ? (v,type,boxed)=>accessor(field.set,v,undefined,boxed ?? type) : field.readonly && !info.initializing ? undefined : storage.set};
       }
-      const methods = type.methods.filter(m=>!m.explicitInterface && m.name === key && !!m.static === info.static &&
-        (m.body || type.kind==='interface' || m.modifiers?.includes('abstract')));
-      if (methods.length) levels.push({owner:type,methods});
+      const methods = methodsFor(type,key,info.static);
+      if (methods) {
+        if (!levels) {
+          const cached = info.methods.get(methods[0]);
+          if (cached) return read(cached);
+          levels = [];
+        }
+        levels.push({owner:type,methods});
+      }
     }
-    if (levels.length) return methodGroup(info,levels);
+    if (levels) return methodGroup(info,levels);
     if (!info.static) return scriptMember(objects.get(staticObject(visible[0])),key,indices);
   }
 
@@ -538,13 +561,19 @@ export function instantiate(unit,className,options,extra) {
     else if (!info.static) initialize(info,level+1,baseArgs,true,baseNames);
     if (ctor) bodyValue(ctor.body,frame);
   }
+  const failedInitializers = new WeakMap();
   function staticObject(type) {
+    if (failedInitializers.has(type)) throw failedInitializers.get(type);
     if (!statics.has(type)) {
       if (!satisfiesConstraints(type,type,lookupType,tick))
         throw new TypeError('Generic constraint failed for '+fullName(type));
       const info = allocate(type,true);
       statics.set(type,info.receiver);
-      resume(()=>initialize(info,0,[]));
+      try { resume(()=>initialize(info,0,[])); }
+      catch (error) {
+        failedInitializers.set(type,error);
+        throw error;
+      }
       info.initializing = false;
     }
     return statics.get(type);
@@ -586,37 +615,50 @@ export function instantiate(unit,className,options,extra) {
     clr.dispose();
     host.dispose();
   }
-  let instance;
-  try { instance = construct(fullName(entry),[]); }
-  catch (error) { dispose(); throw error; }
-  // Host policy applies to this entry only. Never reuse a cached unfiltered
-  // method group or evaluate a property getter while finding candidates.
-  function invokeWhere(name,allow,...args) {
+  // Never reuse a cached unfiltered method group or evaluate a property
+  // getter while selecting candidates for an external callback.
+  function approvedCall(receiver,name,allow,args,publicInstanceOnly) {
     if (disposed) throw new Error('Instance disposed');
     if (typeof allow !== 'function') throw new TypeError('Expected method predicate');
-    const info = objects.get(instance);
-    for (const isStatic of info.static ? [true] : [false,true]) {
+    const info = objects.get(receiver);
+    if (!info || publicInstanceOnly && (info.static || info.receiver !== receiver || info.initializing))
+      throw new TypeError('Expected a constructed script instance from this interpreter');
+    for (const isStatic of publicInstanceOnly ? [false] : info.static ? [true] : [false,true]) {
       for (const type of info.chain) {
         const group = type.methods.filter(m=>m.name===name && m.name!==type.name &&
           !!m.static===isStatic && m.body);
         if (!group.length) continue;
         const owner = fullName(type);
-        const allowed = group.filter(method=>allow(method,owner)===true);
+        const allowed = group.filter(method=>
+          (!publicInstanceOnly || method.modifiers?.includes('public') && !method.explicitInterface) &&
+          allow(method,owner)===true);
         if (!allowed.length) throw new Error('No approved overload: '+name);
         if (disposed) throw new Error('Instance disposed');
-        return invoke(isStatic ? staticObject(type) : instance,allowed,args,undefined,undefined,type);
+        return invoke(isStatic ? staticObject(type) : receiver,allowed,args,undefined,undefined,type);
       }
     }
     throw new Error('Unknown method: '+name);
   }
-  return {
-    invokeWhere,
-    invoke(name,...args) {
-      if (disposed) throw new Error('Instance disposed');
-      const fn = scriptMember(objects.get(instance),name)?.get();
-      if (!callbacks.has(fn)) throw new Error('Unknown method: ' + name);
-      return fn(...args);
-    },
-    dispose
-  };
+  function create(className,...constructorArgs) {
+    if (disposed) throw new Error('Instance disposed');
+    if (!depth) budget = {steps:0};
+    const entry = root(className);
+    const instance = construct(fullName(entry),constructorArgs);
+    const info = objects.get(instance);
+    return {
+      invokeWhere(name,allow,...args) {
+        return approvedCall(instance,name,allow,args,false);
+      },
+      invokeOnWhere(receiver,name,allow,...args) {
+        return approvedCall(receiver,name,allow,args,true);
+      },
+      invoke(name,...args) {
+        if (disposed) throw new Error('Instance disposed');
+        const fn = scriptMember(info,name)?.get();
+        if (!callbacks.has(fn)) throw new Error('Unknown method: ' + name);
+        return fn(...args);
+      }
+    };
+  }
+  return {create,dispose};
 }

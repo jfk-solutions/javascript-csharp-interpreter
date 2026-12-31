@@ -48,8 +48,9 @@ export function declarations(p) {
   }
 
   function constructorName(owner, offset = 0) {
+    if (!owner || peek(offset + 1) !== '(') return false;
     const token = peek(offset);
-    return owner && p.identifier(token) && token.replace(/^@/,'') === owner && peek(offset + 1) === '(';
+    return (token === owner || (token[0] === '@' && token.slice(1) === owner)) && p.identifier(token);
   }
 
   // Distinguish parameter lists from tuple types after contextual keywords.
@@ -579,6 +580,7 @@ function uniqueConstraints(clauses) {
 }
 
 function combineMembers(members, implemented) {
+  if (!members.some(m => m.partial)) return members;
   const signature = m => JSON.stringify([m.name,m.generic?.length,m.parameters?.map(p => [p.type,p.modifier])]);
   const definitions = new Map(members.filter(m => m.partial && implemented(m)).map(m=>[signature(m),m]));
   return members.filter(member=>{

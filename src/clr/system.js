@@ -78,9 +78,39 @@ function decimalMember(value,key) {
   return method(key === 'Equals' ? 'bool' : 'int',withArgumentTypes(other => compare([],other),compare));
 }
 
+function scalarMember(value,key,receiverType) {
+  if (key === 'ToString') return (spec,provider) => {
+    if (provider && value instanceof Date) return formatDate(value,spec,provider);
+    return format(value,spec,receiverType);
+  };
+  if (key === 'Equals') return other => value === other || temporalBinary('==',value,other) === true;
+}
+
+function readMember(result) {
+  if (result !== undefined) return {get:() => result};
+}
+
 function member(value, key, tick, receiverType, newLine) {
   if (typeof key !== 'string') return;
-  if (value === Guid || guidType(receiverType)) return guidMember(value,key);
+  // Primitive lookups don't need static numeric metadata or object brands.
+  switch (typeof value) {
+    case 'string':
+      if (receiverType && guidType(receiverType)) return guidMember(value,key);
+      return readMember(key === 'ToString' ? scalarMember(value,key,receiverType)
+        : stringMember(value,key,tick,newLine));
+    case 'number': case 'bigint': case 'boolean':
+      if ((key === 'ToString' || key === 'Equals') && !guidType(receiverType))
+        return readMember(scalarMember(value,key,receiverType));
+      return;
+    case 'object':
+      if (!value || Array.isArray(value)) return;
+      return numericConstant(value,key) ?? objectMember(value,key,receiverType);
+    default: return;
+  }
+}
+
+function objectMember(value,key,receiverType) {
+  if (value === Guid || receiverType && guidType(receiverType)) return guidMember(value,key);
   if (isDecimal(value)) return decimalMember(value,key);
   if (value === MidpointRounding && Object.hasOwn(value,key))
     return {type:'MidpointRounding', get:() => value[key]};
@@ -89,20 +119,12 @@ function member(value, key, tick, receiverType, newLine) {
   if (value === StringSplitOptions && Object.hasOwn(value,key))
     return {type:'StringSplitOptions', get:() => value[key]};
   const numeric = numericResult(value,key);
-  if (key === 'Ticks' && (value instanceof Date || isTimeSpan(value) || isTimeOnly(value)))
-    return {type:'long',get:()=>value instanceof Date ? dateMember(value,key) : value.Ticks};
   if (numeric && Object.hasOwn(value,key) && typeof value[key] === 'function')
     return {get:() => value[key],result:numeric};
-  if (!['boolean','number','bigint','string'].includes(typeof value) && !(value instanceof Date)) return;
-  let result;
-  if (key === 'ToString') result = (spec, provider) => {
-    if (value instanceof Date && provider) return formatDate(value, spec, provider);
-    return format(value, spec, receiverType);
-  };
-  else if (typeof value === 'string') result = stringMember(value, key, tick, newLine);
-  else if (key === 'Equals') result = other => value === other || temporalBinary('==', value, other) === true;
-  else if (value instanceof Date) result = dateMember(value, key);
-  if (result !== undefined) return { get: () => result };
+  const date = value instanceof Date;
+  if (key === 'Ticks' && (date || isTimeSpan(value) || isTimeOnly(value)))
+    return {type:'long',get:()=>date ? dateMember(value,key) : value.Ticks};
+  if (date) return readMember(scalarMember(value,key,receiverType) ?? dateMember(value,key));
 }
 
 const types = {
@@ -160,7 +182,7 @@ export function system({ write, writeError, tick = () => {}, valueEquals = (a,b)
     member(value, key, context) {
       if (value === Environment && ['TickCount64','TickCount','ProcessorCount'].includes(key))
         return {type:key === 'TickCount64' ? 'long' : 'int', get:()=>Environment[key]};
-      return numericConstant(value,key) ?? member(value, key, tick, context?.receiverType, Environment.NewLine);
+      return member(value,key,tick,context?.receiverType,Environment.NewLine);
     },
   };
 }

@@ -20,6 +20,8 @@ function fullName(type) {
 export function names(unit) {
   const qualified = new Map(), short = new Map(), namespaces = new Map();
   const fileTypes = new Map(), namespacePaths = new WeakMap();
+  const aliases = new WeakMap(), definitions = new WeakMap();
+  let remaining = 4096;
   // A file's private definitions overlay the shared index. Keep nested
   // lookups in the index of the actual parent, even when it is shadowed.
   function indexFor(type) {
@@ -50,8 +52,15 @@ export function names(unit) {
     return context?.usings ?? unit.globalUsings ?? unit.usings;
   }
   function expand(name,context) {
+    const usings = imports(context);
+    let map = aliases.get(usings);
+    if (!map) {
+      aliases.set(usings,map = new Map());
+      for (const u of usings) if (u.alias) map.set(u.alias,u);
+    }
+    if (!map.size) return name;
     const key = name.split(/[.<]/,1)[0];
-    const alias = imports(context).findLast(u=>u.alias === key);
+    const alias = map.get(key);
     return alias ? alias.name + name.slice(key.length) : name;
   }
   function declaring(type) {
@@ -62,9 +71,24 @@ export function names(unit) {
   }
   function lookupType(name,context) {
     if (!name) return;
+    // Definition resolution depends on lexical scope (including source file
+    // and aliases). Cache misses too, without retaining unbounded type names.
+    // Closing a generic type and its instantiation limits remain separate.
+    const scope = context ?? unit;
+    const cache = definitions.get(scope);
+    if (cache?.has(name)) return cache.get(name);
+    const result = resolve(name,context);
+    if (remaining && name.length <= 256) {
+      if (cache) cache.set(name,result);
+      else definitions.set(scope,new Map([[name,result]]));
+      remaining--;
+    }
+    return result;
+  }
+  function resolve(name,context) {
     const path = expand(name,context).replace(/\?$/,'');
     if (path.endsWith(']') || path.startsWith('(')) return;
-    const key = pathKey(typePath(path));
+    const key = path.includes('<') ? pathKey(typePath(path)) : path;
     const local = fileTypes.get(context?.sourcePath);
     const find = key=>local?.get(key) ?? qualified.get(key);
     if (context) {

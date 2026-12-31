@@ -43,8 +43,13 @@ export function checked(value,type,locals) {
 // storage follows it (boxing, interpolation and the next arithmetic operation).
 export function narrow(value,type,locals) {
   if (typeof value !== 'number' && typeof value !== 'bigint') return value;
-  if (simple(type) === 'long' || simple(type) === 'ulong') return fit64(value,simple(type),locals.checked);
-  if (!bounds.has(simple(type))) return value;
+  if (typeof value==='number') {
+    if (type==='int') return checked(value,type,locals) | 0;
+    if (type==='uint') return checked(value,type,locals) >>> 0;
+  }
+  const alias = simple(type);
+  if (alias === 'long' || alias === 'ulong') return fit64(value,alias,locals.checked);
+  if (!bounds.has(alias)) return value;
   return convert(checked(value,type,locals),type);
 }
 
@@ -80,7 +85,20 @@ export function arithmeticResult(op,a,b,format,type,locals) {
     if (type === 'long' || type === 'ulong') return wide(op,a,b,type,locals);
     if (big) return binary(op,Number(a),Number(b),format,false);
   }
-  if ((type === 'int' || type === 'uint') && typeof a === 'number' && typeof b === 'number') {
+  // Both operands have already passed overload resolution. Plain numbers
+  // need no temporal, delegate, string or decimal dispatch.
+  if (typeof a === 'number' && typeof b === 'number') {
+    switch (op) {
+      case '<': return a<b;
+      case '>': return a>b;
+      case '<=': return a<=b;
+      case '>=': return a>=b;
+      case '==': return a===b;
+      case '!=': return a!==b;
+      case '+': return narrow(a+b,type,locals);
+      case '-': return narrow(a-b,type,locals);
+    }
+    if (type !== 'int' && type !== 'uint') return narrow(binary(op,a,b,format,!!type),type,locals);
     const unsigned = type === 'uint';
     // Both integer division and remainder overflow here, even in unchecked code.
     if (!unsigned && (op === '/' || op === '%') && a === -2147483648 && b === -1) overflow();

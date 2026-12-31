@@ -19,6 +19,7 @@ const stacks = new WeakMap();
 const views = new WeakSet();
 const viewSources = new WeakMap();
 const listEnumerators = new WeakMap();
+const elementType = Symbol.for('csharp.elementType');
 const argumentType = hint => hint?.boxedType ?? hint?.type;
 
 // Equal JS values in different slots may represent 1, 1L and 1.0.
@@ -236,7 +237,10 @@ export function collections(runtime) {
     }
   }
 
+  const listBindings = new WeakMap();
   function member(value, key, context = {}) {
+    const state = lists.get(value);
+    if (state || views.has(value)) return listMember(value,key,context,state);
     if (key === 'Current' && listEnumerators.has(value)) {
       const current = listEnumerators.get(value);
       return {type:current.type,boxedType:current.boxedType,get:()=>value.Current};
@@ -396,36 +400,75 @@ export function collections(runtime) {
         }
       }, key);
     }
-    if (!lists.has(value) && !views.has(value)) return queues.member(value, key, context);
+    return queues.member(value, key, context);
+  }
+
+  function listMember(value, key, context, state) {
     if (key === 'Count' && !context.call) return read(value.length);
     if (legacyLists.has(value) && ['Capacity','EnsureCapacity','TrimExcess'].includes(key)) return;
-    const state = lists.get(value);
     if (key === 'Capacity' && state && !views.has(value)) return {
       type:'int', property:true,
       get:() => state.capacity,
       set:size => { state.capacity = checkCapacity(size, value.length); }
     };
-    const element = value[Symbol.for('csharp.elementType')] ??
-      typeArguments(isType?.hostTypes?.get(viewSources.get(value) ?? value)?.[0] ?? context.receiverType ?? '')[0];
-    const boxed = ['object','dynamic'].includes(simple(element)) || legacyLists.has(value);
+    // Keep bindings local to this runtime. A list can be seen through more
+    // than one declared type, so replace the binding if its type changes.
+    const tagged = value[elementType];
+    const receiver = tagged == null
+      ? isType?.hostTypes?.get(viewSources.get(value) ?? value)?.[0] ?? context.receiverType ?? '' : undefined;
+    let binding = listBindings.get(value);
+    if (!binding || binding.tagged !== tagged || binding.receiver !== receiver) {
+      const element = tagged ?? typeArguments(receiver)[0];
+      const boxed = ['object','dynamic'].includes(simple(element)) || legacyLists.has(value);
+      binding = {tagged, receiver, element, boxed, add:null, methods:null};
+      listBindings.set(value, binding);
+    }
+    const {element, boxed} = binding;
+    if (context.index) {
+      integer(key, value.length - 1);
+      return {
+        type:element, boxedType:boxed ? boxedAt(value,key) : undefined,
+        get:() => copyValue(value[key], element),
+        set:views.has(value) ? undefined : (item,type) => {
+          value[key] = copyValue(item);
+          if (boxed) markBox(value,key,type);
+          state.version++;
+        }
+      };
+    }
+    // Collection initializers often only need Add. Keep that case compact
+    // even for scripts retaining many small lists.
+    if (key === 'Add' && !views.has(value)) {
+      binding.add ??= listAdd(value, state, boxed);
+      return read(binding.add);
+    }
+    binding.methods ??= listMethods(value, state, element, boxed);
+    return method(binding.methods, key);
+  }
+
+  function listAdd(value, state, boxed) {
+    function add(item, type) {
+      const index = value.push(copyValue(item)) - 1;
+      if (boxed) markBox(value,index,type);
+      grow(state, value.length);
+      state.version++;
+      if (legacyLists.has(value)) return index;
+    }
+    const invoke = (...args) => add(args[0]);
+    return boxed ? withCallContext(invoke, (_,hints,item) => add(item,argumentType(hints[0]))) : invoke;
+  }
+
+  function listMethods(value, state, element, boxed) {
     const typeAt = index => boxed ? boxedAt(value,index) : undefined;
     const store = (index,item,type) => {
       if (boxed) storeAt(value,index,item,type);
       else value[index] = item;
     };
     const copy = item => copyValue(item, element);
-    if (context.index) {
-      integer(key, value.length - 1);
-      return {
-        type: element, boxedType:typeAt(key),
-        get: () => copy(value[key]),
-        set: views.has(value) ? undefined : (item,type) => { store(key,copyValue(item),type); state.version++; }
-      };
-    }
     function verify(version) {
       if (state.version !== version) fail('InvalidOperationException', 'List changed during enumeration');
     }
-    if (key === 'GetEnumerator' && state) return read(() => {
+    function GetEnumerator() {
       const version = state.version;
       let index = 0, current = defaultValue(element);
       const hint = {type:element};
@@ -447,7 +490,7 @@ export function collections(runtime) {
       });
       listEnumerators.set(iterator,hint);
       return iterator;
-    });
+    }
     function callback(fn) {
       if (fn == null) fail('ArgumentNullException', 'Missing callback');
       if (typeof fn !== 'function') throw new TypeError('Expected callback');
@@ -571,24 +614,19 @@ export function collections(runtime) {
       };
     }
     if (views.has(value)) {
-      return method({
+      return {
+        ...(state && {GetEnumerator}),
         Contains: listContains,
         IndexOf: indexOf,
         CopyTo: (target, index) => copyTo(value, target, index)
-      }, key);
+      };
     }
-    return method({
+    return {
+      GetEnumerator,
       EnsureCapacity: size => grow(state, checkCapacity(size)),
       TrimExcess() {
         if (value.length < Math.floor(state.capacity * 0.9)) state.capacity = value.length;
       },
-      Add: contextual((_,hints,item) => {
-        const index = value.push(copyValue(item)) - 1;
-        if (boxed) markBox(value,index,argumentType(hints[0]));
-        grow(state, value.length);
-        state.version++;
-        if (legacyLists.has(value)) return index;
-      }),
       AddRange: source => insertRange(value.length, source),
       InsertRange: insertRange,
       GetRange: getRange,
@@ -733,7 +771,7 @@ export function collections(runtime) {
         if (element) Object.defineProperty(result, Symbol.for('csharp.arrayType'), {value: element + '[]'});
         return result;
       }
-    }, key);
+    };
   }
 
   return {

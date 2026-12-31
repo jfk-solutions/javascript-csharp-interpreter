@@ -174,15 +174,25 @@ export interface InterpreterOptions {
   maxSteps?: number;
   maxDepth?: number;
 }
-export interface ScriptInstance {
+export interface ScriptEntry {
   /** Filter entry candidates before overload resolution. Only synchronous true permits a candidate. */
   invokeWhere(name: string, allow: (method: MethodDeclaration, declaringType: string) => boolean, ...args: unknown[]): unknown;
+  /** Only public instance methods of objects created by this script are candidates. */
+  invokeOnWhere(receiver: object, name: string, allow: (method: MethodDeclaration, declaringType: string) => boolean, ...args: unknown[]): unknown;
   invoke(name: string, ...args: unknown[]): unknown;
+}
+export interface ScriptInstance extends ScriptEntry {
+  dispose(): void;
+}
+export interface ScriptSession {
+  create(className?: string, ...constructorArgs: unknown[]): ScriptEntry;
   dispose(): void;
 }
 export class CSharpInterpreter {
   constructor(options?: InterpreterOptions);
   parse(source: SourceInput): CompilationUnit;
+  createSession(source: SourceInput): ScriptSession;
+  createSessionAsync(source: SourceInput): Promise<ScriptSession>;
   createAsync(source: SourceInput, className?: string): Promise<ScriptInstance>;
   create(source: SourceInput, className?: string): ScriptInstance;
 }

@@ -14,6 +14,12 @@ function signature(member) {
 // Bind names and defaults against the static signature before dispatching.
 export function dispatchTable(p,lookupType) {
   const interfaces = new WeakMap();
+  const slots = new WeakMap(), signatures = new WeakMap(), fields = new WeakMap();
+  function signatureOf(member) {
+    let key = signatures.get(member);
+    if (key === undefined) signatures.set(member,key = signature(member));
+    return key;
+  }
   function interfaceChain(first) {
     if (interfaces.has(first)) return interfaces.get(first);
     const seen = new Set([first]);
@@ -39,8 +45,22 @@ export function dispatchTable(p,lookupType) {
   }
   function implementation(info,owner,member,kind) {
     if (info.static || info.nonVirtual) return {owner,member};
-    const key = signature(member);
-    const matches = m=>m.name===member.name && !m.static && signature(m)===key;
+    if (owner.kind!=='interface' && !member.modifiers?.some(m=>m==='virtual' || m==='override' || m==='abstract'))
+      return {owner,member};
+    // Only the declaration slot is invariant. Overloads, default arguments
+    // and generic inference still depend on the individual call.
+    const type = info.chain[0];
+    let table = slots.get(type);
+    if (!table) slots.set(type,table = new WeakMap());
+    const cached = table.get(member);
+    if (cached?.owner === owner) return cached.target;
+    const target = resolveSlot(info,owner,member,kind);
+    table.set(member,{owner,target});
+    return target;
+  }
+  function resolveSlot(info,owner,member,kind) {
+    const key = signatureOf(member);
+    const matches = m=>m.name===member.name && !m.static && signatureOf(m)===key;
     const chain = info.chain;
     if (owner.kind==='interface') {
       // Start mapping at the class that actually lists this interface.
@@ -59,7 +79,6 @@ export function dispatchTable(p,lookupType) {
       }
       return {owner,member};
     }
-    if (!member.modifiers?.some(m=>['virtual','override','abstract'].includes(m))) return {owner,member};
     // A new virtual declaration starts a separate slot.
     for (let i=chain.indexOf(owner)-1;i>=0;i--) {
       const next = chain[i][kind].find(m=>matches(m) && !m.explicitInterface);
@@ -76,7 +95,10 @@ export function dispatchTable(p,lookupType) {
       for (const template of methods) {
         const method = p.resolveMethod(template,args,names,types,owner);
         const match = method && candidate(method,args,names,p.isType,p.scriptType);
-        if (match) options.push({...match,template});
+        if (match) {
+          match.template = template;
+          options.push(match);
+        }
       }
       if (!options.length) continue;
       const selected = choose(options,methods[0].name);
@@ -95,9 +117,20 @@ export function dispatchTable(p,lookupType) {
     throw new Error('Unknown method or wrong argument count: '+levels[0].methods[0].name);
   }
   function field(type,key,isStatic,indices) {
-    const matches = f=>!f.explicitInterface && f.name===key && !!f.static===isStatic;
-    if (!indices) return type.fields.find(matches);
-    const options = type.fields.filter(matches).map(f=>
+    if (!type.fields.length) return;
+    let index = fields.get(type);
+    if (!index) {
+      index = {static:new Map(),instance:new Map()};
+      for (const f of type.fields) {
+        if (f.explicitInterface) continue;
+        const map = f.static ? index.static : index.instance;
+        if (!map.has(f.name)) map.set(f.name,f);
+      }
+      fields.set(type,index);
+    }
+    const first = (isStatic ? index.static : index.instance).get(key);
+    if (!first || !indices) return first;
+    const options = type.fields.filter(f=>!f.explicitInterface && f.name===key && !!f.static===isStatic).map(f=>
       candidate(f,indices,undefined,p.isType,p.scriptType)).filter(Boolean);
     return options.length ? choose(options,key).method : undefined;
   }
