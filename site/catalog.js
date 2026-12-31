@@ -334,6 +334,7 @@ export const catalog = [
     description:'Write text in memory and handle I/O errors. File, Directory and Path are unavailable.',
     types:[
       type('StringWriter','Encoding NewLine Write WriteLine Flush Close Dispose ToString GetStringBuilder'),
+      type('StringReader','Peek Read ReadBlock ReadLine ReadToEnd ReadAsync ReadBlockAsync ReadLineAsync ReadToEndAsync Close Dispose'),
       type('IOException','Message InnerException ToString'),
       type('InvalidDataException','Message InnerException ToString'),
     ],

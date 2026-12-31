@@ -7,6 +7,70 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('object parameters retain numeric identity across casts, named arguments and forwarding', t=>{
+  const script = create(`
+    string Name(object value) => value.GetType().Name;
+    string Pair(object left, System.Object right) => Name(left) + Name(right);
+    string Run() {
+      object n = 1U;
+      long? small = 1L;
+      return Pair(right: (object)1.0, left: n) + Pair((byte)1, small);
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'UInt32DoubleByteInt64');
+});
+
+test('object selects statically while dynamic dispatch sees the boxed value type', t=>{
+  const script = create(`
+    class Base {}
+    class Child : Base {}
+    string Pick(int n) => "int";
+    string Pick(uint n) => "uint";
+    string Pick(object n) => n is uint && !(n is int) ? "object" : "wrong";
+    string Pick(Base n) => "base";
+    string Pick(Child n) => "child";
+    string Forward(object n) {
+      dynamic d = n;
+      return Pick(n) + Pick(d);
+    }
+    string Run() {
+      Base b = new Child();
+      dynamic d = b;
+      return Forward(1U) + Pick(d);
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'objectuintchild');
+});
+
+test('expanded object params preserve equal-valued boxes through array forwarding', t=>{
+  const script = create(`
+    string Name(object n) => n.GetType().Name;
+    string Join(params object[] xs) => Name(xs[0]) + Name(xs[1]) + Name(xs[2]);
+    string Pack(params object[] xs) => Join(xs);
+    string Run() {
+      object n = 1L;
+      return Pack(1U, n, (object)1.0);
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'UInt32Int64Double');
+});
+
+test('object params pack value arrays and object casts as one element', t=>{
+  const script = create(`
+    int Size(params object[] values) => values == null ? -1 : values.Length;
+    string Run() {
+      string[] words = new string[] { "a", "b" };
+      return $"{Size(new int[] {1,2})},{Size(words)},{Size((object)words)},{Size((object)null)},{Size(null)},{Size()}"
+           + $",{Size((string)null)},{Size((int[])null)},{Size((string[])null)}";
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'1,2,1,1,-1,0,1,1,-1');
+});
+
 test('equivalent generic signatures prefer nested array and constructed parameters', t=>{
   const script = create(`
     class Box<T> {}

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
+import { markBox, boxedAt } from '../src/runtime/boxing.js';
 
 async function report(body,...args) {
   const instance = await new CSharpInterpreter().createAsync(`
@@ -356,4 +357,58 @@ test('outer joins delay buffering, skip unused sources and supply value-type def
         a.LeftJoin(empty,x => x,y => y,(x,y) => y).First() };
     }
   `),[false,0,10,2,[22,3],[11,20],0]);
+});
+
+test('OfType and Cast distinguish equal boxed primitives and reject widening on unbox',async ()=>{
+  const data = [2,2,2,2,2,2,null];
+  ['int','long','uint','ulong','double','float'].forEach((type,i) => markBox(data,i,type));
+  assert.deepEqual(await report(`
+    object Run(object[] data) {
+      var wrong = data.Cast<long>();
+      bool rejected = false;
+      try { wrong.First(); } catch (InvalidCastException) { rejected = true; }
+      return new object[] { data.OfType<long>().Count(), Enumerable.OfType<ulong>(data).Count(),
+        data.OfType<double>().Count(),data.OfType<float>().Count(),data.OfType<int>().Count(),
+        data.OfType<uint>().Count(), data.OfType<object>().Count(),rejected,
+        data.Skip(1).Take(1).Cast<long>().Single(),data.Skip(6).Cast<int?>().Single() };
+    }
+  `,data),[1,1,1,1,1,1,6,true,2,null]);
+});
+
+test('materialization retains individual primitive types through filters, ordering and concatenation',async ()=>{
+  const data = [1,3,2,1];
+  ['int','long','uint','ulong'].forEach((type,i) => markBox(data,i,type));
+  const result = await report(`
+    object[] Run(object[] source) {
+      var a = source.Where(x=>true).Select(x=>x).OrderByDescending(x=>x).ToArray();
+      var b = a.Skip(1).Take(2).Concat(a.Take(1)).ToList();
+      return Enumerable.ToArray(b.Cast<object>());
+    }
+  `,data);
+  assert.deepEqual(result,[2,1,3]);
+  assert.deepEqual(result.map((_,i)=>boxedAt(result,i)),['uint','int','long']);
+});
+
+test('boxing a typed sequence preserves its actual source type across object materialization',async ()=>{
+  assert.deepEqual(await report(`
+    int[] Run() {
+      var boxed = new long[] {1,2}.Cast<object>().ToArray();
+      return new[] { boxed.OfType<int>().Count(),boxed.OfType<long>().Count(),
+        new int[] {1}.OfType<long>().Count(),new long[] {1}.OfType<int>().Count() };
+    }
+  `),[0,2,0,0]);
+});
+
+test('boxed chars and strings remain different across chunks, nested sequences and groups',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      object[] values = new object[] { 'x', "x", 'x', "x", 'x' };
+      var flat = values.Chunk(2).SelectMany(chunk => chunk);
+      var group = flat.GroupBy(value => 0).Single();
+      var tail = flat.SkipLast(1).TakeLast(2).ToArray();
+      return new object[] { values.OfType<char>().Count(), values.OfType<string>().Count(),
+        group.OfType<char>().Count(), group.OfType<string>().Count(),
+        tail.OfType<char>().Count(), tail.OfType<string>().Count() };
+    }
+  `),[3,2,3,2,1,1]);
 });

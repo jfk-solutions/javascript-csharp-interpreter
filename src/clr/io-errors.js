@@ -1,5 +1,6 @@
 import { makeException } from '../runtime/errors.js';
 import { stringWriter } from './string-writer.js';
+import { stringReader } from './string-reader.js';
 
 function constructorFor(name, fallback) {
   return (message, inner = null) => {
@@ -8,10 +9,11 @@ function constructorFor(name, fallback) {
   };
 }
 
-// Exception constructors require no filesystem capability.
+// The text reader and writer only operate on in-memory strings.
 export function ioErrors(context = {}) {
   return { classes: {
     StringWriter: stringWriter(context),
+    StringReader: stringReader(context),
     IOException: constructorFor('IOException','I/O error occurred.'),
     InvalidDataException: constructorFor('InvalidDataException','Found invalid data while decoding.'),
   } };

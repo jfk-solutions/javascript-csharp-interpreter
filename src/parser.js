@@ -150,8 +150,11 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
         } while (take('.') || take('::'));
       }
       if (nullable && take('?')) name += '?';
-      while (pointer && take('*')) name += '*';
-      while (array && peek() === '[' && [']',','].includes(peek(1))) {
+      // Array and pointer suffixes can alternate, e.g. int*[]*.
+      // Only a new array rank can carry another nullable annotation.
+      while (true) {
+        if (pointer && take('*')) { name += '*'; continue; }
+        if (!array || peek() !== '[' || ![']',','].includes(peek(1))) break;
         next();
         name += '[';
         while (take(',')) name += ',';

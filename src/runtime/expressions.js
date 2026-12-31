@@ -1,12 +1,13 @@
 import { located } from './locations.js';
+import { boxedAt, markBox } from './boxing.js';
 import { itemType, patterns } from './patterns.js';
 import { isReference, referenceArgument } from './references.js';
 import { composite } from './composites.js';
 import {isTuple,makeTuple,tupleFields} from './tuples.js';
-import { Thrown } from './errors.js';
+import { Thrown, makeException } from './errors.js';
 import { scalar, bounded } from './operators.js';
 import {checked,narrow,arithmetic,arithmeticResult,promotion} from './integral.js';
-import {simple} from './types.js';
+import {simple,scalarBoxType} from './types.js';
 import {fit64} from '../integer.js';
 import {liftedOperators,requireValue} from './lifted.js';
 import {managedSpan,spanAccess,stackElement} from './spans.js';
@@ -39,9 +40,9 @@ function commonType(left,right,node) {
   return promotion(node?.op,left,right,node?.left,node?.right);
 }
 
-function write(ref,value,sourceType) {
+function write(ref,value,sourceType,boxedType) {
   if (!ref.set) throw new Error('Invalid assignment');
-  ref.set(value,sourceType);
+  ref.set(value,sourceType,boxedType);
   return value;
 }
 
@@ -134,6 +135,7 @@ export function expressions(p) {
           for (let i=start; i<end; i++) {
             tick();
             items.push(p.copyValue(member(target,i,{index:true}).get(),element));
+            markBox(items,i-start,boxedAt(target,i));
           }
           if (type) Object.defineProperty(items,arrayType,{value:type});
           return items;
@@ -150,7 +152,9 @@ export function expressions(p) {
     if (Array.isArray(target) && ref?.set) {
       const declared = itemType(context.receiverType);
       const element = declared?.startsWith('(') ? declared : ref.type ?? itemType(type);
-      return {...ref,type:element,set:(v,sourceType)=>ref.set(p.copyValue(v,sourceType))};
+      const set = ref.set;
+      ref.type = element;
+      ref.set = (v,sourceType)=>set(p.copyValue(v,sourceType),sourceType);
     }
     return ref;
   }
@@ -170,7 +174,7 @@ export function expressions(p) {
     const ref = reference(node.kind === 'out' ? {kind:'name',name:node.name} : node,locals);
     if (!ref.set) throw new Error('Expected writable argument');
     hint.type = ref.type;
-    return referenceArgument(ref.type ?? 'var',node.modifier,ref.get,ref.set,p.signal);
+    return referenceArgument(ref.type ?? 'var',node.modifier,ref.get,ref.set,p.signal,ref);
   }
 
   function makeArray(node,locals,name) {
@@ -188,7 +192,11 @@ export function expressions(p) {
         tick();
         if (level+1 < rank) result.push(build(level+1,items?.[i].items));
         else if (!items) result.push(defaultValue(type));
-        else if (type) result.push(stored(items[i],locals,type));
+        else if (type) {
+          const hint = {};
+          result.push(stored(items[i],locals,type,hint));
+          if (['object','dynamic'].includes(simple(type))) markBox(result,i,hint.boxedType ?? hint.type);
+        }
         else {
           const hint = {};
           const value = evaluate(items[i],locals,undefined,hint);
@@ -236,7 +244,10 @@ export function expressions(p) {
         } else {
           const value = receiver();
           const ref = left.kind === 'index' ? indexReference(left,locals,value) : member(value,left.name);
-          write(ref,evaluate(right,locals,ref.type));
+          const hint = {};
+          const item = evaluate(right,locals,ref.type,hint);
+          write(ref,item,hint.type,hint.boxedType);
+          if (['object','dynamic'].includes(simple(ref.type))) ref.boxedType = hint.boxedType ?? hint.type;
         }
       } else {
         const args = item.kind === 'array' && item.initializer ? item.items : [item];
@@ -254,11 +265,16 @@ export function expressions(p) {
         const hint = {};
         const src = evaluate(item.arg,locals,undefined,hint);
         const type = itemType(hint.type) ?? (Array.isArray(src) ? itemType(src[arrayType]) : undefined);
-        for (const value of p.iterable(src)) {
+        const cursor = {};
+        for (const value of p.iterable(src,cursor)) {
           tick();
-          yield src instanceof Map ? {Key:value[0],Value:value[1]} : p.copyValue(value,type);
+          yield [src instanceof Map ? {Key:value[0],Value:value[1]} : p.copyValue(value,type),
+            {type,boxedType:cursor.boxedType}];
         }
-      } else yield stored(item,locals,elementType);
+      } else {
+        const hint = {};
+        yield [stored(item,locals,elementType,hint),hint];
+      }
     }
   }
 
@@ -300,7 +316,9 @@ export function expressions(p) {
       case 'literal':
         context.constant = node.constant ?? true;
         if (node.lambda) context.lambda = node.lambda;
-        context.type = node.numericType ?? (Number.isInteger(node.value) ? 'int' : undefined);
+        context.boxedType = node.boxedType;
+        context.type = node.numericType ?? (Number.isInteger(node.value) ? 'int' :
+          typeof node.value === 'string' ? 'string' : typeof node.value === 'boolean' ? 'bool' : undefined);
         return node.decimalText !== undefined ? decimal(node.decimalText) : node.value;
       case 'name': return read(reference(node,locals));
       case 'member': case 'index': {
@@ -373,10 +391,19 @@ export function expressions(p) {
           const args = argumentsList(node.constructorArgs,locals);
           const result = construct(expectedType,args,locals,node.constructorArgs.map(arg=>arg.argName));
           const add = member(result,'Add',{call:true}).get();
-          for (const value of elements(node.items,locals,itemType(expectedType))) add(value);
+          for (const [value,hint] of elements(node.items,locals,itemType(expectedType))) {
+            const args = [value];
+            Object.defineProperty(args,Symbol.for('csharp.hints'),{value:[hint]});
+            p.call(add,args,[],{});
+          }
           return result;
         }
-        const values = Array.from(elements(node.items,locals,itemType(expectedType)));
+        const element = itemType(expectedType), values = [];
+        const boxing = ['object','dynamic'].includes(simple(element));
+        for (const [value,hint] of elements(node.items,locals,element)) {
+          values.push(value);
+          if (boxing) markBox(values,values.length-1,hint.boxedType ?? hint.type);
+        }
         if (expectedType?.endsWith('[]'))
           Object.defineProperty(values,arrayType,{value:expectedType});
         if (/^(?:System\.Collections\.Generic\.)?(?:List|HashSet)</.test(expectedType))
@@ -423,7 +450,13 @@ export function expressions(p) {
             else if (i >= args.length && node.defaults?.[i]) value = evaluate(node.defaults[i],inner);
             if (['ref','out','in'].includes(node.modifiers?.[i]) && isReference(value))
               inner.bindings.set(name,value);
-            else declare(inner,name,value,node.types?.[i] ?? types?.[i]);
+            else {
+              const hint = types?.[i];
+              const type = node.types?.[i] ?? (hint?.box ? hint.declared : hint);
+              const slot = declare(inner,name,value,type);
+              if (hint?.box && ['object','dynamic'].includes(simple(type)))
+                slot.boxedType = hint.box.type;
+            }
           });
           return invokeBody(node.body,inner);
         };
@@ -449,6 +482,15 @@ export function expressions(p) {
         // Explicit operators are selected by the operand's declared type,
         // including small long/ulong values stored as JavaScript numbers.
         if (node.soft) return isType(value,node.name,source.boxedType ?? source.type) ? value : null;
+        // An explicit unbox must match the value type. Numeric conversions
+        // apply only after unboxing, e.g. (int)(long)boxedLong.
+        if (simple(source.type) === 'object') {
+          const target = scalarBoxType(node.name);
+          if (target && value == null && target !== 'string' && !nullableType(node.name))
+            throw new Thrown(makeException('NullReferenceException','Cannot unbox null'));
+          if (target && value != null && scalarBoxType(source.boxedType) && !isType(value,node.name,source.boxedType))
+            throw new Thrown(makeException('InvalidCastException','Cannot unbox as ' + node.name));
+        }
         if (value==null && nullableType(source.type) && !nullableType(node.name) &&
             nullableType(node.name+'?')) requireValue(value);
         return convert(checked(value,node.name,locals),node.name,'explicit',locals.checked,source.type);
@@ -523,7 +565,7 @@ export function expressions(p) {
           const hint = {};
           const value = evaluate(node.right,locals,ref.type,hint);
           const apply = p.userConversion?.(value,ref.type,'implicit',false,hint.type);
-          const result = write(ref,apply ? apply() : value,apply ? ref.type : hint.type);
+          const result = write(ref,apply ? apply() : value,apply ? ref.type : hint.type,hint.boxedType);
           context.type = ref.type ?? hint.type;
           if (['object','dynamic'].includes(simple(ref.type)))
             context.boxedType = ref.boxedType = hint.boxedType ?? hint.type;
@@ -531,10 +573,17 @@ export function expressions(p) {
         }
         const old = ref.get();
         if (node.op === '??=') {
-          if (old != null) return old;
+          context.type = ref.type;
+          if (old != null) {
+            context.boxedType = ref.boxedType;
+            return old;
+          }
           const source = {};
           const value = evaluate(node.right,locals,ref.type,source);
-          return write(ref,value,source.type);
+          const result = write(ref,value,source.type,source.boxedType);
+          if (['object','dynamic'].includes(simple(ref.type)))
+            context.boxedType = ref.boxedType = source.boxedType ?? source.type;
+          return result;
         }
         const right = {};
         const rhs = evaluate(node.right,locals,ref.type,right);

@@ -37,6 +37,40 @@ test('namespace declarations retain lexical imports, global aliases and containi
   assert.ok(next.modifiers.includes('file'));
 });
 
+test('pointer and array suffixes can alternate on tuple and function pointer types', () => {
+  const {classes:[type],usings} = parse(`
+    #nullable enable
+    using unsafe Callback = delegate*<ref readonly (int X,int Y)[]*, int*[]*>;
+    unsafe class Pointers {
+      public (int X,int Y)[]**[,]?*[] Coordinates;
+      public delegate* unmanaged[Cdecl]<int*, void>[]* Callbacks;
+      public int?*[]?* Map(string[]?*[] source, Callback invoke) => null;
+    }
+  `,undefined,true);
+  assert.equal(usings[0].name,'delegate*<ref readonly (int X,int Y)[]*,int*[]*>');
+  assert.deepEqual(type.fields.map(f=>f.type),[
+    '(int X,int Y)[]**[,]?*[]','delegate* unmanaged[Cdecl]<int*,void>[]*'
+  ]);
+  assert.equal(type.methods[0].result,'int?*[]?*');
+  assert.equal(type.methods[0].parameters[0].type,'string[]?*[]');
+  assert.throws(()=>parse('unsafe class Bad { int[]*? Field; }'),SyntaxError);
+});
+
+test('nullable tuple aliases preserve element names, generic arguments and constraints', () => {
+  const {classes:[contract],usings} = parse(`
+    #nullable enable
+    using Key = (string? Name, int? Number);
+    using Alias = global::System.Collections.Generic.IReadOnlyList<(int X, int Y)?[]?>;
+    interface Contract<T> where T : class?, Alias?, new() {
+      (Key?[] Values, global::System.Collections.Generic.Dictionary<string,T?>? Index) Get();
+    }
+  `,undefined,true);
+  assert.equal(usings[0].name,'(string? Name,int? Number)');
+  assert.equal(usings[1].name,'System.Collections.Generic.IReadOnlyList<(int X,int Y)?[]?>');
+  assert.deepEqual(contract.constraints,[{parameter:'T',types:['class?','Alias?','new()']}]);
+  assert.equal(contract.methods[0].result,'(Key?[] Values,System.Collections.Generic.Dictionary<string,T?>? Index)');
+});
+
 test('attribute arguments are parsed as metadata on their respective declarations', () => {
   const {assemblyAttributes,classes:[entry]} = parse(`
     [assembly: Marker<int>(nameof(Entry), Kind = typeof(List<>))]

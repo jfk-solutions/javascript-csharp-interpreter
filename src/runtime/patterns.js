@@ -5,6 +5,7 @@ import { scalarType } from './generics.js';
 import { decimalOp, isDecimal } from '../decimal.js';
 import { spanAccess } from './spans.js';
 import { isTuple } from './tuples.js';
+import { markBox } from './boxing.js';
 
 const sequences = new Set([
   'List','IList','IReadOnlyList','Span','ReadOnlySpan','IEnumerable','ICollection',
@@ -36,6 +37,9 @@ export function patterns(p,evaluate) {
   // alternative must leave no names behind for the following alternative.
   const patternCells = new WeakSet();
   function match(pattern,value,locals,sourceType,declaredType = sourceType,cache = {}) {
+    // "if (items is not [var x]) return;" assigns x on the false branch.
+    // Commit the inner pattern's successful captures before negation.
+    if (pattern.kind==='not') return !match(pattern.pattern,value,locals,sourceType,declaredType,cache);
     const staged = scope(locals);
     if (!matches(pattern,value,staged,sourceType,declaredType,cache)) return false;
     for (const [name,cell] of staged.bindings) {
@@ -83,7 +87,10 @@ export function patterns(p,evaluate) {
     const element = itemType(type);
     for (let j=0; j<count; j++) {
       tick();
-      items.push(p.copyValue(member(value,index+j,{index:true}).get(),element));
+      const field = member(value,index+j,{index:true,receiverType:type});
+      items.push(p.copyValue(field.get(),element));
+      const boxed = field.boxedType;
+      if (boxed) markBox(items,j,boxed);
     }
     if (element) Object.defineProperty(items,Symbol.for('csharp.arrayType'),{value:element+'[]'});
     return {value:items,type};
@@ -200,7 +207,15 @@ export function patterns(p,evaluate) {
       case 'var': break;
       default: throw new Error('Unsupported pattern ' + pattern.kind);
     }
-    if (pattern.binding && pattern.binding !== '_') declare(locals,pattern.binding,value,pattern.name ?? sourceType);
+    if (pattern.binding && pattern.binding !== '_') {
+      // A var pattern on an object element still introduces an object
+      // variable. Keep its dynamic type separately for is and GetType().
+      const target = pattern.name ?? declaredType ?? sourceType;
+      if (['object','dynamic'].includes(simple(target))) {
+        const cell = declare(locals,pattern.binding,value,target,false,undefined,declaredType);
+        cell.boxedType = sourceType;
+      } else declare(locals,pattern.binding,value,target);
+    }
     return true;
   }
 

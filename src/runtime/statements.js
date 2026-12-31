@@ -5,6 +5,7 @@ import { aliasCell, bind as bindParameters, select } from './bindings.js';
 import { simple } from './types.js';
 import { itemType } from './patterns.js';
 import { deconstruction } from './deconstruction.js';
+import { boxedAt } from './boxing.js';
 
 // A statement returns undefined for ordinary fall-through. All other results
 // travel up the statement tree until consumed by their matching construct.
@@ -48,7 +49,7 @@ export function statements(p) {
       frame.result = method.result;
       if (context) context.type = method.result;
       bindParameters(frame,select([method],args,names,isType,p.scriptType),evaluate,declare);
-      return invokeBody(method.body,frame);
+      return invokeBody(method.body,frame,context);
     },node.parameters.length);
     declare(locals,node.name,fn);
   }
@@ -133,8 +134,27 @@ export function statements(p) {
     }
   }
 
-  function* iterable(source, rank = source?.[Symbol.for('csharp.dimensions')]?.length ?? 1) {
-    if (isDeferred(source) || listStates.has(source)) {
+  function* enumerated(source, cursor) {
+    // Use the member boundary for both script enumerators and List<T> views.
+    // Never consult a host object's JS iteration protocol.
+    const iterator = member(source,'GetEnumerator').get()();
+    try {
+      while (member(iterator,'MoveNext').get()()) {
+        const current = member(iterator,'Current');
+        const value = current.get();
+        if (cursor) cursor.boxedType = current.boxedType ?? current.type;
+        yield value;
+      }
+    } finally {
+      const cleanup = member(iterator,'Dispose',{optional:true});
+      if (cleanup) cleanup.get()();
+    }
+  }
+
+  function* iterable(source, cursor, rank = source?.[Symbol.for('csharp.dimensions')]?.length ?? 1) {
+    if (cursor && listStates.has(source)) {
+      yield* enumerated(source,cursor);
+    } else if (isDeferred(source) || listStates.has(source)) {
       yield* iterate(source,tick);
     } else if (source instanceof Map) {
       yield* Map.prototype.entries.call(source);
@@ -145,19 +165,35 @@ export function statements(p) {
       for (let i = 0; i < source.length; i++) {
         tick();
         if (!Object.hasOwn(source,i)) throw new RangeError('Missing array element');
-        if (rank > 1) yield* iterable(source[i],rank - 1);
-        else yield source[i];
+        if (rank > 1) yield* iterable(source[i],cursor,rank - 1);
+        else {
+          // Box identities belong to individual slots, even for equal JS
+          // values. Read each slot at enumeration time, including in matrices.
+          if (cursor && Array.isArray(source)) cursor.boxedType = boxedAt(source,i);
+          yield source[i];
+        }
       }
     } else {
-      // Respect the same member boundary for pattern-based enumerators as for
-      // ordinary calls. Never consult a host object's JS iteration protocol.
-      const iterator = member(source,'GetEnumerator').get()();
-      try {
-        while (member(iterator,'MoveNext').get()()) yield member(iterator,'Current').get();
-      } finally {
-        const cleanup = member(iterator,'Dispose',{optional:true});
-        if (cleanup) cleanup.get()();
+      yield* enumerated(source,cursor);
+    }
+  }
+
+  function* iterationScopes(node, source, locals, sourceType) {
+    const element = itemType(sourceType) ?? (typeof source === 'string' ? 'char' :
+      itemType(source?.[Symbol.for('csharp.arrayType')]));
+    if (node.type === 'var' && !node.names && element) node = {...node,type:element};
+    if (node.modifier && (!Array.isArray(source) || listStates.has(source) || source[Symbol.for('csharp.dimensions')]))
+      throw new TypeError('Expected single-dimensional array for reference iteration');
+    const cursor = !node.names && ['object','dynamic','var'].includes(simple(node.type)) ? {} : undefined;
+    for (let value of node.modifier ? Array.prototype.keys.call(source) : iterable(source,cursor)) {
+      const iteration = scope(locals);
+      if (source instanceof Map && !node.names) value = {Key:value[0],Value:value[1]};
+      if (node.modifier) alias(node,member(source,value,{index:true}),iteration);
+      else {
+        const cell = bind(node,value,iteration,element);
+        if (cursor) cell.boxedType = cursor.boxedType ?? element;
       }
+      yield iteration;
     }
   }
 
@@ -165,17 +201,7 @@ export function statements(p) {
     if (node.awaited) throw new Error('Async enumeration is unavailable');
     const hint = {};
     const source = evaluate(node.source,locals,undefined,hint);
-    if (node.type === 'var' && !node.names) {
-      const element = itemType(hint.type) ?? itemType(source?.[Symbol.for('csharp.arrayType')]);
-      if (element) node = {...node,type:element};
-    }
-    if (node.modifier && (!Array.isArray(source) || listStates.has(source) || source[Symbol.for('csharp.dimensions')]))
-      throw new TypeError('Expected single-dimensional array for reference iteration');
-    for (let value of node.modifier ? Array.prototype.keys.call(source) : iterable(source)) {
-      const iteration = scope(locals);
-      if (source instanceof Map && !node.names) value = {Key:value[0],Value:value[1]};
-      if (node.modifier) alias(node,member(source,value,{index:true}),iteration);
-      else bind(node,value,iteration);
+    for (const iteration of iterationScopes(node,source,locals,hint.type)) {
       const result = yield* execute(node.body,iteration);
       if (result?.label && result.label !== node.label) return result;
       if (result?.flow === 'break') break;
@@ -273,7 +299,7 @@ export function statements(p) {
           return {reference:p.reference(node.expr.arg,locals,locals.referenceResult.readonly)};
         const hint = {};
         const value = node.expr ? evaluate(node.expr,locals,locals.result,hint) : undefined;
-        return {value,type:hint.type};
+        return {value,type:hint.type,boxedType:hint.boxedType};
       }
       case 'if': {
         const branch = condition(node.test,locals) ? node.yes : node.no;
@@ -328,5 +354,5 @@ export function statements(p) {
     return step.value;
   }
 
-  return {statement, execute, bind, localFunction, acquire, dispose, iterable,prepareDeconstruction:prepare};
+  return {statement, execute, bind, localFunction, acquire, dispose, iterable, iterationScopes,prepareDeconstruction:prepare};
 }

@@ -1,7 +1,66 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CSharpInterpreter, isReference, createRectangularArray, arrayDimensions,
+import { CSharpInterpreter, createReference, isReference, createRectangularArray, arrayDimensions,
   createDecimal, decimalText, isDecimal } from '../src/index.js';
+
+test('boxed characters and one-character strings keep distinct is and as behavior',t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Probe {
+      bool Character() {
+        object c = 'x';
+        return c is System.Char && c is not string && c is System.ValueType &&
+          (c as string) == null && (c as char?) == 'x';
+      }
+      bool Text() {
+        object s = "x";
+        return s is string && s is not char && s is not ValueType &&
+          (s as System.String) == "x" && (s as char?) == null;
+      }
+      bool Assigned() {
+        object c = "x";
+        c = 'x';
+        if (c is string || c is not char) return false;
+        c = "x";
+        return c is string && (c as System.Nullable<System.Char>) == null;
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  for (const method of ['Character','Text','Assigned']) assert.equal(instance.invoke(method),true,method);
+});
+
+test('is and as compare boxed integral widths including nullable and native aliases',t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Probe {
+      bool Widths() {
+        object a = 1;
+        object b = 1L;
+        return a is int && a is not long && b is long && b is not int &&
+          (a as int?) == 1 && (a as long?) == null && (b as long?) == 1 && (b as int?) == null;
+      }
+      bool Nullable() {
+        System.Nullable<System.Int64> n = 1L;
+        object boxed = n;
+        return boxed is System.ValueType && boxed is long && boxed is not int &&
+          (boxed as Nullable<long>) == 1L && (boxed as System.Nullable<int>) == null;
+      }
+      bool Native() {
+        object n = (nint)1;
+        object u = (nuint)1;
+        return n is System.IntPtr && n is not long && (n as IntPtr?) == 1 &&
+          u is System.UIntPtr && u is not int && (u as UIntPtr?) == 1;
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  for (const method of ['Widths','Nullable','Native']) assert.equal(instance.invoke(method),true,method);
+});
+
+test('untyped host scalars remain valid for compatible host reference cells',()=>{
+  assert.equal(createReference('char','x').get(),'x');
+  assert.equal(createReference('string','x').get(),'x');
+  assert.equal(createReference('int',1).get(),1);
+  assert.equal(createReference('long',1).get(),1);
+  assert.throws(()=>createReference('char','xy'),/Expected a value/);
+});
 
 test('decimal host wrappers preserve precision through mixed operands and write-through updates', t=>{
   const box = {}, writes = [];

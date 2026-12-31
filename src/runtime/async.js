@@ -1,8 +1,8 @@
 import { locatedGenerator } from './locations.js';
 import { iteratorFrames, iteratorRunner } from './iterator.js';
 import { Thrown } from './errors.js';
-import { simple } from './types.js';
-import { preserveTask, taskValue } from './tasks.js';
+import { simple, typeArguments } from './types.js';
+import { preserveTask, resultBoxes, taskValue } from './tasks.js';
 import { referenceArgument } from './references.js';
 
 // Only branches that can suspend require a continuation. Ordinary subtrees
@@ -20,6 +20,7 @@ function asynchronous(node) {
 
 const literal = (value,numericType,constant = false) => ({kind:'literal',value,numericType,constant});
 const taskResult = name => /^(?:System\.Threading\.Tasks\.)?(?:Value)?Task<(.+)>$/.exec(name)?.[1];
+const boxes = type => ['object','dynamic'].includes(simple(type));
 
 // A host promise or custom awaiter may never complete. One listener per
 // instance releases all outstanding waits when the host disposes the script.
@@ -140,7 +141,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
     // Expose branded arguments only when no suspension remains before the call.
     for (const {i,ref,modifier,implicit} of references) {
       const write = modifier === 'in' ? ()=>{ throw new TypeError('Read-only argument'); } : ref.set;
-      const location = referenceArgument(ref.type ?? 'var',modifier,ref.get,write,p.signal);
+      const location = referenceArgument(ref.type ?? 'var',modifier,ref.get,write,p.signal,ref);
       if (implicit) hints[i].location = location;
       else args[i] = location;
     }
@@ -149,7 +150,11 @@ export function asyncBody(p, body, locals, enumerating = false) {
   }
 
   function* awaitValue(value,context = {}) {
-    if (value instanceof Promise) return taskValue(yield value);
+    if (value instanceof Promise) {
+      const result = taskValue(yield value);
+      context.boxedType = resultBoxes.get(value);
+      return result;
+    }
     const getAwaiter = p.member(value,'GetAwaiter',{call:true,optional:true})?.get();
     if (typeof getAwaiter !== 'function') throw new TypeError('Expected task or awaitable');
     const awaiter = getAwaiter();
@@ -208,7 +213,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
       case 'is': {
         const operand = yield* snapshot(node.arg);
         context.type = 'bool';
-        return p.match(node.pattern,operand.value,frame,operand.boxedType ?? operand.numericType);
+        return p.match(node.pattern,operand.value,frame,operand.boxedType ?? operand.numericType,operand.numericType);
       }
       case 'cast':
         reduced.arg = yield* snapshot(node.arg,node.name);
@@ -234,6 +239,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
         const left = reduced.left.value;
         if (node.op === '??' && left != null) {
           context.type = reduced.left.numericType?.replace(/\?$/,'');
+          context.boxedType = reduced.left.boxedType;
           return left;
         }
         if (node.op === '??') return yield* expression(node.right,frame,type,context);
@@ -256,15 +262,21 @@ export function asyncBody(p, body, locals, enumerating = false) {
         if (!ref.set) throw new Error('Invalid assignment');
         let value;
         if (node.op !== '=') value = ref.get();
-        if (node.op === '??=' && value != null) return value;
+        if (node.op === '??=' && value != null) {
+          context.type = ref.type;
+          context.boxedType = ref.boxedType;
+          return value;
+        }
         const rhs = yield* snapshot(node.right,ref.type);
         context.type = ref.type;
         if (node.op === '=' || node.op === '??=') {
           value = rhs.value;
-          if (['object','dynamic'].includes(simple(ref.type)))
+          ref.set(value,rhs.numericType,rhs.boxedType);
+          if (boxes(ref.type))
             context.boxedType = ref.boxedType = rhs.boxedType ?? rhs.numericType;
+          return value;
         }
-        else value = evaluate({kind:'binary',op:node.op.slice(0,-1),
+        value = evaluate({kind:'binary',op:node.op.slice(0,-1),
           left:literal(value,ref.type),right:rhs},frame);
         ref.set(value);
         return value;
@@ -332,7 +344,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
         const value = yield* expression(node.arg,frame,undefined,hint);
         for (const arm of node.arms) {
           const inner = scope(frame);
-          if (p.match(arm.pattern,value,inner,hint.boxedType ?? hint.type) && (!arm.guard || (yield* condition(arm.guard,inner))))
+          if (p.match(arm.pattern,value,inner,hint.boxedType ?? hint.type,hint.type) && (!arm.guard || (yield* condition(arm.guard,inner))))
             return yield* expression(arm.expr,inner,type,context);
         }
         throw new Thrown({Message:'No matching switch arm',Name:'SwitchExpressionException'});
@@ -400,20 +412,25 @@ export function asyncBody(p, body, locals, enumerating = false) {
         const hint = {};
         const value = yield* expression(node.init,frame,node.type,hint);
         const type = node.type === 'var' && hint.type ? hint.type : node.type;
-        const cell = p.bind({...node,type},value,frame);
-        if (cell && ['object','dynamic'].includes(simple(type))) cell.boxedType = hint.boxedType ?? hint.type;
+        const cell = p.bind({...node,type},value,frame,hint.type);
+        if (cell && boxes(type)) cell.boxedType = hint.boxedType ?? hint.type;
         break;
       }
       case 'expr': yield* run(node.expr); break;
       case 'expressions':
         for (const item of node.items) yield* run(item);
         break;
-      case 'return': return {value:yield* expression(node.expr,frame,taskResult(frame.result))};
+      case 'return': {
+        const hint = {};
+        const value = yield* expression(node.expr,frame,taskResult(frame.result),hint);
+        return {value,type:hint.type,boxedType:hint.boxedType};
+      }
       case 'yield': {
         if (!node.expr) return {flow:'stop'};
         const hint = {};
         const value = yield* expression(node.expr,frame,frame.yields,hint);
-        yield {[yielded]:true,value:p.implicit(value,frame.yields,hint.type,false)};
+        yield {[yielded]:true,value:p.implicit(value,frame.yields,hint.type,false),
+          boxedType:boxes(frame.yields) ? hint.boxedType ?? hint.type : undefined};
         break;
       }
       case 'throw': throw new Thrown(yield* run(node.expr));
@@ -437,16 +454,23 @@ export function asyncBody(p, body, locals, enumerating = false) {
         break;
       }
       case 'foreach': {
-        const source = yield* run(node.source);
+        const hint = {};
+        const source = yield* expression(node.source,frame,undefined,hint);
         if (node.awaited) {
           const it = p.member(source,'GetAsyncEnumerator',{call:true}).get()();
+          const element = simple(hint.type) === 'IAsyncEnumerable' ? typeArguments(hint.type)[0] : undefined;
           try {
             for (;;) {
               const next = yield* awaitValue(p.member(it,'MoveNextAsync',{call:true}).get()());
               if (typeof next !== 'boolean') throw new TypeError('Expected boolean from MoveNextAsync');
               if (!next) break;
               const inner = scope(frame);
-              p.bind(node,p.member(it,'Current').get(),inner);
+              const current = p.member(it,'Current');
+              const value = current.get();
+              const declared = element ?? current.type;
+              const type = node.type === 'var' && declared ? declared : node.type;
+              const cell = p.bind({...node,type},value,inner,declared);
+              if (cell && boxes(type)) cell.boxedType = resultBoxes.get(it) ?? current.boxedType ?? declared;
               const result = yield* execute(node.body,inner);
               if (result?.label && result.label !== node.label) return result;
               if (result?.flow === 'break') break;
@@ -458,10 +482,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
           }
           break;
         }
-        for (let value of p.iterable(source)) {
-          const inner = scope(frame);
-          if (source instanceof Map && !node.names) value = {Key:value[0],Value:value[1]};
-          p.bind(node,value,inner);
+        for (const inner of p.iterationScopes(node,source,frame,hint.type)) {
           const result = yield* execute(node.body,inner);
           if (result?.label && result.label !== node.label) return result;
           if (result?.flow === 'break') break;
@@ -480,7 +501,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
               if (label.fallback) fallback = section;
               else if (!defaultOnly) {
                 const inner = scope(frame);
-                if (p.match(label.pattern,value,inner,hint.boxedType ?? hint.type) && (!label.guard || (yield* condition(label.guard,inner)))) {
+                if (p.match(label.pattern,value,inner,hint.boxedType ?? hint.type,hint.type) && (!label.guard || (yield* condition(label.guard,inner)))) {
                   selected = {body:section.body,inner};
                   break search;
                 }
@@ -549,18 +570,24 @@ export function asyncBody(p, body, locals, enumerating = false) {
       try {
         const step = await resumeIterator(() => drive(iterator,method));
         current = step.done ? undefined : step.value.value;
+        if (step.value?.boxedType) resultBoxes.set(enumerator,step.value.boxedType);
+        else resultBoxes.delete(enumerator);
         return !step.done;
       } finally { busy = false; }
     }
-    return Object.freeze({
+    const enumerator = Object.freeze({
       get Current() { return current; },
       MoveNextAsync: () => advance('next'),
       DisposeAsync: () => advance('return')
     });
+    return enumerator;
   }
-  const nested = ['Task','ValueTask'].includes(simple(taskResult(locals.result)));
-  const task = drive(execute(body,locals)).then(step =>
-    nested ? preserveTask(step.value?.value) : step.value?.value);
+  const resultType = taskResult(locals.result);
+  const nested = ['Task','ValueTask'].includes(simple(resultType));
+  const task = drive(execute(body,locals)).then(({value:result}) => {
+    if (boxes(resultType) && result) resultBoxes.set(task,result.boxedType ?? result.type);
+    return nested ? preserveTask(result?.value) : result?.value;
+  });
   task.catch(() => {});
   return task;
 }

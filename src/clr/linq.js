@@ -8,6 +8,8 @@ import { equality } from './linq-equality.js';
 import { linqOperators } from './linq-operators.js';
 import { keyedAggregates } from './linq-keyed.js';
 import { pairTypes } from './key-value-pair.js';
+import { boxedAt, markBox } from '../runtime/boxing.js';
+import { withCallContext } from '../runtime/host.js';
 
 const identity = item => item;
 const ordering = new WeakMap();
@@ -75,17 +77,18 @@ function compareOrdered(x,y,compare) {
   return delta;
 }
 
-function* sorted(order, tick) {
+function* sorted(order, tick, box) {
   const clauses = [];
   for (let clause = order; clause; clause = clause.previous) {
     tick();
     clauses.push(clause);
   }
   clauses.reverse();
-  const rows = Array.from(order.source(), item => ({ item, keys: [] }));
-  for (const { selector, compare } of clauses) {
+  const rows = Array.from(order.source(box), item => ({ item, type:box.type, keys: [] }));
+  for (const { selector, compare, input } of clauses) {
     for (const row of rows) {
       tick();
+      input.type = row.type;
       row.keys.push(orderingKey(selector(row.item),compare));
     }
   }
@@ -100,13 +103,20 @@ function* sorted(order, tick) {
     }
     return 0;
   });
-  for (const row of rows) yield row.item;
+  for (const row of rows) {
+    box.type = row.type;
+    yield row.item;
+  }
 }
 
-function* flatten(value, tick, rank) {
+function* flatten(value, tick, rank, box) {
+  let index = 0;
   for (const item of iterate(value, tick)) {
-    if (rank > 1) yield* flatten(item, tick, rank - 1);
-    else yield normalized(item);
+    if (rank > 1) yield* flatten(item, tick, rank - 1, box);
+    else {
+      if (box && Array.isArray(value)) box.type = boxedAt(value,index++);
+      yield normalized(item);
+    }
   }
 }
 
@@ -129,6 +139,7 @@ export function linq(runtime) {
     };
   }
   const elementTypes = new WeakMap();
+  const boxedQueries = new WeakMap();
   const lookups = new WeakMap();
   function index(target,key) {
     const lookup = lookups.get(target);
@@ -136,19 +147,26 @@ export function linq(runtime) {
   }
   // Reading T copies value types. Preserve the declared source type so boxed
   // values in object and interface sequences can keep their reference identity.
-  function* values(source, element = elementTypes.get(source) ?? sequenceElement(source)) {
+  function* values(source, element = elementTypes.get(source) ?? sequenceElement(source), box) {
     const rank = source[Symbol.for('csharp.dimensions')]?.length ?? 1;
-    for (const item of flatten(source,tick,rank)) {
+    if (box) {
+      box.type = undefined;
+      source = boxedQueries.get(source)?.(box) ?? source;
+    }
+    for (const item of flatten(source,tick,rank,box)) {
+      if (box) box.type ??= element;
       if (source instanceof Map) yield {Key:copyValue(item.Key), Value:copyValue(item.Value)};
       else yield copyValue(item,element);
     }
   }
-  function group(items, selector, canonical, element, project = identity, skipNullKeys = false,
+  function group(source, selector, canonical, element, project = identity, skipNullKeys = false,
     keyType = selectorType(selector,element), groupType = selectorType(project,element)) {
     const groups = new Map();
-    selector = typedLambda(selector,element);
-    project = typedLambda(project,element);
-    for (const item of items) {
+    const box = {};
+    const preserve = project === identity || Object.getOwnPropertyDescriptor(project,resultType)?.value === 'identity';
+    selector = typedLambda(selector,{declared:element,box});
+    project = typedLambda(project,{declared:element,box});
+    for (const item of source(box)) {
       const selected = normalized(selector(item));
       if (skipNullKeys && selected == null) continue;
       const key = canonical(copyValue(selected,keyType));
@@ -158,7 +176,9 @@ export function linq(runtime) {
         if (groupType) elementTypes.set(members,groupType);
         groups.set(key,members);
       }
-      groups.get(key).push(project === identity ? item : copyValue(project(item),groupType));
+      const members = groups.get(key);
+      members.push(project === identity ? item : copyValue(project(item),groupType));
+      if (preserve && box.type !== groupType) markBox(members,members.length-1,box.type);
     }
     for (const members of groups.values()) {
       if (!skipNullKeys && keyType && groupType) {
@@ -178,8 +198,10 @@ export function linq(runtime) {
   }
   function query(factory) {
     const external = capture?.() ?? resume;
-    return deferred(() => {
-      const source = factory();
+    // Keep runtime types on the enumerator, never on a primitive or on the
+    // shared query. Independent enumerations can interleave and see mutations.
+    const create = box => deferred(() => {
+      const source = factory(box ?? {});
       const step = fn => running?.() ? resume(fn) : external(fn);
       return {
         next: () => step(() => source.next()),
@@ -187,6 +209,9 @@ export function linq(runtime) {
         [Symbol.iterator]() { return this; }
       };
     });
+    const result = create();
+    if (factory.length) boxedQueries.set(result,create);
+    return result;
   }
   function member(value, key, context = {}) {
     if (value === Enumerable) {
@@ -218,7 +243,9 @@ export function linq(runtime) {
       if (key === 'Contains') return read(key => lookup.find(key) !== undefined);
     }
     const call = {...context};
-    const ref = generic.member(value,key,context) ?? method(methods(value,call),key);
+    const builtin = generic.member(value,key,context);
+    const ref = builtin ?? method(methods(value,call),key);
+    if (!builtin && ref && elementResults.has(key)) trackResult(ref.get(),call);
     if (ref && extensions.has(key)) ref.result = hints => {
       call.innerType = hints[0]?.type;
       call.seedType = hints[1]?.type;
@@ -243,7 +270,7 @@ export function linq(runtime) {
     const type = context.types?.[0];
     const sourceType = elementTypes.get(value) ?? sequenceElement(value,context.receiverType);
     const element = type ?? sourceType;
-    const items = () => values(value,sourceType ?? type);
+    const items = box => values(value,sourceType ?? type,box);
     const fallbackValue = () => element ? defaultValue(element) : null;
 
     function grouping(eager,selector,args) {
@@ -261,7 +288,7 @@ export function linq(runtime) {
       const keyType = context.types?.[1] ?? selectorType(selector,element);
       const groupType = args.length ? context.types?.[2] ?? selectorType(project,element) : element;
       const groupingType = keyType && groupType && 'IGrouping<' + keyType + ',' + groupType + '>';
-      const build = canonical => group(items(),selector,canonical,element,project,false,keyType,groupType);
+      const build = canonical => group(items,selector,canonical,element,project,false,keyType,groupType);
       if (eager) {
         const canonical = compare.keys();
         const groups = build(canonical);
@@ -291,18 +318,22 @@ export function linq(runtime) {
 
     function order(selector, descending, comparer, previous) {
       const compare = orderingComparer(comparer);
-      const clause = { source: previous?.source ?? items, selector:typedLambda(selector,element), descending, previous, compare };
-      const result = query(() => sorted(clause, tick));
+      const input = {};
+      const clause = { source: previous?.source ?? items, input,
+        selector:typedLambda(selector,{declared:element,box:input}), descending, previous, compare };
+      const result = query(box => sorted(clause, tick,box));
       ordering.set(result, clause);
       return typed(result,element);
     }
 
     function transform(callback, filter, outputType = filter ? element : undefined) {
       if (callback == null) throw error('ArgumentNullException','Missing sequence callback');
-      const invoke = typedLambda(callback,element,'int');
-      return typed(query(function* () {
+      const preserve = filter || Object.getOwnPropertyDescriptor(callback,resultType)?.value === 'identity';
+      return typed(query(function* (box) {
+        const input = preserve ? box : {};
+        const invoke = typedLambda(callback,{declared:element,box:input},'int');
         let index = 0;
-        for (const item of items()) {
+        for (const item of items(input)) {
           const output = callback.length > 1 ? invoke(item, index) : invoke(item);
           if (!filter || output) yield filter ? item : output;
           index++;
@@ -310,10 +341,36 @@ export function linq(runtime) {
       }),outputType);
     }
 
+    function cast(filter) {
+      const target = underlying(type);
+      return typed(query(function* (box) {
+        for (const item of values(value,sourceType,box)) {
+          if (item == null) {
+            if (filter) continue;
+            if (type && target === type && (defaultValue(type) != null ||
+                ['struct','enum'].includes(lookupType?.(type)?.kind)))
+              throw error('NullReferenceException','Cannot unbox null as ' + type);
+          } else if (!isType(item,target,underlying(box.type))) {
+            if (filter) continue;
+            throw error('InvalidCastException','Invalid cast to ' + type);
+          }
+          yield copyValue(item,type);
+        }
+      }),type);
+    }
+
+    function* matching(predicate) {
+      const box = {};
+      const test = predicate && typedLambda(predicate,{declared:element,box});
+      for (const item of items(box)) {
+        if (!test || test(item)) yield {item,type:box.type};
+      }
+    }
+
     function find(predicate, fallback, strict, last = false) {
       let found = false;
-      for (const item of items()) {
-        if (predicate && !predicate(item)) continue;
+      for (const {item,type} of matching(predicate)) {
+        if (context.result) context.result.boxedType = type;
         if (!last) return item;
         fallback = item;
         found = true;
@@ -324,7 +381,11 @@ export function linq(runtime) {
 
     function elementAt(index, strict) {
       if (!Number.isSafeInteger(index)) throw new TypeError('Expected integer index');
-      if (index >= 0) for (const item of items()) if (index-- === 0) return item;
+      const box = {};
+      if (index >= 0) for (const item of items(box)) if (index-- === 0) {
+        if (context.result) context.result.boxedType = box.type;
+        return item;
+      }
       if (strict) throw error('ArgumentOutOfRangeException','Index out of range');
       return fallbackValue();
     }
@@ -372,10 +433,10 @@ export function linq(runtime) {
     function except(other,comparer) {
       if (other == null) throw error('ArgumentNullException','Missing second sequence');
       const comparison = equality(comparer,runtime);
-      return typed(query(function* () {
+      return typed(query(function* (box) {
         const canonical = comparison.keys(), seen = new Set();
         for (const item of values(other,element)) seen.add(canonical(item));
-        for (const item of items()) {
+        for (const item of items(box)) {
           const key = canonical(item);
           if (seen.has(key)) continue;
           seen.add(key);
@@ -396,7 +457,7 @@ export function linq(runtime) {
       const grouped = mode === 'group', reversed = mode === 'right';
       // A right join enumerates the right sequence first, buffering the left.
       // The result selector still receives the original argument order.
-      const innerItems = () => values(inner,innerType);
+      const innerItems = box => values(inner,innerType,box);
       const [drive,buffer,key,bufferKey,driveType,bufferType] = reversed
         ? [innerItems,items,innerKey,outerKey,innerType,element]
         : [items,innerItems,outerKey,innerKey,element,innerType];
@@ -410,7 +471,7 @@ export function linq(runtime) {
         for (const item of drive()) {
           // Don't start the inner iterator until an outer item exists. An
           // ordinary join can stop immediately when there are no usable keys.
-          groups ??= group(buffer(),bufferKey,canonical,bufferType,identity,true,context.types?.[2]);
+          groups ??= group(buffer,bufferKey,canonical,bufferType,identity,true,context.types?.[2]);
           if (mode === 'inner' && !groups.size) return;
           const matches = groups.get(canonical(normalized(select(item)),false)) ?? empty;
           if (grouped) yield project(item, matches);
@@ -427,18 +488,20 @@ export function linq(runtime) {
       ...keyedAggregates({runtime,context,items,element,query,typed,selectorType,normalized,
         pair:generic.classes.KeyValuePair}),
       ...linqOperators({items,values,query,typed,element,fallbackValue,callTypes:context.types,
-        seedType:()=>context.innerType,copyValue,typedLambda,keySet,orderingComparer,orderingKey,compareOrdered}),
+        matching,resultBox:()=>context.result,seedType:()=>context.innerType,copyValue,typedLambda,keySet,orderingComparer,orderingKey,compareOrdered}),
       Any(predicate) {
-        for (const item of items()) if (!predicate || predicate(item)) return true;
+        for (const _ of matching(predicate)) return true;
         return false;
       },
       All(predicate) {
-        for (const item of items()) if (!predicate(item)) return false;
+        const box = {};
+        const test = typedLambda(predicate,{declared:element,box});
+        for (const item of items(box)) if (!test(item)) return false;
         return true;
       },
       Count(predicate) {
         let count = 0;
-        for (const item of items()) if (!predicate || predicate(item)) count++;
+        for (const _ of matching(predicate)) count++;
         return count;
       },
       Contains(other,comparer) {
@@ -453,9 +516,9 @@ export function linq(runtime) {
       ElementAtOrDefault: index => elementAt(index,false),
       DefaultIfEmpty(fallback = fallbackValue()) {
         const snapshot = copyValue(fallback,element);
-        return typed(query(function* () {
+        return typed(query(function* (box) {
           let empty = true;
-          for (const item of items()) {
+          for (const item of items(box)) {
             empty = false;
             yield item;
           }
@@ -468,15 +531,18 @@ export function linq(runtime) {
         find(predicate, fallback, false, true) : find(undefined, predicate ?? fallback, false, true),
       Where: predicate => transform(predicate, true),
       Select: selector => transform(selector, false,context.types?.[1] ?? selectorType(selector,element)),
-      SelectMany(selector, project = (_, item) => item) {
+      SelectMany(selector, project) {
         const select = typedLambda(selector,element,'int');
-        return query(function* () {
+        return query(function* (box) {
           let i = 0;
           for (const item of items()) {
             const inner = selector.length > 1 ? select(item, i) : select(item);
             const innerType = context.types?.[1] ?? elementTypes.get(inner) ?? sequenceElement(inner);
-            const combine = typedLambda(project,element,innerType);
-            for (const child of values(inner)) yield combine(item, child);
+            if (project === undefined) yield* values(inner,innerType,box);
+            else {
+              const combine = typedLambda(project,element,innerType);
+              for (const child of values(inner,innerType)) yield combine(item, child);
+            }
             i++;
           }
         });
@@ -491,13 +557,8 @@ export function linq(runtime) {
       OrderByDescending: (selector, comparer) => order(selector, true, comparer),
       ThenBy: (selector, comparer) => order(selector, false, comparer, ordering.get(value)),
       ThenByDescending: (selector, comparer) => order(selector, true, comparer, ordering.get(value)),
-      OfType: () => transform(item => item != null && isType(item, type), true),
-      Cast: () => transform(item => {
-        if (item == null && type && (defaultValue(type) != null || ['struct','enum'].includes(lookupType?.(type)?.kind)))
-          throw error('NullReferenceException','Cannot unbox null as ' + type);
-        if (item != null && !isType(item, type)) throw error('InvalidCastException','Invalid cast to ' + type);
-        return item;
-      }, false,type),
+      OfType: () => cast(true),
+      Cast: () => cast(false),
       GroupBy: (selector,...args) => grouping(false,selector,args),
       ToLookup: (selector,...args) => grouping(true,selector,args),
       Skip(count) {
@@ -506,10 +567,10 @@ export function linq(runtime) {
       },
       Take(count) {
         if (!Number.isSafeInteger(count)) throw new TypeError('Invalid count');
-        return typed(query(function* () {
+        return typed(query(function* (box) {
           if (count <= 0) return;
           let remaining = count;
-          for (const item of items()) {
+          for (const item of items(box)) {
             yield item;
             if (--remaining === 0) break;
           }
@@ -517,9 +578,9 @@ export function linq(runtime) {
       },
       Distinct: comparer => except([],comparer),
       Except: except,
-      Concat: other => typed(query(function* () {
-        yield* items();
-        yield* values(other,element);
+      Concat: other => typed(query(function* (box) {
+        yield* items(box);
+        yield* values(other,element,box);
       }),element),
       Sum: selector => aggregate('Sum', selector),
       Average: selector => aggregate('Average', selector),
@@ -546,11 +607,28 @@ export function linq(runtime) {
         return typed(result, element);
       },
       ToList() {
-        const result = list(items());
+        const box = {}, types = [];
+        function* collect() {
+          for (const item of items(box)) {
+            if (box.type !== element) types.push([index,box.type]);
+            index++;
+            yield item;
+          }
+        }
+        let index = 0;
+        const result = list(collect());
+        for (const [i,type] of types) markBox(result,i,type);
         if (element) Object.defineProperty(result,listElementType,{value:element});
         return result;
       },
-      ToArray: () => typed(Array.from(items()),element)
+      ToArray() {
+        const result = [], box = {};
+        for (const item of items(box)) {
+          result.push(item);
+          if (box.type !== element) markBox(result,result.length-1,box.type);
+        }
+        return typed(result,element);
+      }
     };
   }
 
@@ -581,12 +659,23 @@ export function linq(runtime) {
     Repeat: (value,count) => repeat(value,count)
   };
   // Qualified calls and using static share the extension implementations.
+  const elementResults = new Set(['First','FirstOrDefault','Last','LastOrDefault',
+    'Single','SingleOrDefault','ElementAt','ElementAtOrDefault']);
+  function trackResult(fn,context) {
+    return withCallContext(fn,(result,hints,...args)=>{
+      const previous = context.result;
+      context.result = result;
+      try { return fn(...args); }
+      finally { context.result = previous; }
+    });
+  }
   function staticMethod(key,context) {
-    return (source,...args) => {
+    const fn = (source,...args) => {
       if (source == null) throw error('ArgumentNullException','Missing sequence');
       if (!isSequence(source)) throw new TypeError('Expected a sequence');
       return methods(source,context)[key](...args);
     };
+    return elementResults.has(key) ? trackResult(fn,context) : fn;
   }
   const extensions = new Set(Object.keys(methods([],{})));
   for (const key of extensions) Enumerable[key] = staticMethod(key,{});

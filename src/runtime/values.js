@@ -18,7 +18,9 @@ export function scriptValues(objects,lookupType,coerce,tick) {
     const fields = new Map();
     for (const [field,ref] of source.fields) {
       tick();
-      fields.set(field,ref.fork ? ref.fork() : cell(copyValue(ref.get(),field.type,depth+1),field.type,coerce));
+      const copy = ref.fork ? ref.fork() : cell(copyValue(ref.get(),field.type,depth+1),field.type,coerce);
+      if (!ref.fork && ref.boxedType) copy.boxedType = ref.boxedType;
+      fields.set(field,copy);
     }
     objects.set(receiver,{receiver,fields,chain:source.chain,methods:new Map(),static:false,initializing:false});
     return receiver;

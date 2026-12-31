@@ -6,6 +6,81 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('foreach and local copies retain the boxed types of equal scalar values', () => {
+  const instance = script(`
+    string Names() {
+      object[] items = { 1, 1U, 1L, 'r', "r", null, 2f, 2d };
+      string result = "";
+      foreach (var item in items) {
+        var copy = item;
+        if (copy != null) result += copy.GetType().Name + "/";
+      }
+      return result;
+    }
+    string Kinds() {
+      object[] items = [1, 1U, 1L, 'r', "r", null, 2f, 2d];
+      string result = "";
+      foreach (object item in items)
+        result += item switch {
+          int => "i", long => "l", uint => "u", char => "c", string => "s",
+          float => "f", double => "d", null => "n", _ => "?"
+        };
+      return result;
+    }`);
+  assert.equal(instance.invoke('Names'), 'Int32/UInt32/Int64/Char/String/Single/Double/');
+  assert.equal(instance.invoke('Kinds'), 'iulcsnfd');
+});
+
+test('foreach reads boxed types at the current slot and boxes typed array elements', () => {
+  const instance = script(`
+    string Update() {
+      object[] items = { 3, 3 };
+      string result = "";
+      foreach (var item in items) {
+        result += item.GetType().Name;
+        items[1] = 3UL;
+      }
+      return result;
+    }
+    string Typed() {
+      long[] numbers = { 1, 2 };
+      string result = "";
+      foreach (object item in numbers) result += item.GetType().Name;
+      foreach (object item in "x") result += item.GetType().Name;
+      return result;
+    }`);
+  assert.equal(instance.invoke('Update'), 'Int32UInt64');
+  assert.equal(instance.invoke('Typed'), 'Int64Int64Char');
+});
+
+test('foreach uses per-row metadata when traversing a boxed rectangular array', () => {
+  const instance = script(`
+    string Run() {
+      var matrix = new object[,] { { 1, 1U }, { 1L, 1UL } };
+      string result = "";
+      foreach (var item in matrix) result += item.GetType().Name;
+      return result;
+    }`);
+  assert.equal(instance.invoke('Run'), 'Int32UInt32Int64UInt64');
+});
+
+test('foreach uses boxed List<object> enumerator metadata through read-only views', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Sample {
+      string Run() {
+        var items = new List<object>();
+        items.Add(4);
+        items.Add(4L);
+        string result = "";
+        foreach (var item in items) result += item.GetType().Name;
+        foreach (object item in items.AsReadOnly()) result += item.GetType().Name;
+        return result;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 'Int32Int64Int32Int64');
+});
+
 test('nested and mixed deconstruction evaluates each source once', () => {
   const instance = script(`
     int calls;

@@ -26,5 +26,6 @@
     <Compile Include="../../test/parity/Deconstruction.cs" Link="Deconstruction.cs" />
     <Compile Include="../../test/parity/Dispatch.cs" Link="Dispatch.cs" />
     <Compile Include="../../test/parity/Patterns.cs" Link="Patterns.cs" />
+    <Compile Include="../../test/parity/Boxing.cs" Link="Boxing.cs" />
   </ItemGroup>
 </Project>

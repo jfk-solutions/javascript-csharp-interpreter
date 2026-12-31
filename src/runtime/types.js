@@ -113,9 +113,22 @@ function arrayElementName(name) {
   return aliases.get(short) ?? short;
 }
 
+// A nonempty Nullable<T> boxes as T. Keep this normalization local to
+// matching: declarations and default values still need the nullable type.
+function matchName(type) {
+  const underlying = /^(?:System\.)?Nullable<(.+)>$/.exec(type)?.[1];
+  const name = simple(underlying ?? type);
+  return name === 'IntPtr' ? 'nint' : name === 'UIntPtr' ? 'nuint' : name;
+}
+
+export function scalarBoxType(type) {
+  const name = matchName(type);
+  if (integers.has(name) || floating.has(name) || ['char','bool','string','Guid'].includes(name)) return name;
+}
+
 export function primitiveMatch(value,type,sourceType) {
-  const name = simple(type);
   if (value == null) return false;
+  const name = matchName(type);
   if (isDecimal(value)) return ['object','dynamic','decimal','ValueType'].includes(name);
   const array = /^(.*)\[(,*)\]\??$/.exec(type);
   if (array) {
@@ -131,9 +144,18 @@ export function primitiveMatch(value,type,sourceType) {
     return expected === 'object' && !integers.has(element) && !floating.has(element)
       && !['bool','char','Guid','TimeSpan','DateTime','DateOnly','TimeOnly'].includes(element) && !element.endsWith('?');
   }
-  const source = simple(sourceType);
+  const source = matchName(sourceType);
   if (source === 'Guid' && isGuidString(value)) return ['object','dynamic','Guid','ValueType'].includes(name);
-  if (name === 'Guid' && source === 'string') return false;
+  if (source === 'string' && (name === 'Guid' || name === 'char')) return false;
+  // Char and String both have a JS string representation. Only infer Char
+  // from the length for host values without a declared scalar type.
+  if (source === 'char' && typeof value === 'string')
+    return value.length === 1 && ['object','dynamic','char','ValueType'].includes(name);
+  if (name === 'ValueType') {
+    if (source === 'bool' && typeof value === 'boolean') return true;
+    if ((integers.has(source) || floating.has(source)) &&
+        (typeof value === 'number' || typeof value === 'bigint')) return true;
+  }
   if ((typeof value === 'number' || typeof value === 'bigint') &&
       (integers.has(source) || floating.has(source)) && (integers.has(name) || floating.has(name)))
     return source === name;

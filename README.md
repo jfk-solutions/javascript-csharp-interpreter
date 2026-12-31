@@ -320,7 +320,7 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Collections.Generic`, `System.Linq` | `List<T>`, `LinkedList<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`, `GroupBy`, `ToLookup`, `CountBy`, `AggregateBy`, `LeftJoin` and `RightJoin` |
 | `System.Text`, `System.Globalization` | `StringBuilder`, UTF-8, ASCII and `CultureInfo.InvariantCulture` |
 | `System.Text.Json`, `System.Text.RegularExpressions`, `System.Xml.Linq` | Selected `JsonSerializer` operations, bounded regex matching, splitting and replacement, in-memory `XDocument.Parse` and attribute updates |
-| `System.IO`, `System.Xml.Serialization` | `StringWriter`, `IOException`, `InvalidDataException` and writing script objects with `XmlSerializer.Serialize`. No file access or XML deserialization |
+| `System.IO`, `System.Xml.Serialization` | `StringReader`, `StringWriter`, `IOException`, `InvalidDataException` and writing script objects with `XmlSerializer.Serialize`. No file access or XML deserialization |
 | `System.Net.Http`, `System.Net.NetworkInformation` | Text requests through a host callback and read-only interface snapshots supplied by the host |
 | `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult`, `WhenAll`, `WhenAny` and `TaskCompletionSource<T>` |
 | `System.Timers` | `Timer` with `Elapsed`, `Start`, `Stop`, `AutoReset` and instance cleanup. The `onError` option receives uncaught timer errors. |
@@ -398,6 +398,10 @@ try {
 The callback also receives headers, an optional text body and an abort signal. It can return a promise. A real transport must validate destinations, methods, headers and redirects, apply timeouts and honor cancellation. Each instance allows 32 pending requests. Text bodies are limited to 1,048,576 UTF-16 code units.
 
 For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ id: 'demo', name: 'Virtual', networkInterfaceType: 6, operationalStatus: 1, addresses: ['192.0.2.1'] }]`. The numbers represent Ethernet and Up. Use an empty array for a machine with no adapters. Omitting the option makes discovery throw `PlatformNotSupportedException`.
+
+### Boxed values
+
+The interpreter tracks primitive types in script-created `object[]` and `List<object>` containers. For example, `new object[] { 1, 1L }.OfType<long>().Count()` returns one. Unbox a value to its original type before converting it. For a boxed `long`, use `(int)(long)value`. Host callbacks still receive ordinary JavaScript values. Host-created numbers alone cannot communicate the original integer width.
 
 ### Compatibility limits
 

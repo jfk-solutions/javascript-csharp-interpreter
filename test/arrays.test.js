@@ -3,6 +3,74 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { arrayDimensions, createRectangularArray } from '../src/arrays.js';
 
+test('object array writes, reads and fills preserve the boxed type at each position', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Example {
+      string Run() {
+        object[] a = new object[4];
+        object value = 2L;
+        Array.Fill(a, value);
+        Array.Fill<object>(a, 2U, 1, 2);
+        a.SetValue((short)2, 1);
+        a.SetValue('x', 3);
+        string before = a.GetValue(0).GetType().Name + "/" + a.GetValue(1).GetType().Name
+          + "/" + a.GetValue(2).GetType().Name + "/" + a.GetValue(3).GetType().Name;
+        Array.Clear(a, 0, 3);
+        a.SetValue("x", 3);
+        if (a[0] != null || a[1] != null || a[2] != null) return "clear";
+        return before + "/" + a.GetValue(3).GetType().Name;
+      }
+    }`);
+  assert.equal(script.invoke('Run'), 'Int64/Int16/UInt32/Char/String');
+});
+
+test('object array permutations, resizing and filtering retain equal-valued boxes', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Example {
+      bool Run() {
+        var a = new object[] { 2, 2L, 2U, 2UL };
+        Array.Sort(new[] { 4, 2, 3, 1 }, a);
+        if (a is not [ulong, long, uint, int]) return false;
+        Array.Reverse(a, 1, 3);
+        Array.Resize(ref a, 5);
+        var filtered = Array.FindAll(a, x => x != null);
+        if (filtered is not [ulong, int, uint, long]) return false;
+        if (Array.IndexOf(a, 2U) != 2 || Array.LastIndexOf(a, 2L) != 3) return false;
+        if (Array.Find(a, x => x is long) is not long) return false;
+        var same = Array.ConvertAll<object,object>(filtered, x => x);
+        if (same is not [ulong, int, uint, long]) return false;
+        var promoted = Array.ConvertAll<int,object>(new[] { 2 }, x => (long)x);
+        if (promoted.GetValue(0) is not long) return false;
+        Array.Resize(ref a, 3);
+        return a is [ulong, int, uint] && Array.Find(a, x => true) is ulong
+          && Array.FindLast(a, x => true) is uint;
+      }
+    }`);
+  assert.equal(script.invoke('Run'), true);
+});
+
+test('Array.Copy boxes typed sources and snapshots overlapping rectangular slots', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Example {
+      bool Run() {
+        var src = new short[,] { { 1, 1 }, { 1, 1 } };
+        var a = new object[2, 2];
+        Array.Copy(src, a, 4);
+        a.SetValue(1L, 0, 1);
+        a.SetValue(1UL, 1, 0);
+        Array.Copy(a, 0, a, 1, 3);
+        var b = (object[,])a.Clone();
+        Array.Clear(a);
+        return b.GetValue(0, 0) is short && b.GetValue(0, 1) is short
+          && b.GetValue(1, 0) is long && b.GetValue(1, 1) is ulong;
+      }
+    }`);
+  assert.equal(script.invoke('Run'), true);
+});
+
 test('array searches respect directional windows, empty sequences and typed defaults', () => {
   const script = new CSharpInterpreter().create(`
     using System;

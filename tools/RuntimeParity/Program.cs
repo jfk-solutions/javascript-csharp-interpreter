@@ -17,7 +17,7 @@ object[] fixtures = [
     new DecimalArithmetic(), new DecimalConversions(), new DecimalFormatting(), new UserConversions(),
     new GenericConstraints(), new StructValues(), new ExtensionMembers(), new ConditionalOperators(),
     new NullableOperators(), new QueryExpressions(), new Tuples(), new References(), new Deconstruction(),
-    new Dispatch(), new Patterns()
+    new Dispatch(), new Patterns(), new Boxing()
 ];
 foreach (object fixture in fixtures)
 {
@@ -34,7 +34,8 @@ foreach (object fixture in fixtures)
             else
                 methods.Add(method.Name, Convert.ToString(value, CultureInfo.InvariantCulture));
         }
-        catch (TargetInvocationException e) when (e.InnerException is OverflowException or DivideByZeroException)
+        catch (TargetInvocationException e) when (e.InnerException is OverflowException or DivideByZeroException
+            or InvalidCastException or NullReferenceException)
         {
             methods.Add(method.Name, "throws " + e.InnerException.GetType().Name);
         }

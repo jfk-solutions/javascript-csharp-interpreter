@@ -1,5 +1,8 @@
 import { deferred, integer, isArray, itemAt, method, read } from './sequence.js';
 import { isReference } from '../runtime/references.js';
+import { boxedAt, markBox } from '../runtime/boxing.js';
+import { withCallContext } from '../runtime/host.js';
+import { simple } from '../runtime/types.js';
 import { decimalOp, isDecimal } from '../decimal.js';
 import { stringComparerKey } from './system/strings.js';
 
@@ -28,11 +31,12 @@ function element(value, indices) {
   }
 }
 
-function store(value, index, item) {
+function store(value, index, item, box) {
   if (!Object.hasOwn(value, index)) throw new RangeError('Missing array element');
   if (!Array.isArray(value) && typeof item !== 'number' && typeof item !== 'bigint')
     throw new TypeError('Expected a numeric element');
   value[index] = item;
+  markBox(value, index, box);
 }
 
 function linear(value, dims, offset) {
@@ -48,6 +52,9 @@ function linear(value, dims, offset) {
 function elementType(value) {
   return value[arrayType]?.replace(/\[,*\]\??$/, '');
 }
+
+const boxedElement = type => /^(?:object|dynamic|(?:System\.)?Object)\??$/.test(type);
+const typed = fn => withCallContext((...args) => fn({}, [], ...args), fn);
 
 function typedZero(value) {
   if (Array.isArray(value)) return null;
@@ -89,6 +96,7 @@ export function array(runtime) {
     for (let i = 0; i < length; i++) {
       tick();
       result.push(copyValue(i < source?.length ? itemAt(source, i) : initial, element));
+      if (i < source?.length) markBox(result, i, boxedAt(source, i));
     }
     if (type) Object.defineProperty(result, arrayType, {value: type});
     reference.set(result);
@@ -100,6 +108,7 @@ export function array(runtime) {
       tick();
       const item = itemAt(value, i);
       result.push(rank > 1 ? clone(item, rank - 1, type) : copyValue(item, type));
+      if (rank === 1) markBox(result, i, boxedAt(value, i));
     }
     for (const key of [dimensions, arrayType]) {
       if (Object.hasOwn(value, key)) Object.defineProperty(result, key, {value: value[key]});
@@ -112,7 +121,7 @@ export function array(runtime) {
     return count === undefined ? length - start : integer(count, length - start);
   }
 
-  function find(value, predicate, start, count, reverse = false) {
+  function find(value, predicate, start, count, reverse = false, inspect) {
     const length = vector(value).length;
     if (typeof predicate !== 'function') throw new TypeError('Expected predicate');
     start ??= reverse ? length - 1 : 0;
@@ -124,14 +133,28 @@ export function array(runtime) {
     for (let i = 0; i < count; i++) {
       tick();
       const index = reverse ? start - i : start + i;
-      if (predicate(copyValue(itemAt(value, index), type))) return index;
+      const box = boxedAt(value, index);
+      const test = runtime.typedLambda?.(predicate, box ?? type) ?? predicate;
+      const item = copyValue(itemAt(value, index), type);
+      if (inspect ? inspect(test, item, box) : test(item)) return index;
     }
     return -1;
   }
 
-  function matches(value, predicate, reverse) {
+  function indexOf(reverse) {
+    return typed((context, hints, value, item, start, count) => {
+      const expected = hints[1]?.boxedType ?? hints[1]?.type;
+      return find(value, valueEquals, start, count, reverse, (equals, current, box) =>
+        (!box || !expected || boxedElement(expected) || simple(box) === simple(expected)) &&
+        equals(current, item));
+    });
+  }
+
+  function matches(value, predicate, reverse, context) {
     const index = find(value, predicate, undefined, undefined, reverse);
     const type = elementType(value);
+    context.type = type;
+    if (index >= 0) context.boxedType = boxedAt(value, index);
     if (index >= 0) return copyValue(itemAt(value, index), type);
     return type ? defaultValue(type) : typedZero(value);
   }
@@ -162,7 +185,8 @@ export function array(runtime) {
     const rows = [];
     for (let i = start; i < start + n; i++) {
       tick();
-      rows.push({ key: itemAt(keys, i), item: items && itemAt(items, i) });
+      rows.push({ key: itemAt(keys, i), keyBox: boxedAt(keys, i),
+        item: items && itemAt(items, i), itemBox: items && boxedAt(items, i) });
     }
     rows.sort((a, b) => {
       tick();
@@ -170,8 +194,8 @@ export function array(runtime) {
     });
     for (let i = 0; i < n; i++) {
       tick();
-      store(keys, start + i, rows[i].key);
-      if (items) store(items, start + i, rows[i].item);
+      store(keys, start + i, rows[i].key, rows[i].keyBox);
+      if (items) store(items, start + i, rows[i].item, rows[i].itemBox);
     }
   }
 
@@ -211,14 +235,18 @@ export function array(runtime) {
     // Snapshot the source slice so overlapping copies work in both directions.
     const items = [];
     const type = elementType(source);
+    const boxes = boxedElement(elementType(target)) ? [] : undefined;
     for (let i = 0; i < length; i++) {
       tick();
       const { value, index } = linear(source, from, start + i);
       items.push(copyValue(itemAt(value, index), type));
+      // Copy the type before overwriting overlapping cells, even when two
+      // boxed numeric values have identical JavaScript representations.
+      if (boxes) boxes.push(boxedAt(value, index) ?? type);
     }
     for (let i = 0; i < length; i++) {
       const { value, index } = linear(target, to, dest + i);
-      store(value, index, items[i]);
+      store(value, index, items[i], boxes?.[i]);
     }
   }
 
@@ -238,14 +266,19 @@ export function array(runtime) {
         if (dimension === 1 && !value[dimensions] && value.length && isArray(itemAt(value, 0))) return value[0].length;
         return dims[integer(dimension, dims.length - 1)];
       },
-      GetValue(...indices) {
+      GetValue: typed((context, hints, ...indices) => {
         const cell = element(value, indices);
-        return itemAt(cell.value, cell.index);
-      },
-      SetValue(item, ...indices) {
+        const type = elementType(value);
+        context.type = 'object';
+        context.boxedType = boxedAt(cell.value, cell.index) ?? type;
+        return copyValue(itemAt(cell.value, cell.index), type);
+      }),
+      SetValue: typed((context, hints, item, ...indices) => {
         const cell = element(value, indices);
-        store(cell.value, cell.index, item);
-      }
+        const type = elementType(value);
+        const box = boxedElement(type) ? hints[0]?.boxedType ?? hints[0]?.type : undefined;
+        store(cell.value, cell.index, copyValue(item, hints[0]?.type), box);
+      })
     }, key);
   }
 
@@ -255,14 +288,16 @@ export function array(runtime) {
       Array: {
         Empty: () => [],
         Resize: resize,
-        Fill(value, item, start = 0, count) {
+        Fill: typed((context, hints, value, item, start = 0, count) => {
           const end = start + range(vector(value).length, start, count);
           const type = elementType(value);
+          const box = boxedElement(type) ? hints[1]?.boxedType ?? hints[1]?.type : undefined;
+          if (boxedElement(type)) item = copyValue(item, hints[1]?.type);
           for (let i = start; i < end; i++) {
             tick();
-            store(value, i, copyValue(item, type));
+            store(value, i, copyValue(item, type), box);
           }
-        },
+        }),
         Clear(value, start = 0, count) {
           const dims = shape(value);
           const end = start + range(size(dims), start, count);
@@ -280,43 +315,54 @@ export function array(runtime) {
           let last = start + range(vector(value).length, start, count) - 1;
           for (let i = start; i < last; i++, last--) {
             tick();
-            const first = itemAt(value, i);
-            store(value, i, itemAt(value, last));
-            store(value, last, first);
+            const first = itemAt(value, i), box = boxedAt(value, i);
+            store(value, i, itemAt(value, last), boxedAt(value, last));
+            store(value, last, first, box);
           }
         },
         Exists: (value, predicate) => find(value, predicate) >= 0,
-        IndexOf: (value, item, start, count) => find(value, x => valueEquals(x, item), start, count),
-        LastIndexOf: (value, item, start, count) => find(value, x => valueEquals(x, item), start, count, true),
-        Find: (value, predicate) => matches(value, predicate, false),
-        FindLast: (value, predicate) => matches(value, predicate, true),
+        IndexOf: indexOf(false),
+        LastIndexOf: indexOf(true),
+        Find: typed((context, hints, value, predicate) => matches(value, predicate, false, context)),
+        FindLast: typed((context, hints, value, predicate) => matches(value, predicate, true, context)),
         FindIndex: (value, ...args) => find(value, args.pop(), args[0], args[1]),
         FindLastIndex: (value, ...args) => find(value, args.pop(), args[0], args[1], true),
         FindAll(value, predicate) {
           const result = [];
-          find(value, item => {
-            if (predicate(copyValue(item))) {
+          find(value, predicate, undefined, undefined, false, (test, item, box) => {
+            if (test(copyValue(item, elementType(value)))) {
               if (result.length >= 100000) throw new RangeError('Array size limit exceeded');
               result.push(item);
+              markBox(result, result.length - 1, box);
             }
             return false;
           });
           if (value[arrayType]) Object.defineProperty(result, arrayType, {value: value[arrayType]});
           return result;
         },
-        TrueForAll: (value, predicate) => find(value, item => !predicate(item)) < 0,
+        TrueForAll: (value, predicate) =>
+          find(value, predicate, undefined, undefined, false, (test, item) => !test(item)) < 0,
         ForEach(value, action) {
-          find(value, item => { action(item); return false; });
+          find(value, action, undefined, undefined, false, (visit, item) => { visit(item); return false; });
         },
-        ConvertAll(value, convert) {
-          vector(value);
+        ConvertAll: typed((context, hints, value, convert) => {
+          const input = elementType(vector(value));
+          const selector = hints[1]?.selector;
+          const output = context.types?.[1] ?? (selector === 'identity' ? input : selector);
           const result = [];
-          for (let i = 0; i < value.length; i++) {
-            tick();
-            result.push(convert(itemAt(value, i)));
+          find(value, convert, undefined, undefined, false, (transform, item, box) => {
+            const converted = transform(item);
+            result.push(copyValue(converted, output));
+            if (boxedElement(output))
+              markBox(result, result.length - 1, selector === 'identity' ? box ?? input : selector);
+            return false;
+          });
+          if (output) {
+            context.type = output + '[]';
+            Object.defineProperty(result, arrayType, {value:context.type});
           }
           return result;
-        },
+        }),
         Copy(...args) {
           if (args.length === 3) return copy(args[0], 0, args[1], 0, args[2]);
           copy(...args);

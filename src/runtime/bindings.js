@@ -1,6 +1,7 @@
 import {convert, simple, typeArguments, typePath} from './types.js';
 import {canonical,nullableSyntax,projection,scalarType,widening} from './generics.js';
 import {scriptAssignable} from './assignability.js';
+import {markBox} from './boxing.js';
 import {isReference} from './references.js';
 import {Thrown,makeException} from './errors.js';
 
@@ -17,14 +18,21 @@ export function cell(value,type,convertValue = convert) {
 
 // Each alias captures a location, even when its source is itself a ref
 // variable. Redirecting one binding must leave earlier aliases untouched.
+const destinations = new WeakMap();
 export function aliasCell(type,target,readonly=false,copyValue) {
   const missing = ()=>{ throw new Thrown(makeException('NullReferenceException','Uninitialized reference')); };
   const binding = {type,readonly,get:missing,set:readonly ? undefined : missing};
   let location;
+  Object.defineProperty(binding,'boxedType',{
+    get:()=>location?.boxedType,
+    set:hint=>{ if (!readonly && location) location.boxedType = hint; }
+  });
   function pointTo(ref) {
     if (!readonly && !ref.set) throw new Error('Expected writable reference');
     const {get,set} = ref;
-    location = {get,set};
+    // Capture the current destination, including when another alias rebinds.
+    location = destinations.get(ref) ?? ref;
+    destinations.set(binding,location);
     binding.get = readonly && copyValue ? ()=>copyValue(get(),type) : get;
     binding.set = readonly ? undefined : set;
   }
@@ -66,6 +74,14 @@ export function hostReference(target,key,host,readonly = false) {
 }
 
 const hintsTag = Symbol.for('csharp.hints');
+const arrayTag = Symbol.for('csharp.arrayType');
+const objectSlot = type=>['object','dynamic'].includes(simple(type));
+
+// Nullable<T> boxes its underlying T when it has a value. Keep this identity
+// separate from the declared argument type used for static overload selection.
+function boxedType(type) {
+  if (type && !objectSlot(type) && type !== 'var') return nullableSyntax(type).replace(/\?$/,'');
+}
 const constantRanges = new Map(Object.entries({
   sbyte:[-128,127],byte:[0,255],short:[-32768,32767],ushort:[0,65535],
   uint:[0,4294967295],ulong:[0,0xffffffffffffffffn],nuint:[0,4294967295]
@@ -228,7 +244,20 @@ function conversion(value,source,target,isType,hint,nullableSource,nullableTarge
 }
 
 function elementType(type) {
+  type = type.replace(/\?$/,'');
   return type.endsWith('[]') ? type.slice(0,-2) : type.match(/<(.+)>$/)?.[1] ?? 'object';
+}
+
+// A params object[] can accept string[] directly via array covariance.
+// int[], an object cast and even a typed (string)null are single elements.
+function singleObjectArgument(target,declared,value,isType) {
+  const array = target.replace(/\?$/,'');
+  if (!array.endsWith('[]') || !objectSlot(elementType(array))) return false;
+  if (declared && declared !== 'var' && declared !== 'dynamic') {
+    const type = declared.replace(/\?$/,'');
+    return !type.endsWith('[]') || valueType(type.slice(0,-2),isType);
+  }
+  return Array.isArray(value) && !isType(value,array,declared);
 }
 
 export function candidate(method,args,names,isType,scriptType) {
@@ -237,7 +266,7 @@ export function candidate(method,args,names,isType,scriptType) {
   const rest = params[last]?.modifier === 'params';
   if (!rest && args.length > params.length) return;
   const values = [], supplied = new Set(), conversions = [];
-  let displaced = false, expanded = false, sourceTypes;
+  let displaced = false, expanded = false, sourceTypes, boxes;
   for (let i=0;i<args.length;i++) {
     const value = args[i], name = names?.[i], hint = args[hintsTag]?.[i];
     if (displaced && !name) return;
@@ -247,7 +276,8 @@ export function candidate(method,args,names,isType,scriptType) {
     const param = params[index];
     let target = nullableSyntax(param.type);
     const byRef = isReference(value);
-    const declared = nullableSyntax(hint?.type ?? (byRef ? value.type : undefined));
+    const dynamicType = !byRef && hint?.type === 'dynamic' && !scriptType?.(value) && boxedType(hint.boxedType);
+    const declared = dynamicType || nullableSyntax(hint?.type ?? (byRef ? value.type : undefined));
     const nullableSource = !!declared?.endsWith('?') && valueType(declared,isType);
     const mode = hint?.modifier ?? (byRef ? value.modifier : undefined);
     const readOnly = param.modifier === 'in' || param.readonly;
@@ -257,7 +287,7 @@ export function candidate(method,args,names,isType,scriptType) {
     if (!byRef && !readOnly && ['ref','out'].includes(param.modifier)) return;
     if (rest && index === last) {
       if (args.length > params.length || (value !== null && !Array.isArray(value)) ||
-          value === null && nullableSource) {
+          value === null && nullableSource || singleObjectArgument(target,declared,value,isType)) {
         if (name) return;
         if (!expanded) values[last] = [];
         expanded = true;
@@ -285,6 +315,11 @@ export function candidate(method,args,names,isType,scriptType) {
       if (expanded) (sourceTypes[last] ??= [])[values[last].length] = sourceType;
       else sourceTypes[index] = sourceType;
     }
+    if (hint?.boxedType && objectSlot(target)) {
+      boxes ??= [];
+      if (expanded) (boxes[last] ??= [])[values[last].length] = hint.boxedType;
+      else boxes[index] = hint.boxedType;
+    }
     const type = bindingType(target);
     conversions.push({rank,type,target,definition,index,nullable:nullableTarget,implicitIn:readOnly && !mode});
     let bound = value;
@@ -307,7 +342,7 @@ export function candidate(method,args,names,isType,scriptType) {
     supplied.add(last);
   }
   if (params.some((p,i)=>!supplied.has(i) && !p.init)) return;
-  return {method,values,supplied,conversions,expanded,sourceTypes,isType,defaults:supplied.size < params.length};
+  return {method,values,supplied,conversions,expanded,sourceTypes,boxes,isType,defaults:supplied.size < params.length};
 }
 
 // When inference produced equivalent parameter lists, compare their original
@@ -390,7 +425,20 @@ export function bind(locals,selection,evaluate,define = declare) {
       locals.bindings.set(name,aliasCell(type,value,readonly || modifier === 'in',define.copyValue));
     } else {
       const element = selection.expanded && modifier === 'params' && define !== declare ? elementType(type) : undefined;
-      const ref = define(locals,name,value,type,false,element,selection.sourceTypes?.[i]);
+      const source = selection.sourceTypes?.[i], boxes = selection.boxes?.[i];
+      const ref = define(locals,name,value,type,false,element,source);
+      if (element && /\[\]\??$/.test(type)) {
+        // define() coerces the expanded elements into a fresh array. Store
+        // metadata on that array, never on a caller's ordinary array argument.
+        const array = ref.get();
+        Object.defineProperty(array,arrayTag,{value:type.replace(/\?$/,'')});
+        if (objectSlot(element)) {
+          for (let j=0;j<array.length;j++)
+            if (array[j] != null) markBox(array,j,boxedType(boxes?.[j] ?? source?.[j]));
+        }
+      } else if (value != null && objectSlot(type)) {
+        ref.boxedType = boxedType(boxes ?? source);
+      }
       if (readonly || modifier === 'in') {
         delete ref.set;
         if (define.copyValue) {

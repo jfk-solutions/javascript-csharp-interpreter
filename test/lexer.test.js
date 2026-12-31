@@ -89,6 +89,19 @@ test('caller symbols combine with Unicode symbols and #undef affects only this f
   assert.equal(tokenize('#if RELEASE\nagain\n#endif', symbols)[0].text, 'again');
 });
 
+test('preprocessor booleans ignore ASCII case while ordinary symbols retain it', () => {
+  const source = [
+    '#define False', '#undef TRUE', '#define Debug', '#define FALſE',
+    '#if False || debug', '#error wrong branch',
+    '#elif TRUE && TrUe == !fALse && Debug && FALſE',
+    'class Yes {}', '#else', '#error missed branch', '#endif',
+  ].join('\r\n');
+  assert.deepEqual(words(source), ['class','Yes','{','}']);
+  assert.equal(tokenize(source)[0].index, source.indexOf('class Yes'));
+  assert.deepEqual(words('#if \\u0054RUE && !FAL\\u0053E\nok\n#endif'), ['ok']);
+  assert.equal(tokenize('#if FALSE\n#error wrong branch\n#endif', ['FALSE']).length, 1);
+});
+
 test('directive placement, balancing and skipped conditional syntax are validated', () => {
   for (const bad of [
     'code #region A\n#endregion', '#region a', '#endregion', '#define true', '#define @class',

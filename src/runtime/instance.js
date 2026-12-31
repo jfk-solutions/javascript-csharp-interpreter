@@ -3,6 +3,8 @@ import {hostOperands} from './host-operands.js';
 import {withExceptionFrame,captureExceptionFrames,matchesException} from './errors.js';
 import { canonical,generics } from './generics.js';
 import { hostBindings,hostCall } from './host.js';
+import { boxedAt, markBox } from './boxing.js';
+import { itemType } from './patterns.js';
 import { getInvocationList } from './operators.js';
 import { library } from '../clr/index.js';
 import { asyncBody } from './async.js';
@@ -162,7 +164,7 @@ export function instantiate(unit,className,options,extra) {
   Object.assign(p,statements(p));
   const {statement} = p;
 
-  function bodyValue(body,locals) {
+  function bodyValue(body,locals,context) {
     if (!body) throw new Error('Missing method implementation');
     if (body.async) return asyncBody(p,body,locals);
     if (body.cooperative) {
@@ -177,10 +179,12 @@ export function instantiate(unit,className,options,extra) {
       locals.referenceResult.reference = result.reference;
       return;
     }
+    if (context && ['object','dynamic'].includes(simple(locals.result)))
+      context.boxedType = result?.boxedType ?? result?.type;
     return implicit(result?.value,locals.result,result?.type,false);
   }
-  function invokeBody(body,locals) {
-    return run(()=>bodyValue(body,locals));
+  function invokeBody(body,locals,context) {
+    return run(()=>bodyValue(body,locals,context));
   }
   function resolveMethod(method,args,names,types,owner,receiverArgs) {
     if (types?.length && method.generic?.length!==types.length) return;
@@ -223,7 +227,7 @@ export function instantiate(unit,className,options,extra) {
     bind(frame,selection,evaluate,local);
     const previous = currentMethod;
     currentMethod = method.name;
-    try { return withExceptionFrame(lifetime,method.name,()=>bodyValue(method.body,frame)); }
+    try { return withExceptionFrame(lifetime,method.name,()=>bodyValue(method.body,frame,context)); }
     finally { currentMethod = previous; }
   }
   function call(fn,args,names,context) {
@@ -235,7 +239,7 @@ export function instantiate(unit,className,options,extra) {
     const dispatch = callbacks.get(fn);
     if (!dispatch && context?.requestReference) throw new TypeError('Expected a script ref return');
     if (dispatch) return dispatch(args,names,context);
-    const result = hostCall(fn,args,context?.types);
+    const result = hostCall(fn,args,context?.types,context);
     // Closed CLR factories can infer type arguments from the supplied values.
     if (context && !context.type) {
       const type = runtimeTypes.get(result)?.[0];
@@ -302,18 +306,21 @@ export function instantiate(unit,className,options,extra) {
           return storage;
         }
         if (!field.property) return field.readonly && !info.initializing
-          ? {get:()=>copyValue(storage.get(),field.type),type:field.type} : storage;
-        function accessor(body,value,referenceResult) {
+          ? {get:()=>copyValue(storage.get(),field.type),type:field.type,boxedType:storage.boxedType} : storage;
+        const resultHint = {};
+        function accessor(body,value,referenceResult,sourceType) {
           const frame = scope(null,info.receiver);
           frame.referenceResult = referenceResult;
           frame.declaring = owner;
           frame.owner = field.lexical ?? owner;
           field.params?.forEach((param,i)=>local(frame,param,indices?.[i],field.parameters?.[i]?.type));
-          if (body === field.set || body === field.add || body === field.remove)
-            local(frame,'value',value,field.type);
+          if (body === field.set || body === field.add || body === field.remove) {
+            const input = local(frame,'value',value,field.type);
+            if (['object','dynamic'].includes(simple(field.type))) input.boxedType = sourceType;
+          }
           frame.result = field.type;
           frame.bindings.set('field',storage);
-          return invokeBody(body,frame);
+          return invokeBody(body,frame,resultHint);
         }
         if (field.refReturn && field.get) {
           const result = {readonly:field.readonlyReturn};
@@ -326,8 +333,10 @@ export function instantiate(unit,className,options,extra) {
           event:(op,fn)=>accessor(op === '+=' ? field.add : field.remove,fn)
         };
         return {type:field.type,property:!field.refReturn,
+          get boxedType() { return field.get ? resultHint.boxedType : storage.boxedType; },
+          set boxedType(type) { if (!field.set) storage.boxedType = type; },
           get:field.get ? ()=>accessor(field.get) : ()=>copyValue(storage.get(),field.type),
-          set:field.set ? v=>accessor(field.set,v) : field.readonly && !info.initializing ? undefined : storage.set};
+          set:field.set ? (v,type,boxed)=>accessor(field.set,v,undefined,boxed ?? type) : field.readonly && !info.initializing ? undefined : storage.set};
       }
       const methods = type.methods.filter(m=>!m.explicitInterface && m.name === key && !!m.static === info.static &&
         (m.body || type.kind==='interface' || m.modifiers?.includes('abstract')));
@@ -362,7 +371,7 @@ export function instantiate(unit,className,options,extra) {
     const info = objects.get(target);
     if (context.index && (Array.isArray(target) || typeof target === 'string')) {
       if (!Number.isInteger(key) || key < 0 || key >= target.length) throw new RangeError('Index out of range');
-      if (typeof target === 'string') return read(target[key]);
+      if (typeof target === 'string') return {...read(target[key]),type:'char'};
     }
     if (info) {
       const ref = context.index ? scriptMember(info,'this',context.indices ?? [key],context) : scriptMember(info,key,undefined,context);
@@ -376,6 +385,18 @@ export function instantiate(unit,className,options,extra) {
     } else {
       if (key === 'GetType' && target != null && own(target,key)) return hostReference(target,key,host);
       const ref = clr.member(target,key,context) ?? hostReference(target,key,host);
+      if (ref && context.index && Array.isArray(target)) {
+        const type = ref.type ?? itemType(target[Symbol.for('csharp.arrayType')] ?? context.receiverType);
+        if (['object','dynamic'].includes(simple(type)) || boxedAt(target,key)) {
+          return {...ref,type,
+            get boxedType() { return boxedAt(target,key); },
+            set boxedType(type) { markBox(target,key,type); },
+            set:ref.set && ((value,sourceType)=>{
+              ref.set(value,sourceType);
+              markBox(target,key,sourceType);
+            })};
+        }
+      }
       if (ref) return ref;
       if (extension.hasStatic) {
         const symbol = clr.classSymbol(target,key,context.types);
@@ -505,7 +526,9 @@ export function instantiate(unit,className,options,extra) {
         const hint = {};
         const value = evaluate(f.init,f.lexical ? {...frame,owner:f.lexical} : frame,f.type,hint);
         const apply = userConversion?.(value,f.type,'implicit',false,hint.type);
-        info.fields.get(f).set(apply ? apply() : value,apply ? f.type : hint.type);
+        const storage = info.fields.get(f);
+        storage.set(apply ? apply() : value,apply ? f.type : hint.type);
+        if (['object','dynamic'].includes(simple(f.type))) storage.boxedType = hint.boxedType ?? hint.type;
       }
     }
     const init = ctor?.initializer;

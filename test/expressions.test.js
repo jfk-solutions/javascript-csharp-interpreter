@@ -447,6 +447,42 @@ test('boxed string and character constants stay distinct in patterns',()=>{
   `),true);
 });
 
+test('object array patterns distinguish exact boxed constants and narrow relational operands',()=>{
+  assert.equal(run(`
+    object[] data = { 2L, 2U, 2UL, (byte)2, 'x', "x" };
+    if (data is [2, ..] or [> 1, ..] or [.., "x", _]) return false;
+    return data is [long and > 1, 2U, 2UL, byte, 'x', "x"];
+  `),true);
+});
+
+test('nested list slices copy box types independently and retain object declarations for var patterns',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class Demo {
+      string Pick(object x) => "object";
+      string Pick(long x) => "long";
+      string Run() {
+        object[] values = [0, 2L, 2U, 0];
+        if (values is not [_, ..var middle, _]) return "missing";
+        values[1] = 2;
+        if (middle is not [var x, {} y] || x is 2 || y is 2) return "mistyped";
+        if (middle is not [.. [long n, uint]]) return "wrong slice";
+        return $"{Pick(x)} {Pick(n)} {x.GetType().Name} {y.GetType().Name} {middle[0].GetType().Name}";
+      }
+    }
+  `);
+  assert.equal(instance.invoke('Run'),'object long Int64 UInt32 Int64');
+});
+
+test('object pattern captures preserve boxed struct identity while typed captures copy the value',()=>{
+  assert.equal(counters(`
+    object box = s;
+    object[] items = { box };
+    if (!(items is [var first]) || !(items is [..var copy])) return "missing";
+    if (copy is [Counter unboxed]) unboxed.Increment();
+    return $"{object.ReferenceEquals(box,first)} {object.ReferenceEquals(box,copy[0])} {((Counter)box).N}";
+  `),'True True 1');
+});
+
 test('named positional patterns compose with property subpatterns',()=>{
   const instance = new CSharpInterpreter().create(`
     record Sample(int Id, int[] Values);

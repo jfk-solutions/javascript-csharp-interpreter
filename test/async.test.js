@@ -500,6 +500,94 @@ test('async control flow, pattern guards and exception filters honor implicit bo
   assert.equal(await script.invoke('And'),false);
 });
 
+test('boxed async returns keep their runtime type in snapshots, switches and short-circuit expressions',async()=>{
+  const script = await create(`
+    async Task<object> Compact() {
+      object value = 2L;
+      await Task.Yield();
+      return value;
+    }
+    async Task<object> Floating() => await Task.FromResult(2.0);
+    async Task<int> Read() {
+      object left = await Compact();
+      object copy = left ?? await Floating();
+      if (copy is int || copy is not long) return -1;
+      if ((await Compact()).GetType() != typeof(long)) return -2;
+      if ((await Floating()) is not double) return -3;
+      switch (await Compact()) {
+        case int i: return -4;
+        case long l: return await Floating() switch { int j => -5, double d => 1, _ => -6 };
+      }
+      return -7;
+    }`);
+  assert.equal(await script.invoke('Read'),1);
+});
+
+test('awaited indexes, stores, coalescing assignments and ordinary foreach keep object array element types',async()=>{
+  const script = await create(`
+    async Task<int> Read() {
+      object[] items = new object[] { await Task.FromResult(3L), 3, null };
+      int i = 0;
+      items[await Task.FromResult(i++)] = await Task.FromResult(3.0);
+      items[i++] = await Task.FromResult(3L);
+      items[i++] ??= await Task.FromResult((short)3);
+      if (i != 3 || items[0] is not double || items[1] is not long || items[2] is not short) return -1;
+      object existing = items[0] ??= await Task.FromResult(9);
+      if (existing is not double) return -2;
+      int n = 0;
+      foreach (var item in await Task.FromResult(items)) {
+        await Task.Yield();
+        n = n * 10 + (item switch { int x => 9, long y => 2, double z => 1, short w => 3, _ => 0 });
+      }
+      return n;
+    }`);
+  assert.equal(await script.invoke('Read'),123);
+});
+
+test('completed tasks and WhenAll retain boxed element types without leaking a failed TrySetResult',async()=>{
+  const script = await create(`
+    async Task<int> Read() {
+      var first = Task.FromResult<object>(4L);
+      object value = 4.0;
+      var second = Task.FromResult(value);
+      var third = new TaskCompletionSource<object>();
+      var awaiter = third.Task.GetAwaiter();
+      third.SetResult((short)4);
+      if (third.TrySetResult(4)) return -1;
+      if (first.Result is not long || second.Result is not double || third.Task.Result is not short) return -2;
+      if ((await third.Task) is not short || (await first) is not long) return -3;
+      if (awaiter.GetResult() is not short || ValueTask.FromResult<object>(4L).Result is not long) return -4;
+      int n = 0;
+      foreach (var item in await Task.WhenAll(first,second,third.Task)) {
+        n = n * 10 + (item switch { long l => 1, double d => 2, short s => 3, _ => 0 });
+      }
+      return n;
+    }`);
+  assert.equal(await script.invoke('Read'),123);
+});
+
+test('await foreach tracks each yield independently for object and typed streams',async()=>{
+  const script = await create(`
+    async IAsyncEnumerable<object> Items() {
+      yield return 4L;
+      yield return await Task.FromResult(4.0);
+      yield return 4;
+    }
+    async IAsyncEnumerable<long> Longs() {
+      await Task.Yield();
+      yield return 4;
+    }
+    async Task<int> Read() {
+      int n = 0;
+      await foreach (var item in Items()) {
+        n = n * 10 + (item switch { long l => 1, double d => 2, int i => 3, _ => 0 });
+      }
+      await foreach (object item in Longs()) if (item is not long) return -1;
+      return n;
+    }`);
+  assert.equal(await script.invoke('Read'),123);
+});
+
 test('TaskCompletionSource publishes a single result and WhenAny records the first completion synchronously', async () => {
   const script = await create(`
     async Task<int> Read() {

@@ -217,7 +217,9 @@ function condition(source, symbols, offset, end) {
       value = read(1, depth + 1);
       if (tokens[i++] !== ')') invalid('Expected )', positions[i - 1]);
     } else if (token && match(word, token, 0)) {
-      value = token === 'true' || (token !== 'false' && symbols.has(token));
+      // Roslyn evaluates boolean spellings ignoring ASCII case even when
+      // the spelling is a legal #define name. Other symbols are case-sensitive.
+      value = /^true$/i.test(token) || (!/^false$/i.test(token) && symbols.has(token));
     } else invalid('Invalid preprocessor expression', positions[i - 1]);
     while (precedence.get(tokens[i]) >= min) {
       const op = tokens[i++];

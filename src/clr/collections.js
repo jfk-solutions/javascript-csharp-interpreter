@@ -3,7 +3,10 @@ import { makeKeySelector } from '../runtime/keys.js';
 import { isReference } from '../runtime/references.js';
 import { Thrown } from '../runtime/errors.js';
 import { stringComparerKey } from './system/strings.js';
-import { typeArguments } from '../runtime/types.js';
+import { simple, typeArguments } from '../runtime/types.js';
+import { scalarType } from '../runtime/generics.js';
+import { aliasBoxes, boxedAt, markBox } from '../runtime/boxing.js';
+import { withCallContext } from '../runtime/host.js';
 import { decimalOp, isDecimal } from '../decimal.js';
 import { queueOperations } from './queue.js';
 import { linkedLists } from './linked-list.js';
@@ -14,6 +17,22 @@ const setSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
 const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
 const stacks = new WeakMap();
 const views = new WeakSet();
+const viewSources = new WeakMap();
+const listEnumerators = new WeakMap();
+const argumentType = hint => hint?.boxedType ?? hint?.type;
+
+// Equal JS values in different slots may represent 1, 1L and 1.0.
+function storeAt(array,index,item,type) {
+  array[index] = item;
+  markBox(array,index,type);
+}
+function copyBoxes(source,target) {
+  if (!Array.isArray(source)) return;
+  for (let i=0;i<target.length;i++) {
+    const type = boxedAt(source,i);
+    if (type) markBox(target,i,type);
+  }
+}
 const legacyLists = new WeakSet();
 const identity = value => value;
 const fail = (Name, Message) => { throw new Thrown({Name, Message}); };
@@ -207,16 +226,21 @@ export function collections(runtime) {
     count = count === undefined ? items.length : integer(count);
     integer(index, target.length - count);
     if (!count) return;
+    let offset = 0;
     for (const value of items) {
       if (!Object.hasOwn(target, index)) throw new RangeError('Missing array element');
       if (!Array.isArray(target) && typeof value !== 'number' && typeof value !== 'bigint')
         throw new TypeError('Expected numeric value');
-      target[index++] = copyValue(value,element);
+      storeAt(target,index++,copyValue(value,element),boxedAt(source,offset++));
       if (!--count) break;
     }
   }
 
   function member(value, key, context = {}) {
+    if (key === 'Current' && listEnumerators.has(value)) {
+      const current = listEnumerators.get(value);
+      return {type:current.type,boxedType:current.boxedType,get:()=>value.Current};
+    }
     const link = linked.member(value, key, context);
     if (link) return link;
     const pair = pairs.member(value,key,context);
@@ -382,14 +406,20 @@ export function collections(runtime) {
       set:size => { state.capacity = checkCapacity(size, value.length); }
     };
     const element = value[Symbol.for('csharp.elementType')] ??
-      typeArguments(isType?.hostTypes?.get(value)?.[0] ?? context.receiverType ?? '')[0];
+      typeArguments(isType?.hostTypes?.get(viewSources.get(value) ?? value)?.[0] ?? context.receiverType ?? '')[0];
+    const boxed = ['object','dynamic'].includes(simple(element)) || legacyLists.has(value);
+    const typeAt = index => boxed ? boxedAt(value,index) : undefined;
+    const store = (index,item,type) => {
+      if (boxed) storeAt(value,index,item,type);
+      else value[index] = item;
+    };
     const copy = item => copyValue(item, element);
     if (context.index) {
       integer(key, value.length - 1);
       return {
-        type: element,
+        type: element, boxedType:typeAt(key),
         get: () => copy(value[key]),
-        set: views.has(value) ? undefined : item => { value[key] = copyValue(item); state.version++; }
+        set: views.has(value) ? undefined : (item,type) => { store(key,copyValue(item),type); state.version++; }
       };
     }
     function verify(version) {
@@ -398,25 +428,32 @@ export function collections(runtime) {
     if (key === 'GetEnumerator' && state) return read(() => {
       const version = state.version;
       let index = 0, current = defaultValue(element);
-      return Object.freeze({
+      const hint = {type:element};
+      const iterator = Object.freeze({
         get Current() { return copy(current); },
         MoveNext() {
           tick();
           verify(version);
           if (index < value.length) {
+            hint.boxedType = typeAt(index);
             current = copy(value[index++]);
             return true;
           }
+          hint.boxedType = undefined;
           current = defaultValue(element);
           return false;
         },
         Dispose() {}
       });
+      listEnumerators.set(iterator,hint);
+      return iterator;
     });
     function callback(fn) {
       if (fn == null) fail('ArgumentNullException', 'Missing callback');
       if (typeof fn !== 'function') throw new TypeError('Expected callback');
-      return runtime.typedLambda?.(fn, element) ?? fn;
+      if (boxed && runtime.typedLambda) return (item,index) => runtime.typedLambda(fn,typeAt(index) ?? element)(item);
+      const invoke = runtime.typedLambda?.(fn, element) ?? fn;
+      return item => invoke(item);
     }
     function find(predicate, reverse = false, ...bounds) {
       const {start, count} = searchRange(value.length, reverse, ...bounds);
@@ -424,7 +461,7 @@ export function collections(runtime) {
       for (let n = 0; n < count; n++) {
         tick();
         const index = reverse ? start - n : start + n;
-        if (test(copy(value[index]))) return index;
+        if (test(copy(value[index]),index)) return index;
       }
       return -1;
     }
@@ -433,22 +470,59 @@ export function collections(runtime) {
       const predicate = args.pop();
       return find(predicate, reverse, ...args);
     }
-    function match(predicate, reverse) {
+    function match(predicate, reverse, result) {
       const index = find(predicate, reverse);
+      if (result) {
+        result.type = element;
+        result.boxedType = index < 0 ? undefined : typeAt(index);
+      }
       return index === -1 ? defaultValue(element) : copy(value[index]);
     }
-    function position(reverse, item, start, count) {
+    function position(reverse, item, start, count, requested) {
       const canonical = makeKeySelector(tick, structKey);
       const expected = canonical(item);
-      return find(v => canonical(v, false) === expected || (Number.isNaN(v) && Number.isNaN(expected)),
-        reverse, start, count);
+      const type = simple(requested ?? scalarType(item));
+      const bounds = searchRange(value.length,reverse,start,count);
+      for (let n=0;n<bounds.count;n++) {
+        tick();
+        const index = reverse ? bounds.start-n : bounds.start+n;
+        const v = value[index];
+        if (boxed && type && v != null && typeof v !== 'object') {
+          const actual = simple(typeAt(index) ?? scalarType(v));
+          if (actual && type !== actual && !['object','dynamic'].includes(type)) continue;
+        }
+        if (canonical(v,false) === expected || (Number.isNaN(v) && Number.isNaN(expected))) return index;
+      }
+      return -1;
     }
-    const indexOf = (item, start, count) => position(false, item, start, count);
-    function typedList(capacity) {
+    function contextual(fn) {
+      return withCallContext((...args) => fn({},[],...args),fn);
+    }
+    const indexOf = contextual((_,hints,item,start,count) => position(false,item,start,count,argumentType(hints[0])));
+    const listContains = contextual((_,hints,item,...args) => {
+      if (args.length === 1 && runtime.linqContains) return runtime.linqContains(value,item,args[0]);
+      if (args.length) throw new TypeError('Unsupported Contains overload');
+      return position(false,item,undefined,undefined,argumentType(hints[0])) >= 0;
+    });
+    function truncate(length) {
+      if (boxed) for (let i=length;i<value.length;i++) markBox(value,i);
+      value.length = length;
+    }
+    function removeRange(index,count) {
+      range(value.length,index,count);
+      if (!count) return;
+      for (let i=index;i<value.length;i++) tick();
+      if (boxed) {
+        for (let i=index+count;i<value.length;i++) store(i-count,value[i],typeAt(i));
+        truncate(value.length-count);
+      } else value.splice(index,count);
+      state.version++;
+    }
+    function typedList(capacity,output = element) {
       const result = list([], legacyLists.has(value), identity, capacity);
-      if (element) {
-        Object.defineProperty(result, Symbol.for('csharp.elementType'), {value: element});
-        runtime.tag?.(result, 'List<' + element + '>', 'List');
+      if (output) {
+        Object.defineProperty(result, Symbol.for('csharp.elementType'), {value: output});
+        runtime.tag?.(result, 'List<' + output + '>', 'List');
       }
       return result;
     }
@@ -458,6 +532,7 @@ export function collections(runtime) {
       for (let i = index; i < end; i++) {
         tick();
         result.push(copy(value[i]));
+        if (boxed) markBox(result,i-index,typeAt(i));
       }
       return result;
     }
@@ -469,16 +544,13 @@ export function collections(runtime) {
       // Avoid spreading large collections onto the JavaScript argument stack.
       const items = Array.from(iterate(source, tick), item => copyValue(item));
       if (!items.length) return;
-      const tail = [];
-      for (let i = index; i < value.length; i++) {
-        tick();
-        tail.push(value[i]);
-      }
+      if (boxed) copyBoxes(source,items);
+      // Check the step budget before moving the tail to avoid partial changes.
+      for (let i=index;i<value.length;i++) tick();
       grow(state, value.length + items.length);
       state.version++;
-      value.length = index;
-      for (const item of items) value.push(item);
-      for (const item of tail) value.push(item);
+      for (let i=value.length-1;i>=index;i--) store(i+items.length,value[i],typeAt(i));
+      for (let i=0;i<items.length;i++) store(index+i,items[i],boxedAt(items,i));
     }
     function comparison(comparer) {
       let fn;
@@ -489,16 +561,18 @@ export function collections(runtime) {
       else if (runtime.scriptType?.(comparer) && isType(comparer, 'IComparer'))
         fn = runtime.member(comparer, 'Compare', {call: true}).get();
       else throw new TypeError('Unsupported list comparer');
-      return (left, right) => {
+      return (left, right, leftType, rightType) => {
         tick();
-        const order = fn(copy(left), copy(right));
+        const invoke = boxed && typeof comparer === 'function' && runtime.typedLambda
+          ? runtime.typedLambda(comparer,leftType ?? element,rightType ?? element) : fn;
+        const order = invoke(copy(left), copy(right));
         if (!Number.isFinite(order)) throw new TypeError('Expected numeric comparison');
         return order;
       };
     }
     if (views.has(value)) {
       return method({
-        Contains: contains(value, item => indexOf(item) >= 0),
+        Contains: listContains,
         IndexOf: indexOf,
         CopyTo: (target, index) => copyTo(value, target, index)
       }, key);
@@ -508,12 +582,13 @@ export function collections(runtime) {
       TrimExcess() {
         if (value.length < Math.floor(state.capacity * 0.9)) state.capacity = value.length;
       },
-      Add(item) {
+      Add: contextual((_,hints,item) => {
         const index = value.push(copyValue(item)) - 1;
+        if (boxed) markBox(value,index,argumentType(hints[0]));
         grow(state, value.length);
         state.version++;
         if (legacyLists.has(value)) return index;
-      },
+      }),
       AddRange: source => insertRange(value.length, source),
       InsertRange: insertRange,
       GetRange: getRange,
@@ -532,7 +607,7 @@ export function collections(runtime) {
         }
         return ~low;
       },
-      Clear() { value.length = 0; state.version++; },
+      Clear() { truncate(0); state.version++; },
       CopyTo(...args) {
         if (args.length === 4) {
           const [index, target, offset, count] = args;
@@ -540,65 +615,84 @@ export function collections(runtime) {
         }
         return copyTo(value, args[0], args[1] ?? 0);
       },
-      ConvertAll(converter) {
+      ConvertAll: contextual((result,hints,converter) => {
         const convert = callback(converter);
-        return list(iterate(value, tick), false, item => copyValue(convert(copy(item))));
-      },
+        const selector = hints[0]?.selector;
+        const output = result.types?.[0] ?? (selector === 'identity' ? element : selector);
+        const converted = typedList(value.length,output ?? null);
+        if (output) result.type = 'List<' + output + '>';
+        let index = 0;
+        for (const item of iterate(value,tick)) {
+          converted.push(copyValue(convert(copy(item),index),output));
+          if (['object','dynamic'].includes(simple(output)))
+            markBox(converted,index,selector === 'identity' ? typeAt(index) ?? element : selector);
+          index++;
+        }
+        return converted;
+      }),
       AsReadOnly() {
         const view = new Proxy(value, {set: () => false, deleteProperty: () => false});
         views.add(view);
+        viewSources.set(view,value);
+        aliasBoxes(view,value);
         lists.set(view, state);
         return view;
       },
-      Contains: contains(value, item => indexOf(item) >= 0),
+      Contains: listContains,
       Exists: predicate => find(predicate) >= 0,
       TrueForAll(predicate) {
         const test = callback(predicate);
-        for (const item of iterate(value, tick)) if (!test(copy(item))) return false;
+        let index = 0;
+        for (const item of iterate(value, tick)) if (!test(copy(item),index++)) return false;
         return true;
       },
       IndexOf: indexOf,
-      LastIndexOf: (item, start, count) => position(true, item, start, count),
+      LastIndexOf: contextual((_,hints,item,start,count) => position(true,item,start,count,argumentType(hints[0]))),
       FindIndex: (...args) => findIndex(false, args),
       FindLastIndex: (...args) => findIndex(true, args),
-      Find: predicate => match(predicate, false),
-      FindLast: predicate => match(predicate, true),
+      Find: contextual((result,_,predicate) => match(predicate,false,result)),
+      FindLast: contextual((result,_,predicate) => match(predicate,true,result)),
       FindAll(predicate) {
         const matches = typedList(0), test = callback(predicate);
-        for (const item of iterate(value, tick)) if (test(copy(item))) {
+        let index = 0;
+        for (const item of iterate(value, tick)) if (test(copy(item),index++)) {
           matches.push(copy(item));
+          if (boxed) markBox(matches,matches.length-1,typeAt(index-1));
           grow(lists.get(matches), matches.length);
         }
         return matches;
       },
-      Insert(index, item) {
-        value.splice(integer(index, value.length), 0, copyValue(item));
+      Insert: contextual((_,hints,index,item) => {
+        integer(index,value.length);
+        const inserted = copyValue(item);
+        if (boxed) {
+          for (let i=index;i<value.length;i++) tick();
+          for (let i=value.length;i>index;i--) store(i,value[i-1],typeAt(i-1));
+          store(index,inserted,argumentType(hints[1]));
+        } else value.splice(index,0,inserted);
         grow(state, value.length);
         state.version++;
-      },
-      Remove(item) {
-        const index = indexOf(item);
+      }),
+      Remove: contextual((_,hints,item) => {
+        const index = position(false,item,undefined,undefined,argumentType(hints[0]));
         if (index < 0) return false;
-        value.splice(index, 1);
-        state.version++;
+        removeRange(index,1);
         return true;
-      },
-      RemoveAt(index) { value.splice(integer(index, value.length - 1), 1); state.version++; },
-      RemoveRange(index, count) {
-        range(value.length, index, count);
-        if (!count) return;
-        for (let i = index; i < value.length; i++) tick();
-        value.splice(index, count);
-        state.version++;
-      },
+      }),
+      RemoveAt(index) { removeRange(integer(index,value.length-1),1); },
+      RemoveRange: removeRange,
       RemoveAll(predicate) {
         const kept = [], test = callback(predicate);
-        for (const item of iterate(value, tick)) if (!test(copy(item))) kept.push(item);
+        let index = 0;
+        for (const item of iterate(value, tick)) if (!test(copy(item),index++)) {
+          kept.push(item);
+          if (boxed) markBox(kept,kept.length-1,typeAt(index-1));
+        }
         const removed = value.length - kept.length;
         if (!removed) return 0;
         state.version++;
-        value.length = 0;
-        for (const item of kept) value.push(item);
+        truncate(0);
+        for (let i=0;i<kept.length;i++) store(i,kept[i],boxedAt(kept,i));
         return removed;
       },
       Reverse(index = 0, count = value.length) {
@@ -606,7 +700,9 @@ export function collections(runtime) {
         state.version++;
         for (let i = index, j = end - 1; i < j; i++, j--) {
           tick();
-          [value[i], value[j]] = [value[j], value[i]];
+          const item = value[i], type = typeAt(i);
+          store(i,value[j],typeAt(j));
+          store(j,item,type);
         }
       },
       Sort(...args) {
@@ -616,21 +712,24 @@ export function collections(runtime) {
         const sorted = [];
         for (let i = index; i < end; i++) {
           tick();
-          sorted.push(value[i]);
+          sorted.push({item:value[i], type:typeAt(i)});
         }
-        sorted.sort(comparison(comparer));
+        const order = comparison(comparer);
+        sorted.sort((a,b) => order(a.item,b.item,a.type,b.type));
         state.version++;
-        for (let i = 0; i < sorted.length; i++) value[index + i] = sorted[i];
+        for (let i = 0; i < sorted.length; i++) store(index+i,sorted[i].item,sorted[i].type);
       },
       ForEach(action) {
         const invoke = callback(action), version = state.version;
+        let index = 0;
         for (const item of iterate(value, tick)) {
-          invoke(copy(item));
+          invoke(copy(item),index++);
           verify(version);
         }
       },
       ToArray() {
         const result = Array.from(iterate(value, tick), copy);
+        if (boxed) copyBoxes(value,result);
         if (element) Object.defineProperty(result, Symbol.for('csharp.arrayType'), {value: element + '[]'});
         return result;
       }
@@ -652,7 +751,9 @@ export function collections(runtime) {
       List(input) {
         if (input === null) fail('ArgumentNullException', 'Missing collection');
         if (typeof input === 'number') return list([], false, copyValue, checkCapacity(input));
-        return list(contents(input), false, copyValue);
+        const result = list(contents(input),false,copyValue);
+        copyBoxes(input,result);
+        return result;
       },
       Dictionary,
       HashSet,

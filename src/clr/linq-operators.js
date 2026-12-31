@@ -1,5 +1,6 @@
 import { Thrown } from '../runtime/errors.js';
 import { isSequence } from './sequence.js';
+import { markBox } from '../runtime/boxing.js';
 
 function invalid(Message) {
   throw new Thrown({ Name: 'InvalidOperationException', Message });
@@ -11,7 +12,7 @@ function required(value, name) {
 }
 
 export function linqOperators({
-  items, values, query, typed, element, fallbackValue, callTypes, seedType,
+  items, values, query, typed, element, fallbackValue, callTypes, seedType, matching, resultBox,
   copyValue, typedLambda, keySet, orderingComparer, orderingKey, compareOrdered
 }) {
   function callback(value, ...types) {
@@ -23,10 +24,12 @@ export function linqOperators({
     if (args.length > (allowDefault ? 2 : 1)) throw new TypeError('Invalid Single argument count');
     const filtered = args.length && (!allowDefault || args.length === 2 ||
       typeof args[0] === 'function' || /^(?:System\.)?Func</.test(seedType()));
-    const predicate = filtered && callback(args[0], element);
+    if (filtered && typeof required(args[0],'callback') !== 'function')
+      throw new TypeError('Expected a callback');
     let found = false, result;
-    for (const item of items()) {
-      if (predicate && !predicate(item)) continue;
+    for (const {item,type} of matching(filtered ? args[0] : undefined)) {
+      const output = resultBox();
+      if (output) output.boxedType = type;
       // Stop as soon as the second match is known. Returning or throwing
       // here also disposes a script iterator with a pending finally block.
       if (found) invalid(filtered ? 'Sequence contains more than one matching element' :
@@ -61,14 +64,14 @@ export function linqOperators({
     // Validate the comparer now, but keep the mutable set local to each
     // enumeration, including two overlapping enumerators of the same query.
     keySet(comparer, element);
-    return typed(query(function* () {
+    return typed(query(function* (box) {
       const seen = keySet(comparer, element);
       if (intersect) {
         for (const item of values(other, element)) seen.add(item);
-        for (const item of items()) if (seen.delete(item)) yield item;
+        for (const item of items(box)) if (seen.delete(item)) yield item;
       } else {
-        for (const item of items()) if (seen.add(item)) yield item;
-        for (const item of values(other, element)) if (seen.add(item)) yield item;
+        for (const item of items(box)) if (seen.add(item)) yield item;
+        for (const item of values(other, element, box)) if (seen.add(item)) yield item;
       }
     }), element);
   }
@@ -79,18 +82,18 @@ export function linqOperators({
     const select = callback(selector,element);
     const keyType = callTypes?.[1];
     keySet(comparer,keyType);
-    return typed(query(function* () {
+    return typed(query(function* (box) {
       const seen = keySet(comparer,keyType);
       // ExceptBy and IntersectBy take a second sequence of keys. UnionBy
       // takes actual elements and must not enumerate them before the first.
       if (operation === 'except' || operation === 'intersect')
         for (const key of values(other,keyType)) seen.add(key);
-      for (const item of items()) {
+      for (const item of items(box)) {
         const key = select(item);
         if (operation === 'intersect' ? seen.delete(key) : seen.add(key)) yield item;
       }
       if (operation === 'union')
-        for (const item of values(other,element)) if (seen.add(select(item))) yield item;
+        for (const item of values(other,element,box)) if (seen.add(select(item))) yield item;
     }),element);
   }
 
@@ -117,8 +120,10 @@ export function linqOperators({
       throw new Thrown({Name:'ArgumentOutOfRangeException',Message:'Invalid chunk size'});
     return typed(query(function* () {
       let chunk = [];
-      for (const item of items()) {
+      const box = {};
+      for (const item of items(box)) {
         chunk.push(item);
+        if (box.type !== element) markBox(chunk,chunk.length-1,box.type);
         if (chunk.length === size) {
           yield typed(chunk,element);
           chunk = [];
@@ -130,9 +135,9 @@ export function linqOperators({
 
   function prefix(predicate,take) {
     const test = callback(predicate,element,'int');
-    return typed(query(function* () {
+    return typed(query(function* (box) {
       let index = 0, testing = true;
-      for (const item of items()) {
+      for (const item of items(box)) {
         if (testing) {
           testing = predicate.length > 1 ? test(item,index) : test(item);
           index++;
@@ -147,21 +152,29 @@ export function linqOperators({
   function suffix(count,take) {
     if (!Number.isInteger(count) || count < -2147483648 || count > 2147483647)
       throw new TypeError('Expected Int32 count');
-    return typed(query(function* () {
+    return typed(query(function* (box) {
       if (count <= 0) {
-        if (!take) yield* items();
+        if (!take) yield* items(box);
         return;
       }
       // Grow only as data arrives. A large count must not allocate a huge
       // array for a short source.
-      const ring = [];
+      const ring = [], hints = [], current = {};
       let next = 0;
-      for (const item of items()) {
-        if (ring.length === count && !take) yield ring[next];
+      for (const item of items(current)) {
+        if (ring.length === count && !take) {
+          box.type = hints[next];
+          yield ring[next];
+        }
         ring[next] = item;
+        hints[next] = current.type;
         next = (next + 1) % count;
       }
-      if (take) for (let i=0; i<ring.length; i++) yield ring[(next+i) % ring.length];
+      if (take) for (let i=0; i<ring.length; i++) {
+        const index = (next+i) % ring.length;
+        box.type = hints[index];
+        yield ring[index];
+      }
     }),element);
   }
 

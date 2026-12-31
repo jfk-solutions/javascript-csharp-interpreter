@@ -10,6 +10,80 @@ const runtime = library({ tick, isType: (value, type) => typeof value === type }
 const get = (value, key) => runtime.member(value, key).get();
 const call = (value, key, ...args) => runtime.member(value, key, {call: true}).get()(...args);
 
+test('List<object> uses per-slot CLR types for equal scalar values and search overloads', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Probe {
+      int[] Search() {
+        var items = new List<object> { 1L, 1, (byte)1, 1d };
+        object number = 1L;
+        items.Add(number);
+        if (!items.Contains(number) || items.Contains(1f)) return null;
+        return new[] { items.IndexOf(1L), items.IndexOf(1), items.IndexOf((byte)1),
+          items.IndexOf(1d), items.LastIndexOf(number), items.IndexOf((short)1) };
+      }
+      string Read() {
+        List<object> items = [1L, 1, 1d];
+        var view = items.AsReadOnly();
+        items[1] = (byte)1;
+        items.Insert(1,1f);
+        var it = items.GetEnumerator();
+        it.MoveNext();
+        string result = it.Current.GetType().Name + "/" + view[2].GetType().Name + "/";
+        foreach (var item in view) result += item.GetType().Name;
+        items.Clear();
+        items.Add(1);
+        return result + "/" + view[0].GetType().Name;
+      }
+    }`, 'Probe');
+  assert.deepEqual(instance.invoke('Search'),[0,1,2,3,4,-1]);
+  assert.equal(instance.invoke('Read'),'Int64/Byte/Int64SingleByteDouble/Int32');
+});
+
+test('List<object> keeps metadata with values across range edits and array transfers', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Probe {
+      string Run() {
+        var a = new List<object>(new object[] { 1L, 1, 1d });
+        a.InsertRange(1,a);
+        a.RemoveAt(0);
+        a.RemoveRange(2,1);
+        if (!a.Remove(1L) || a.Contains(1L)) return "remove";
+        a.AddRange(new object[] { (byte)1, 1f });
+        a.Reverse();
+        var copy = a.GetRange(0,4);
+        var values = new object[4];
+        copy.CopyTo(values);
+        string text = "";
+        foreach (var item in values) text += item.GetType().Name;
+        return text + "/" + copy.ToArray()[2].GetType().Name;
+      }
+    }`, 'Probe');
+  assert.equal(instance.invoke('Run'),'SingleByteDoubleInt32/Double');
+});
+
+test('List<object> predicate callbacks, converters and sorting see each boxed type', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Probe {
+      string Run() {
+        var a = new List<object> { 2L, 3d, (byte)1, 4L };
+        var first = a.Find(x => x is double);
+        var last = a.FindLast(x => x is long);
+        var longs = a.FindAll(x => x is long);
+        var copy = a.ConvertAll<object>(x => x);
+        if (longs.Count != 2 || !longs.TrueForAll(x => x is long) || longs[0] is not long) return "filter";
+        copy.RemoveAll(x => x is double);
+        copy.Sort((x,y) => x.GetType().Name.CompareTo(y.GetType().Name));
+        string result = "";
+        copy.ForEach(x => result += x.GetType().Name);
+        return first.GetType().Name + "/" + last.GetType().Name + "/" + result;
+      }
+    }`, 'Probe');
+  assert.equal(instance.invoke('Run'),'Double/Int64/ByteInt64Int64');
+});
+
 test('LinkedList nodes preserve identity through removal and insertion at either end', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Linq;

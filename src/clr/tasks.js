@@ -1,6 +1,8 @@
 import { Thrown,makeCancellationException,isException } from '../runtime/errors.js';
-import { preserveTask, taskValue } from '../runtime/tasks.js';
-import { genericMethod } from '../runtime/host.js';
+import { preserveTask, resultBoxes, taskValue } from '../runtime/tasks.js';
+import { genericMethod, withCallContext } from '../runtime/host.js';
+import { markBox } from '../runtime/boxing.js';
+import { simple, typeArguments } from '../runtime/types.js';
 import { isReference } from '../runtime/references.js';
 import { isTimeSpan } from './system/dates.js';
 import { isDeferred, iterate } from './sequence.js';
@@ -10,6 +12,14 @@ const TaskStatus = Object.freeze({
   WaitingForChildrenToComplete:4, RanToCompletion:5, Canceled:6, Faulted:7
 });
 const TaskCreationOptions = Object.freeze({None:0, RunContinuationsAsynchronously:64});
+const boxes = type => ['object','dynamic'].includes(simple(type));
+
+function taskItem(hints,types) {
+  if (types?.[0]) return types[0];
+  const type = hints[0]?.type ?? '';
+  const task = /(?:^|[<.])Task</.test(type) ? type.slice(type.indexOf('Task<')) : '';
+  return typeArguments(task)[0];
+}
 
 function milliseconds(value, allowDisabled = false) {
   const ms = isTimeSpan(value) ? Math.trunc(value.TotalMilliseconds) : value;
@@ -200,6 +210,11 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
     state.status = TaskStatus.RanToCompletion;
     return task;
   }
+  withCallContext(FromResult,(context,[hint],value)=>{
+    const task = FromResult(value);
+    if (boxes(context.types?.[0] ?? hint?.type)) resultBoxes.set(task,hint?.boxedType ?? hint?.type);
+    return task;
+  });
   function failure(exception) {
     if (exception == null) throw new Thrown({Name:'ArgumentNullException',Message:'Expected an exception.'});
     if (!isException(exception)) throw new TypeError('Expected an exception');
@@ -279,9 +294,17 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
     function check(success) {
       if (!success) throw new Thrown({Name:'InvalidOperationException',Message:'Task has already completed.'});
     }
+    function complete([hint],values) {
+      const success = TrySetResult(...values);
+      if (success && boxes(item)) resultBoxes.set(task,hint?.boxedType ?? hint?.type);
+      return success;
+    }
+    const SetResult = (...values)=>check(TrySetResult(...values));
+    withCallContext(TrySetResult,(_,hints,...values)=>complete(hints,values));
+    withCallContext(SetResult,(_,hints,...values)=>check(complete(hints,values)));
     const source = Object.freeze({
       Task:task, TrySetResult, TrySetException, TrySetCanceled,
-      SetResult:(...values)=>check(TrySetResult(...values)),
+      SetResult,
       SetException:error=>check(TrySetException(error)),
       SetCanceled:token=>check(TrySetCanceled(token))
     });
@@ -313,7 +336,7 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
     for (const task of list) (states.get(task).listeners ??= new Set()).add(win);
     return outer.task;
   }
-  function awaiter(state) {
+  function awaiter(state,task,receiverType) {
     function register(callback) {
       if (typeof callback !== 'function') throw new TypeError('Expected callback');
       if (pending.size >= 256) throw new RangeError('Pending task continuation limit');
@@ -334,9 +357,15 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
       if (state.status >= TaskStatus.RanToCompletion) ready();
       else (state.listeners ??= new Set()).add(ready);
     }
+    const GetResult = () => result(state);
+    withCallContext(GetResult,context=>{
+      context.type = typeArguments(receiverType ?? '')[0];
+      context.boxedType = resultBoxes.get(task);
+      return GetResult();
+    });
     return Object.freeze({
       get IsCompleted() { return state.status >= TaskStatus.RanToCompletion; },
-      GetResult:() => result(state), OnCompleted:register, UnsafeOnCompleted:register
+      GetResult, OnCompleted:register, UnsafeOnCompleted:register
     });
   }
   const Task = Object.freeze({
@@ -397,10 +426,15 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
         const failed = results.find((item,index) => item.status === 'rejected' &&
           states.get(values[index]).status === TaskStatus.Faulted);
         if (failed) throw failed.reason;
-        return results.map(item => {
+        const output = results.map(item => {
           if (item.status === 'rejected') throw item.reason;
           return taskValue(item.value);
         });
+        for (let i=0; i<output.length; i++) {
+          const box = resultBoxes.get(values[i]);
+          if (box) markBox(output,i,box);
+        }
+        return output;
       });
       track(all);
       return all;
@@ -427,8 +461,14 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
       }
       if (value === Task && key === 'WhenAny') {
         return {get:()=>WhenAny,result(hints,types) {
-          const item = types?.[0] ?? /Task<(.+)>/.exec(hints[0]?.type)?.[1];
+          const item = taskItem(hints,types);
           return item ? 'Task<Task<' + item + '>>' : 'Task<Task>';
+        }};
+      }
+      if (value === Task && key === 'WhenAll') {
+        return {get:()=>Task.WhenAll,result(hints,types) {
+          const item = taskItem(hints,types);
+          return item ? 'Task<' + item + '[]>' : 'Task';
         }};
       }
       if ((value === Task || value === ValueTask) && ['FromResult','FromException','FromCanceled'].includes(key)) {
@@ -441,9 +481,9 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
       const state = track(value);
       switch (key) {
         case 'AsTask': return {get:()=>()=>value,result:receiverType?.replace('ValueTask','Task')};
-        case 'GetAwaiter': return {get:()=>()=>awaiter(state)};
+        case 'GetAwaiter': return {get:()=>()=>awaiter(state,value,receiverType)};
         case 'ConfigureAwait': return {get:()=>()=>value,result:receiverType};
-        case 'Result': return {get:()=>result(state),type:/Task<(.+)>$/.exec(receiverType)?.[1]};
+        case 'Result': return {get:()=>result(state),type:/Task<(.+)>$/.exec(receiverType)?.[1],boxedType:resultBoxes.get(value)};
         case 'Status': return {get:()=>state.status};
         case 'AsyncState': return {get:()=>state.asyncState ?? null};
         case 'CreationOptions': return {get:()=>state.options ?? 0};

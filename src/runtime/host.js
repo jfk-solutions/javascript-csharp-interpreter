@@ -3,6 +3,14 @@ import { isReference } from './references.js';
 const generics = new WeakSet();
 const events = new WeakMap();
 const typedMethods = new WeakMap();
+const contextualMethods = new WeakMap();
+
+// Internal CLR operations may need both the declared and boxed argument
+// types and may supply a result type. Ordinary host methods see values only.
+export function withCallContext(fn,invoke) {
+  contextualMethods.set(fn,invoke);
+  return fn;
+}
 
 // Internal CLR overloads can request argument types without passing syntax
 // nodes to a host function or changing the ordinary JS calling convention.
@@ -35,6 +43,7 @@ export function hostBindings() {
       const wrapped = (...args)=>Reflect.apply(fn,receiver,args);
       if (generics.has(fn)) generics.add(wrapped);
       if (typedMethods.has(fn)) typedMethods.set(wrapped,typedMethods.get(fn));
+      if (contextualMethods.has(fn)) contextualMethods.set(wrapped,contextualMethods.get(fn));
       cache.set(fn,wrapped);
     }
     return cache.get(fn);
@@ -73,9 +82,12 @@ export function hostBindings() {
   return {bind,eventRef,dispose};
 }
 
-export function hostCall(fn,args,types) {
+export function hostCall(fn,args,types,context = {}) {
   const typed = typedMethods.get(fn);
-  const result = typed ? typed(args[Symbol.for('csharp.hints')]?.map(h=>h.type) ?? [],...args)
+  const contextual = contextualMethods.get(fn);
+  const hints = args[Symbol.for('csharp.hints')] ?? [];
+  const result = contextual ? contextual(context,hints,...args)
+    : typed ? typed(hints.map(h=>h.type),...args)
     : generics.has(fn) ? fn(Object.freeze([...(types ?? [])]),...args) : fn(...args);
   if (isReference(result)) throw new TypeError('References require ref or out parameters');
   return result;
