@@ -40,12 +40,19 @@ export function virtualFiles(entries,context = {}) {
   }
   // Host entries are always rooted. Only script lookups use the working directory.
   let cwd = '/';
-  function resolve(value) {
+  function resolve(value,forRead = false) {
+    if (forRead === true) {
+      if (value == null) throw new Thrown(makeException('ArgumentNullException','Missing virtual path.',null,'path'));
+      if (value === '' || typeof value === 'string' && value.includes('\0'))
+        throw new Thrown(makeException('ArgumentException','Invalid virtual path.',null,'path'));
+    }
     const raw = pathText(value);
     const parts = cwd==='/' || raw.startsWith('/') ? [] : cwd.slice(1).split('/');
     for (const part of raw.split('/')) {
       if (!part || part === '.') continue;
       if (part === '..') {
+        if (!parts.length && forRead === true)
+          throw new Thrown(makeException('UnauthorizedAccessException','Path leaves virtual root'));
         if (!parts.length) throw new RangeError('Path leaves virtual root');
         parts.pop();
       } else {
@@ -106,9 +113,13 @@ export function virtualFiles(entries,context = {}) {
     try { return store.has(resolve(path)); }
     catch { return false; }
   }
-  function children(path,key,...extra) {
-    const result = searchFiles(directory,resolve(path),key,extra,child=>child,tick);
-    return typed(result,'string');
+  function listing(path,filter,args,withInfo,lazy = false) {
+    const type = !withInfo ? 'string' : filter === 'files' ? 'FileInfo' :
+      filter === 'directories' ? 'DirectoryInfo' : 'FileSystemInfo';
+    const result = searchFiles(directory,resolve(path,true),filter,args,withInfo ? info : child=>child,tick,lazy);
+    if (!lazy) return typed(result,type);
+    tag?.(result,'IEnumerable<'+type+'>','System.Collections.Generic.IEnumerable<'+type+'>');
+    return result;
   }
   function fileName(value) {
     const path = pathText(value);
@@ -125,7 +136,10 @@ export function virtualFiles(entries,context = {}) {
     return encoded.get(path);
   }
   function openRead(path) {
-    const full = resolve(path);
+    const full = resolve(path,true);
+    if (directories.has(full))
+      throw new Thrown(makeException('UnauthorizedAccessException','Cannot open a virtual directory as a file.'));
+    if (!files.has(full)) directory(full.slice(0,full.lastIndexOf('/')) || '/');
     return openVirtualFile(full,fileBytes(full));
   }
   function openText(path,...options) {
@@ -182,9 +196,12 @@ export function virtualFiles(entries,context = {}) {
       const parent = Path.GetDirectoryName(resolve(path));
       return parent == null ? null : DirectoryInfo(parent);
     },
-    GetFiles: (path,...extra) => children(path,'files',...extra),
-    EnumerateFiles: (path,...extra) => children(path,'files',...extra),
-    GetDirectories: (path,...extra) => children(path,'directories',...extra)
+    GetFiles: (path,...args) => listing(path,'files',args,false),
+    GetDirectories: (path,...args) => listing(path,'directories',args,false),
+    GetFileSystemEntries: (path,...args) => listing(path,undefined,args,false),
+    EnumerateFiles: (path,...args) => listing(path,'files',args,false,true),
+    EnumerateDirectories: (path,...args) => listing(path,'directories',args,false,true),
+    EnumerateFileSystemEntries: (path,...args) => listing(path,undefined,args,false,true)
   });
   const Path = Object.freeze({
     GetFullPath:resolve,
@@ -224,7 +241,7 @@ export function virtualFiles(entries,context = {}) {
     }
   });
   function info(path,isDirectory) {
-    const FullName = resolve(path);
+    const FullName = resolve(path,isDirectory);
     const Name = fileName(FullName) || '/';
     const Exists = (isDirectory ? directories : files).has(FullName);
     const kind = isDirectory ? 'DirectoryInfo' : 'FileInfo';
@@ -236,9 +253,12 @@ export function virtualFiles(entries,context = {}) {
     };
     if (isDirectory) {
       Object.defineProperty(result,'Parent',{get:()=>Directory.GetParent(FullName)});
-      result.GetFileSystemInfos = (...args) => listInfo(FullName,undefined,args);
-      result.GetFiles = (...args) => listInfo(FullName,'files',args);
-      result.GetDirectories = (...args) => listInfo(FullName,'directories',args);
+      result.GetFileSystemInfos = (...args) => listing(FullName,undefined,args,true);
+      result.GetFiles = (...args) => listing(FullName,'files',args,true);
+      result.GetDirectories = (...args) => listing(FullName,'directories',args,true);
+      result.EnumerateFileSystemInfos = (...args) => listing(FullName,undefined,args,true,true);
+      result.EnumerateFiles = (...args) => listing(FullName,'files',args,true,true);
+      result.EnumerateDirectories = (...args) => listing(FullName,'directories',args,true,true);
     } else {
       result.DirectoryName = Path.GetDirectoryName(FullName);
       result.OpenRead = ()=>openRead(FullName);
@@ -250,10 +270,6 @@ export function virtualFiles(entries,context = {}) {
     }
     tag?.(result,kind,'System.IO.' + kind,'FileSystemInfo','System.IO.FileSystemInfo');
     return Object.freeze(result);
-  }
-  function listInfo(path,filter,args) {
-    const items = searchFiles(directory,path,filter,args,info,tick);
-    return typed(items,filter === 'files' ? 'FileInfo' : filter === 'directories' ? 'DirectoryInfo' : 'FileSystemInfo');
   }
   const DirectoryInfo = path => info(path,true);
   const FileInfo = path => info(path,false);

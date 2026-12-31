@@ -73,6 +73,72 @@ test('drive enumeration charges each mount to the execution budget',async t=>{
   assert.throws(()=>app.invoke('Count'),/step limit/i);
 });
 
+test('virtual directory searches include typed infos, lazy variants and fully qualified options',async t=>{
+  const instance = await new CSharpInterpreter({
+    virtualFiles:[['/fonts/a.ttf'],['/fonts/b.ttf'],['/fonts/sub/c.ttf'],['/fonts/sub/deep/d.ttf'],['/fonts/empty/']],
+    virtualWorkingDirectory:'/fonts'
+  }).createAsync(`
+    using System;
+    using System.IO;
+    using System.Linq;
+    class App {
+      string[] Find() => Directory.GetFiles(".","*.ttf", System.IO.SearchOption.AllDirectories);
+      string[] Top() => Directory.GetFileSystemEntries(".", "*", SearchOption.TopDirectoryOnly);
+      string[] Dirs() => Directory.EnumerateDirectories(".","d*",SearchOption.AllDirectories).ToArray();
+      string[] Entries() => Directory.EnumerateFileSystemEntries(".","?.ttf",SearchOption.AllDirectories).ToArray();
+      int Info() {
+        var root = new DirectoryInfo(".");
+        var all = root.EnumerateFileSystemInfos("*",SearchOption.AllDirectories);
+        foreach (var item in all) if (!(item is FileSystemInfo)) return -1;
+        if (!(root.EnumerateFiles().First() is FileInfo)) return -2;
+        if (!(root.EnumerateDirectories().First() is DirectoryInfo)) return -3;
+        return all.Count();
+      }
+      string Failure(string path,string pattern,SearchOption option) {
+        try { Directory.EnumerateFiles(path,pattern,option); }
+        catch (DirectoryNotFoundException) { return "missing"; }
+        catch (ArgumentNullException) { return "null"; }
+        catch (ArgumentOutOfRangeException) { return "option"; }
+        catch (ArgumentException) { return "invalid"; }
+        catch (UnauthorizedAccessException) { return "outside"; }
+        return "ok";
+      }
+      object Cursor() => Directory.EnumerateFiles(".").GetEnumerator();
+    }`);
+  t.after(()=>instance.dispose());
+  const all = ['/fonts/a.ttf','/fonts/b.ttf','/fonts/sub/c.ttf','/fonts/sub/deep/d.ttf'];
+  assert.deepEqual(instance.invoke('Find'),all);
+  assert.deepEqual(instance.invoke('Entries'),all);
+  assert.deepEqual(instance.invoke('Top'),['/fonts/sub','/fonts/empty','/fonts/a.ttf','/fonts/b.ttf']);
+  assert.deepEqual(instance.invoke('Dirs'),['/fonts/sub/deep']);
+  assert.equal(instance.invoke('Info'),7);
+  for (const [path,pattern,option,expected] of [
+    ['missing','*.ttf',1,'missing'], ['a.ttf','*',0,'missing'], [null,'*',0,'null'],
+    ['','*',0,'invalid'], ['.',null,0,'null'], ['.','../*',1,'invalid'], ['.','*',3,'option'],
+    ['../..','*',1,'outside'], ['empty','*',0,'ok']
+  ]) assert.equal(instance.invoke('Failure',path,pattern,option),expected);
+  const cursor = instance.invoke('Cursor');
+  assert.equal(cursor.MoveNext(),true);
+  instance.dispose();
+  assert.throws(()=>cursor.MoveNext(),/not found|disposed/i);
+});
+
+test('lazy virtual directory searches stop before unused children and charge wildcard scans',async t=>{
+  const paths = Array.from({length:300},(_,i)=>['/data/file'+i+'.txt']);
+  const app = await new CSharpInterpreter({virtualFiles:paths,maxSteps:100}).createAsync(`
+    using System.IO;
+    class App {
+      string First() {
+        foreach (var file in Directory.EnumerateFiles("/data","*.txt",SearchOption.AllDirectories)) return file;
+        return "empty";
+      }
+      int All() => Directory.GetFiles("/data","*.txt",SearchOption.AllDirectories).Length;
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('First'),'/data/file0.txt');
+  assert.throws(()=>app.invoke('All'),/step limit/i);
+});
+
 test('virtual searches match leaf names recursively and never leave the supplied tree',async t=>{
   const instance = await new CSharpInterpreter({virtualFiles:[
     ['/fonts/a.ttf'],['/fonts/sub/b.ttf'],['/fonts/sub/cc.ttf'],['/fonts/sub/c.TTF'],['/fonts/empty/']
