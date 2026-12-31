@@ -52,6 +52,64 @@ async function fixture(t,body,options) {
   return instance;
 }
 
+test('virtual StreamWriter truncates on open, publishes on flush and appends in an isolated UTF-8 overlay',async t=>{
+  const entries = [['/data/log','old']];
+  const options = {virtualFiles:entries,virtualWritable:true,virtualWorkingDirectory:'/data',
+    virtualPathAliases:{'%DATA%':'/data'},environment:{platform:'Win32NT'}};
+  const script = await fixture(t,`
+    async Task<string> Run() {
+      var first = new StreamWriter("log");
+      first.WriteLine("{0:X2}",15);
+      if (File.ReadAllText("log")!="") return "not buffered";
+      first.Flush();
+      if (first.BaseStream.Position!=4) return "bad position";
+      first.Write("Ω");
+      var before = File.ReadAllText("log");
+      await first.DisposeAsync();
+      if (first.BaseStream.CanWrite) return "still open";
+      using (var next = new StreamWriter("%DATA%/log",true,Encoding.UTF8,256)) {
+        next.AutoFlush = true;
+        await next.WriteLineAsync("!");
+        if (next.BaseStream.Length!=9) return "bad UTF-8 length";
+      }
+      using var read = new StreamReader("log");
+      return before + "|" + read.ReadToEnd();
+    }
+  `,options);
+  const other = await fixture(t,'string Read()=>File.ReadAllText("log");',options);
+  assert.equal(await script.invoke('Run'),'0F\r\n|0F\r\nΩ!\r\n');
+  assert.equal(other.invoke('Read'),'old');
+  assert.deepEqual(entries,[['/data/log','old']]);
+});
+
+test('virtual StreamWriter rejects unmounted and read-only paths and validates before truncating',async t=>{
+  const body = `
+    void Open(string path) { using var w = new StreamWriter(path); w.Write("new"); }
+    void Append(string path) { using var w = new StreamWriter(path,true); }
+    void Size() { using var w = new StreamWriter("log",false,Encoding.UTF8,0); }
+    void Codec(object codec) { using var w = new StreamWriter("log",false,codec); }
+    void Unicode() { using var w = new StreamWriter("log",false,Encoding.Unicode); }
+    string Read()=>File.ReadAllText("log");
+  `;
+  const virtualFiles = [['log','old'],['hidden'],['folder/']];
+  for (const options of [{},{virtualFiles}]) {
+    const app = await fixture(t,body,options);
+    assert.throws(()=>app.invoke('Open','log'),/local MemoryStream/);
+  }
+  let touched = false;
+  const fake = {get WebName(){ touched=true; return 'utf-8'; }};
+  const app = await fixture(t,body,{virtualFiles,virtualWritable:true});
+  assert.throws(()=>app.invoke('Open','../log'),/virtual root/);
+  assert.throws(()=>app.invoke('Open','missing/log'),/directory not found/);
+  assert.throws(()=>app.invoke('Open','folder'),/directory as a file/);
+  assert.throws(()=>app.invoke('Append','hidden'),/content was not provided/);
+  assert.throws(()=>app.invoke('Size'),/Invalid buffer size/);
+  assert.throws(()=>app.invoke('Codec',fake),/Expected encoding/);
+  assert.throws(()=>app.invoke('Unicode'),/UTF-8/);
+  assert.equal(app.invoke('Read'),'old');
+  assert.equal(touched,false);
+});
+
 test('StreamWriter buffers UTF-8 by default and closes its underlying memory stream',async t=>{
   const script = await fixture(t,`
     string Render() {

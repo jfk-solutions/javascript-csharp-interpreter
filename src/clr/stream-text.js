@@ -10,14 +10,18 @@ const limit = 1048576;
 const typed = fn=>withArgumentTypes((...args)=>fn([],...args),fn);
 const fail = (Name,Message)=>{ throw new Thrown({Name,Message}); };
 
+function validateSize(size) {
+  if (!Number.isSafeInteger(size) || size <= 0 || size > limit)
+    fail('ArgumentOutOfRangeException','Invalid buffer size.');
+}
+
 function open(context,value,write,size,leaveOpen) {
   if (value == null) fail('ArgumentNullException','Missing stream.');
   const stream = getMemoryStream(value,context);
   if (!stream) throw new TypeError('Expected a local MemoryStream');
   if (!(write ? stream.canWrite : stream.canRead))
     fail('ArgumentException',write ? 'Stream is not writable.' : 'Stream is not readable.');
-  if (!Number.isSafeInteger(size) || size <= 0 || size > limit)
-    fail('ArgumentOutOfRangeException','Invalid buffer size.');
+  validateSize(size);
   if (typeof leaveOpen !== 'boolean') throw new TypeError('Expected leaveOpen flag');
   return stream;
 }
@@ -50,8 +54,49 @@ export function streamText(context) {
   function StreamWriter(base,encoding,size=1024,leaveOpen=false) {
     const stream = open(context,base,true,size,leaveOpen);
     const codec = encoding == null ? defaults.UTF8Encoding(false,true) : localEncoding(encoding,tick);
+    return createWriter(base,stream,codec,size,leaveOpen,stream.position === 0);
+  }
+  // Path writers exist only inside an explicitly writable virtual tree.
+  // All mutations use the same path checks, byte quotas and notifications
+  // as File.WriteAllText and File.AppendAllText. The tree stores UTF-8 text
+  // without a transport preamble, not writable arbitrary byte streams.
+  function openVirtualWriter({File,Path},path,append=false,encoding,size=1024,...extra) {
+    if (typeof append !== 'boolean' || extra.length) throw new TypeError('Expected path, append, encoding and buffer size');
+    validateSize(size);
+    if (encoding === null) fail('ArgumentNullException','Missing encoding.');
+    const codec = encoding === undefined ? defaults.UTF8Encoding(false,true) : localEncoding(encoding,tick);
+    if (codec.WebName !== 'utf-8') fail('NotSupportedException','Virtual text writers require UTF-8.');
+    // Validate all options before creating or truncating the virtual file.
+    if (append) File.AppendAllText(path,'');
+    else File.WriteAllText(path,'');
+    const name = Path.GetFullPath(path);
+    let active = true;
+    let position = append ? new TextEncoder().encode(File.ReadAllText(name)).length : 0;
+    function check() {
+      if (!active || context.signal?.aborted) fail('ObjectDisposedException','Closed virtual file stream.');
+    }
+    function dispose() { active = false; }
+    const base = Object.freeze({
+      Name:name, CanRead:false, CanSeek:false,
+      get CanWrite() { return active && !context.signal?.aborted; },
+      get Position() { check(); return position; },
+      get Length() { check(); return position; },
+      Flush:check, Dispose:dispose, Close:dispose
+    });
+    tag?.(base,'FileStream','System.IO.FileStream','Stream','System.IO.Stream','IDisposable','System.IDisposable');
+    const stream = {
+      dispose,
+      write(bytes,offset,count) {
+        check();
+        File.AppendAllText(name,codec.GetString(bytes,offset,count));
+        position += count;
+      }
+    };
+    return createWriter(base,stream,codec,size,false,false);
+  }
+  function createWriter(base,stream,codec,size,leaveOpen,preamble) {
     let closed = false, autoFlush = false, line = newLine;
-    let pending = '', preamble = stream.position === 0;
+    let pending = '';
     function check() {
       if (closed) fail('ObjectDisposedException','Cannot write to a closed StreamWriter.');
     }
@@ -67,6 +112,7 @@ export function streamText(context) {
       }
       if (bytes) stream.write(bytes,0,bytes.length);
       pending = pending.slice(end);
+        stream.flush?.();
     }
     function close() {
       if (closed) return;
@@ -175,5 +221,5 @@ export function streamText(context) {
     tag?.(reader,'StreamReader','System.IO.StreamReader','TextReader','System.IO.TextReader','IDisposable');
     return reader;
   }
-  return {classes:{StreamWriter,StreamReader}};
+  return {classes:{StreamWriter,StreamReader},openVirtualWriter};
 }

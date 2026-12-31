@@ -21,7 +21,7 @@ function constructorFor(name, fallback) {
 export function ioErrors(context = {}) {
   const memory = memoryStream(context);
   memory.globals.DriveType = DriveType;
-  const text = streamText(context).classes;
+  const {classes:text,openVirtualWriter} = streamText(context);
   if (context.virtualFiles !== undefined) {
     const watchers = virtualWatchers(context);
     const fromStream = text.StreamReader;
@@ -31,10 +31,15 @@ export function ioErrors(context = {}) {
       newLine:context.environment?.newLine,
       notify:watchers.notify,
       tick:context.tick,tag:context.tag,signal:context.signal,virtualWorkingDirectory:context.virtualWorkingDirectory,
-      openVirtualFile:memory.readOnlyFile,openVirtualReader:fromStream
+      openVirtualFile:memory.readOnlyFile,createVirtualFile:memory.writableFile,openVirtualReader:fromStream
     });
     text.StreamReader = (source,...args)=>typeof source === 'string'
       ? openText(source,...args) : fromStream(source,...args);
+    if (context.virtualWritable === true) {
+      const fromMemory = text.StreamWriter;
+      text.StreamWriter = (target,...args)=>typeof target === 'string'
+        ? openVirtualWriter(globals,target,...args) : fromMemory(target,...args);
+    }
     Object.assign(memory.classes,{DirectoryInfo,FileInfo,FileStream});
     Object.assign(memory.globals,globals);
     context.readVirtualText = globals.File.ReadAllText;

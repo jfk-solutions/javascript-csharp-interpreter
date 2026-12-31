@@ -9,19 +9,19 @@ export const WatcherChangeTypes = Object.freeze({Created:1,Deleted:2,Changed:4,R
 export function virtualWatchers({tick=()=>{},signal,tag}) {
   const active = new Set();
   signal?.addEventListener('abort',()=>active.clear(),{once:true});
-  function notify(full,kind) {
+  function notify(full,kind,old) {
     if (!active.size) return;
     const leaf = full.slice(full.lastIndexOf('/')+1);
     for (const watcher of [...active]) {
       tick();
-      if (active.has(watcher)) watcher(full,leaf,kind);
+      if (active.has(watcher)) watcher(full,leaf,kind,old);
     }
   }
   function factory(Path,Directory) {
     return function FileSystemWatcher(...args) {
       if (args.length>2) throw new TypeError('Expected optional path and filter');
       let disposed = false, path = '', prefix, filter = '*', nested = false;
-      const listeners = {Changed:new Set(),Created:new Set()};
+      const listeners = {Changed:new Set(),Created:new Set(),Deleted:new Set(),Renamed:new Set()};
       function ensure() {
         if (disposed || signal?.aborted)
           throw new Thrown(makeException('ObjectDisposedException','FileSystemWatcher disposed.'));
@@ -34,13 +34,26 @@ export function virtualWatchers({tick=()=>{},signal,tag}) {
           return ()=>listeners[kind].delete(handler);
         });
       }
-      function receive(full,leaf,kind) {
+      function inside(full) {
+        return full.startsWith(prefix) && (nested || !full.includes('/',prefix.length));
+      }
+      function receive(full,leaf,kind,old) {
+        const to = inside(full), from = old && inside(old);
+        if (!to && !from) return;
+        if (from && !to) {
+          kind = 'Deleted';
+          full = old;
+          leaf = full.slice(full.lastIndexOf('/')+1);
+        } else if (old && !from) kind = 'Created';
         const subscriptions = listeners[kind];
-        if (!subscriptions.size || !full.startsWith(prefix)) return;
+        if (!subscriptions.size) return;
         const name = full.slice(prefix.length);
-        if (!nested && name.includes('/') || !matches(leaf,filter,tick)) return;
-        const event = Object.freeze({ChangeType:WatcherChangeTypes[kind],FullPath:full,Name:name});
-        tag?.(event,'FileSystemEventArgs','System.IO.FileSystemEventArgs','EventArgs','System.EventArgs');
+        const renamed = kind==='Renamed';
+        if (!matches(leaf,filter,tick) && !(renamed && matches(old.slice(old.lastIndexOf('/')+1),filter,tick))) return;
+        const event = Object.freeze({ChangeType:WatcherChangeTypes[kind],FullPath:full,Name:name,
+          ...(renamed && {OldFullPath:old,OldName:old.slice(prefix.length)})});
+        tag?.(event,...(renamed ? ['RenamedEventArgs','System.IO.RenamedEventArgs'] : []),
+          'FileSystemEventArgs','System.IO.FileSystemEventArgs','EventArgs','System.EventArgs');
         for (const handler of [...subscriptions]) {
           if (!active.has(receive)) break;
           tick();
@@ -49,6 +62,7 @@ export function virtualWatchers({tick=()=>{},signal,tag}) {
       }
       const watcher = Object.freeze({
         Created:subscribe('Created'),Changed:subscribe('Changed'),
+        Deleted:subscribe('Deleted'),Renamed:subscribe('Renamed'),
         get Path() { return path; },
         set Path(value) {
           ensure();
@@ -83,8 +97,7 @@ export function virtualWatchers({tick=()=>{},signal,tag}) {
         Dispose() {
           disposed = true;
           active.delete(receive);
-          listeners.Created.clear();
-          listeners.Changed.clear();
+          for (const group of Object.values(listeners)) group.clear();
         }
       });
       if (args.length) watcher.Path = args[0];

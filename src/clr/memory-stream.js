@@ -103,6 +103,10 @@ export function memoryStream(context = {}) {
     return withArgumentTypes((...args)=>invoke([],...args),invoke);
   }
   function MemoryStream(...args) {
+    return createStream(args);
+  }
+  function createStream(args,commit) {
+    let dirty = false;
     const [input,index,count,editable,visible] = args;
     const expandable = !args.length || typeof input === 'number';
     let writable = true, exposable = expandable, open = true;
@@ -186,8 +190,21 @@ export function memoryStream(context = {}) {
       for (let i=0;i<copy.length;i++) writeAt(data,origin+position+i,copy[i]);
       position = end;
       length = Math.max(length,end);
+      if (commit) dirty = true;
     }
-    function dispose() { open = false; }
+    function flush() {
+      if (!commit) return;
+      check();
+      if (!dirty) return;
+      const bytes = Uint8Array.from(snapshot(0,length));
+      dirty = false;
+      try { commit(bytes); }
+      catch (error) { dirty = true; throw error; }
+    }
+    function dispose() {
+      if (!open) return;
+      try { flush(); } finally { open = false; }
+    }
     function transfer(target,start) {
       check();
       const destination = getMemoryStream(target,context);
@@ -225,6 +242,7 @@ export function memoryStream(context = {}) {
         checkWrite();
         const end = nonnegative(size);
         extend(end);
+        if (commit && length !== end) dirty = true;
         length = end;
         position = Math.min(end,position);
       },
@@ -251,14 +269,14 @@ export function memoryStream(context = {}) {
         if (arguments.length === 2 && typeof size !== 'number') [size,token] = [undefined,size];
         return runAsync(token,()=>copyTo(target,size));
       },
-      Flush() {},
-      FlushAsync:token=>runAsync(token,()=>{}),
+      Flush:flush,
+      FlushAsync:token=>runAsync(token,flush),
       DisposeAsync:()=>runAsync(undefined,dispose),
       Dispose:dispose,
       Close:dispose,
     });
     streams.set(result,Object.freeze({
-      owner:context,read,write,dispose,
+      owner:context,read,write,dispose,flush,
       get canRead() { return isOpen(); },
       get canWrite() { return isOpen() && writable; },
       get position() { check(); return position; },
@@ -270,10 +288,8 @@ export function memoryStream(context = {}) {
     return result;
   }
 
-  // Reuse the read-only storage and cursor while exposing only Stream
-  // operations. The underlying buffer is never visible to a FileStream.
-  function readOnlyFile(name,bytes) {
-    const source = MemoryStream(bytes,false);
+  // Both virtual file modes keep the backing buffer private.
+  function fileStream(name,source) {
     const result = {Name:name};
     for (const key of Object.keys(source)) {
       if (['Capacity','GetBuffer','ToArray','WriteTo'].includes(key)) continue;
@@ -285,7 +301,9 @@ export function memoryStream(context = {}) {
     return Object.freeze(result);
   }
   return {
-    readOnlyFile, classes:{MemoryStream}, globals:{SeekOrigin},
+    readOnlyFile:(name,bytes)=>fileStream(name,MemoryStream(bytes,false)),
+    writableFile:(name,commit)=>fileStream(name,createStream([],commit)),
+    classes:{MemoryStream}, globals:{SeekOrigin},
     member(value,key) {
       if (value === SeekOrigin && Object.hasOwn(SeekOrigin,key)) return {type:'SeekOrigin',get:()=>SeekOrigin[key]};
       if (!streams.has(value)) return;

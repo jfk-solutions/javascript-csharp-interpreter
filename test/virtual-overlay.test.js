@@ -2,6 +2,125 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { virtualFiles } from '../src/clr/virtual-files.js';
+import { deferred } from '../src/clr/sequence.js';
+
+test('virtual File.Create flushes exact bytes and never exposes a memory buffer',async t=>{
+  const instance = await new CSharpInterpreter({virtualFiles:[['/a','old']],virtualWritable:true}).createAsync(`
+    using System.IO;
+    class Test {
+      string Run() {
+        using (var file = File.Create("a")) {
+          if (file is not FileStream || !file.CanWrite || File.ReadAllText("a")!="") return "bad";
+          file.WriteByte(255);
+          file.WriteByte(1);
+          file.Flush();
+          File.Copy("a","b");
+          file.Position = 1;
+          file.WriteByte(3);
+        }
+        File.Move("b","c");
+        var saved = File.ReadAllBytes("a");
+        File.WriteAllBytes("d",saved);
+        saved[0] = 0;
+        using (var writer = new StreamWriter(File.Create("text"))) writer.Write("über");
+        return $"{File.ReadAllBytes("d")[0]}/{File.ReadAllBytes("d")[1]}/{File.ReadAllBytes("c")[1]}/{File.ReadAllText("text")}";
+      }
+    }`,'Test');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'255/3/1/über');
+});
+
+test('virtual file operations enforce permissions, quotas, traversal and stale-handle checks',()=>{
+  const entries = [['/a','ab'],['/private',{byteLength:32}],['/b','abc']];
+  const read = virtualFiles(entries);
+  for (const action of [()=>read.File.Create('a'),()=>read.File.Copy('a','c'),()=>read.File.Move('a','c'),
+    ()=>read.File.WriteAllBytes('a',[1]),()=>read.File.Delete('a'),()=>read.Directory.Delete('/',true)])
+    assert.throws(action,error=>error.value.Name==='UnauthorizedAccessException');
+  const {File} = virtualFiles(entries,{virtualWritable:true});
+  for (const target of ['../b','missing/b','b','/']) assert.throws(()=>File.Move('a',target));
+  assert.throws(()=>File.Copy('private','a',true),/not provided/);
+  assert.throws(()=>File.Move('private','b',true),/not provided/);
+  assert.throws(()=>File.WriteAllBytes('b',new Array(1048577)),/too large/);
+  const forged = Object.defineProperty([],0,{get(){assert.fail('getter');}});
+  assert.throws(()=>File.WriteAllBytes('a',forged),/Expected/);
+  assert.equal(File.ReadAllText('a'),'ab');
+  assert.equal(File.ReadAllText('b'),'abc');
+  File.Copy('a','b',true);
+  assert.equal(File.ReadAllText('b'),'ab');
+  const handle = File.Create('existing');
+  assert.equal(handle.GetBuffer,undefined);
+  handle.WriteByte(65);
+  File.Delete('existing');
+  assert.throws(()=>handle.Close(),/replaced/);
+  assert.equal(File.Exists('existing'),false);
+  File.WriteAllBytes('binary',[0xff,0,0xfe]);
+  File.AppendAllText('binary','ü');
+  assert.deepEqual([...File.ReadAllBytes('binary')],[255,0,254,195,188]);
+});
+
+test('recursive directory removal validates the whole virtual subtree before publishing',()=>{
+  let remaining = Infinity;
+  const {File,Directory} = virtualFiles([['/in/a','1'],['/in/sub/b','2'],['/work/'],['/keep/data/']],{
+    virtualWritable:true,virtualWorkingDirectory:'/work',virtualPathAliases:{data:'/keep/data'},
+    tick(){ if (--remaining<0) throw new RangeError('budget'); }
+  });
+  for (const path of ['/','/work','data','/keep']) assert.throws(()=>Directory.Delete(path,true),/root/);
+  assert.throws(()=>Directory.Delete('/in'),/not empty/);
+  remaining = 3;
+  assert.throws(()=>Directory.Delete('/in',true),/budget/);
+  remaining = Infinity;
+  assert.equal(File.ReadAllText('/in/a'),'1');
+  assert.equal(File.ReadAllText('/in/sub/b'),'2');
+  Directory.Delete('/in',true);
+  assert.equal(Directory.Exists('/in/sub'),false);
+  assert.equal(File.Exists('/in/sub/b'),false);
+  assert.deepEqual([...Directory.GetDirectories('/')],['/work','/keep']);
+  Directory.CreateDirectory('/in');
+  const lines = deferred(function*(){ Directory.Delete('/in'); yield 'changed'; });
+  assert.throws(()=>File.WriteAllLines('/in/b',lines),/destination changed/);
+  assert.equal(File.Exists('/in/b'),false);
+  assert.equal(Directory.Exists('/in'),false);
+});
+
+test('virtual transfers publish committed changes and isolate existing handles and sessions',async t=>{
+  const engine = new CSharpInterpreter({virtualFiles:[['/work/a.txt','first'],['/out/']],
+    virtualWorkingDirectory:'/work',virtualPathAliases:{data:'/work'},virtualWritable:true});
+  const source = `
+    using System.IO;
+    class Test {
+      string events = "";
+      void Moved(object sender, RenamedEventArgs e) {
+        if (File.Exists(e.OldFullPath) || File.ReadAllText(e.FullPath)!="second") events += "bad";
+        events += e.OldName + ">" + e.Name + ";";
+      }
+      string Read() => File.ReadAllText("a.txt");
+      string Run() {
+        using var watch = new FileSystemWatcher("/work", "*.txt");
+        watch.Created += (s,e) => events += "+" + e.Name + ";";
+        watch.Changed += (s,e) => events += "=" + e.Name + ";";
+        watch.Deleted += (s,e) => events += "-" + e.Name + ";";
+        watch.Renamed += Moved;
+        watch.EnableRaisingEvents = true;
+        using var old = File.OpenText("a.txt");
+        File.Copy("data/a.txt","b.txt");
+        File.WriteAllText("a.txt","second");
+        try { File.Move("a.txt","b.txt"); } catch (IOException) { events += "blocked;"; }
+        File.Move("a.txt","b.txt",true);
+        File.Move("b.txt","temp.bin");
+        File.Move("temp.bin","/out/b.txt");
+        File.Move("/out/b.txt","back.txt");
+        File.Move("back.txt","/out/done.txt");
+        File.Copy("/out/done.txt","last.txt");
+        File.Delete("last.txt");
+        File.Delete("last.txt");
+        return events + old.ReadToEnd() + "/" + Directory.GetFiles(".").Length;
+      }
+    }`;
+  const a = await engine.createAsync(source,'Test'), b = await engine.createAsync(source,'Test');
+  t.after(()=>{ a.dispose(); b.dispose(); });
+  assert.equal(a.invoke('Run'),'+b.txt;=a.txt;blocked;a.txt>b.txt;b.txt>temp.bin;+back.txt;-back.txt;+last.txt;-last.txt;first/0');
+  assert.equal(b.invoke('Read'),'first');
+});
 
 test('virtual line and append operations preserve newline settings, old streams and watcher visibility',async t=>{
   const instance = await new CSharpInterpreter({

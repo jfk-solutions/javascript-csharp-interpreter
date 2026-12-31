@@ -25,6 +25,7 @@ function dataAt(array,index) {
 export function virtualFiles(entries,context = {}) {
   const {tick = () => {},tag} = context;
   const openVirtualFile = context.openVirtualFile ?? memoryStream(context).readOnlyFile;
+  const createVirtualFile = context.createVirtualFile ?? memoryStream(context).writableFile;
   const openVirtualReader = context.openVirtualReader ?? streamText(context).classes.StreamReader;
   const reader = stringReader(context);
   const files = new Map(), directories = new Map(), encoded = new Map();
@@ -32,8 +33,9 @@ export function virtualFiles(entries,context = {}) {
   const written = new Map();
   let writtenBytes = 0;
   let pathSize = 0;
-  function reserve(path) {
-    if (files.size + directories.size >= 100000 || pathSize + path.length > 16 * limit)
+  function reserve(path,replacing) {
+    if ((!replacing && files.size + directories.size >= 100000) ||
+        pathSize + path.length - (replacing?.length ?? 0) > 16 * limit)
       throw new RangeError('Virtual file index limit');
     pathSize += path.length;
   }
@@ -148,6 +150,7 @@ export function virtualFiles(entries,context = {}) {
   function content(path) {
     if (!files.has(path)) throw new Thrown(makeException('FileNotFoundException','Virtual file not found'));
     const text = files.get(path);
+    if (text instanceof Uint8Array) return new TextDecoder().decode(text);
     if (typeof text !== 'string') throw new Thrown(makeException('UnauthorizedAccessException','Virtual file content was not provided'));
     return text;
   }
@@ -219,29 +222,62 @@ export function virtualFiles(entries,context = {}) {
     // Appending requires the old contents. Never substitute empty text for
     // a name-only or metadata-only entry. Materialize before publishing so
     // File.ReadLines can safely be the source of a write to the same path.
-    const prefix = append && files.has(full) ? content(full) : '';
+    const raw = append && files.get(full);
+    const prefix = append && files.has(full) && !(raw instanceof Uint8Array) ? content(full) : '';
     const suffix = asLines ? linesText(data) : data ?? '';
     if (typeof suffix !== 'string') throw new TypeError('Expected a virtual path and text');
     if (context.signal?.aborted) throw new Thrown(makeException('ObjectDisposedException','Virtual tree disposed.'));
+    // Enumerating deferred lines may itself remove or replace the parent.
+    if (asLines && (directories.get(full.slice(0,full.lastIndexOf('/')) || '/') !== parent || directories.has(full)))
+      throw new Thrown(makeException('IOException','Virtual destination changed while enumerating lines.'));
     if (prefix.length + suffix.length > limit) throw new RangeError('Virtual file too large');
     const text = prefix + suffix;
     for (let i=0;i<text.length;i+=1024) tick();
     const bytes = new TextEncoder().encode(text);
     if (bytes.length > limit) throw new RangeError('Virtual file too large');
-    const total = writtenBytes - (written.get(full) ?? 0) + bytes.length;
+    if (raw instanceof Uint8Array) {
+      // Appending UTF-8 text must not transcode an existing binary prefix.
+      if (raw.length + bytes.length > limit) throw new RangeError('Virtual file too large');
+      const combined = new Uint8Array(raw.length + bytes.length);
+      combined.set(raw);
+      combined.set(bytes,raw.length);
+      return publish(full,parent,combined,combined);
+    }
+    publish(full,parent,text,bytes);
+  }
+  function removeFile(full) {
+    const siblings = directory(full.slice(0,full.lastIndexOf('/')) || '/').files;
+    siblings.splice(siblings.indexOf(full),1);
+    forgetFile(full);
+  }
+  function forgetFile(full) {
+    files.delete(full);
+    encoded.delete(full);
+    writtenBytes -= written.get(full) ?? 0;
+    written.delete(full);
+    pathSize -= full.length;
+  }
+  function publish(full,parent,text,bytes,moving) {
+    const total = writtenBytes - (written.get(full) ?? 0) - (written.get(moving) ?? 0) + bytes.length;
     if (total > 16 * limit) throw new RangeError('Virtual write limit');
     const created = !files.has(full);
-    const changed = created || files.get(full)!==text;
+    const previous = encoded.get(full) ?? (typeof files.get(full)==='string' ? fileBytes(full) : undefined);
+    const changed = created || files.get(full)!==text && (!previous || previous.length!==bytes.length ||
+      previous.some((byte,i)=>bytes[i]!==byte));
     if (created) {
-      reserve(full);
+      reserve(full,moving);
       parent.files.push(full);
     }
+    // Validate all limits before detaching the source. Watcher callbacks
+    // see a single committed move, even if a callback subsequently throws.
+    if (moving) removeFile(moving);
     // Replace instead of mutating bytes held by earlier read-only streams.
     writtenBytes = total;
     written.set(full,bytes.length);
     files.set(full,text);
     encoded.set(full,bytes);
-    if (changed) context.notify?.(full,created ? 'Created' : 'Changed');
+    if (moving) context.notify?.(full,'Renamed',moving);
+    else if (changed) context.notify?.(full,created ? 'Created' : 'Changed');
   }
   function writer(append,asLines) {
     return function(path,data) {
@@ -249,7 +285,69 @@ export function virtualFiles(entries,context = {}) {
       writeFile(path,data,append,asLines);
     };
   }
+  function mutableFile(path) {
+    if (!writable) throw new Thrown(makeException('UnauthorizedAccessException','The virtual file tree is read-only.'));
+    const full = writePath(path);
+    if (directories.has(full) || /[\\/]$/.test(path))
+      throw new Thrown(makeException('UnauthorizedAccessException','Expected a virtual file.'));
+    return full;
+  }
+  function transfer(move) {
+    return function(source,destination,overwrite = false) {
+      if (arguments.length>3 || typeof overwrite!=='boolean') throw new TypeError('Expected two paths and optional overwrite flag');
+      const from = mutableFile(source), to = mutableFile(destination);
+      const data = files.get(from);
+      const text = data instanceof Uint8Array ? data : content(from);
+      if (from===to) {
+        if (move) return;
+        throw new Thrown(makeException('IOException','Source and destination are the same virtual file.'));
+      }
+      const parent = directory(to.slice(0,to.lastIndexOf('/')) || '/');
+      if (!overwrite && files.has(to)) throw new Thrown(makeException('IOException','Destination already exists.'));
+      for (let i=0;i<text.length;i+=1024) tick();
+      const bytes = fileBytes(from);
+      if (bytes.length>limit) throw new RangeError('Virtual file too large');
+      publish(to,parent,text,bytes,move ? from : undefined);
+    };
+  }
+  function writeBytes(full,bytes) {
+    const parent = directory(full.slice(0,full.lastIndexOf('/')) || '/');
+    publish(full,parent,bytes,bytes);
+  }
   const File = Object.freeze({
+    Create(path) {
+      if (arguments.length!==1) throw new TypeError('Expected a file path');
+      const full = mutableFile(path);
+      let last = new Uint8Array();
+      writeBytes(full,last);
+      return createVirtualFile(full,bytes=>{
+        // Never restore a file that has since been deleted, moved or replaced.
+        if (encoded.get(full)!==last) throw new Thrown(makeException('IOException','Virtual file was replaced.'));
+        writeBytes(full,bytes);
+        last = bytes;
+      });
+    },
+    WriteAllBytes(path,bytes) {
+      const full = mutableFile(path);
+      if (!Array.isArray(bytes) || arguments.length!==2) throw new TypeError('Expected a byte array');
+      if (bytes.length>limit) throw new RangeError('Virtual file too large');
+      const copy = new Uint8Array(bytes.length);
+      for (let i=0;i<bytes.length;i++) {
+        tick();
+        const byte = dataAt(bytes,i);
+        if (!Number.isInteger(byte) || byte<0 || byte>255) throw new TypeError('Expected a byte');
+        copy[i] = byte;
+      }
+      writeBytes(full,copy);
+    },
+    Copy:transfer(false), Move:transfer(true),
+    Delete(path) {
+      if (arguments.length!==1) throw new TypeError('Expected a file path');
+      const full = mutableFile(path);
+      if (!files.has(full)) return;
+      removeFile(full);
+      context.notify?.(full,'Deleted');
+    },
     ...(writable && {
       WriteAllText:writer(false,false), AppendAllText:writer(true,false),
       WriteAllLines:writer(false,true), AppendAllLines:writer(true,true)
@@ -302,6 +400,35 @@ export function virtualFiles(entries,context = {}) {
   }
   const Directory = Object.freeze({
     GetCurrentDirectory:()=>cwd,
+    Delete(path,recursive = false) {
+      if (!writable) throw new Thrown(makeException('UnauthorizedAccessException','The virtual file tree is read-only.'));
+      if (typeof recursive!=='boolean' || arguments.length>2) throw new TypeError('Expected a directory and optional recursive flag');
+      const full = writePath(path);
+      const root = directory(full);
+      const contains = target=>target===full || target.startsWith(full+'/');
+      if (full==='/' || contains(cwd) || aliases && [...aliases.values()].some(contains))
+        throw new Thrown(makeException('IOException','Cannot delete a mounted virtual root or working directory.'));
+      if (!recursive && (root.files.length || root.directories.length))
+        throw new Thrown(makeException('IOException','Virtual directory is not empty.'));
+      // Collect the complete subtree before mutation. A budget failure in
+      // traversal cannot leave the directory index half detached.
+      const dirs = [full], paths = [];
+      for (const dir of dirs) {
+        tick();
+        const children = directory(dir);
+        for (const child of children.directories) dirs.push(child);
+        for (const file of children.files) { tick(); paths.push(file); }
+      }
+      const siblings = directory(full.slice(0,full.lastIndexOf('/')) || '/').directories;
+      siblings.splice(siblings.indexOf(full),1);
+      for (const file of paths) forgetFile(file);
+      dirs.reverse();
+      for (const dir of dirs) { directories.delete(dir); pathSize -= dir.length; }
+      if (context.notify) {
+        for (const file of paths) context.notify(file,'Deleted');
+        for (const dir of dirs) context.notify(dir,'Deleted');
+      }
+    },
     CreateDirectory(path,...extra) {
       if (writable && extra.length) throw new TypeError('Expected one virtual directory path');
       const full = writable ? writePath(path) : resolve(path);
