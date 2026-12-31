@@ -57,14 +57,21 @@ export function immutable(context) {
     GetValueOrDefault: lookup,
     ToImmutableDictionary: createRange
   });
+  // Resolve keys before ordinary JS member validation. Only our registered
+  // immutable facades participate, and the index never grants a setter.
+  function index(value,key) {
+    const data = tables.get(value);
+    if (!data) return;
+    return {type:data.valueType,get() {
+      if (!data.table.has(key)) throw new Error('Missing dictionary key');
+      return data.table.get(key);
+    }};
+  }
   function member(value, key, options = {}) {
+    if (options.index) return index(value,key);
     const data = tables.get(value);
     if (data) {
       const {table} = data;
-      if (options.index) return {type:data.valueType,get() {
-        if (!table.has(key)) throw new Error('Missing dictionary key');
-        return table.get(key);
-      }};
       if (key === 'GetValueOrDefault') return {result:data.valueType,...read((k, fallback) => lookup(value, k, fallback))};
       if (['Count', 'Keys', 'Values', 'ContainsKey', 'TryGetValue'].includes(key))
         return generic.member(table,key,data.valueType ?
@@ -75,5 +82,5 @@ export function immutable(context) {
     if (key === 'ToImmutableDictionary' && isSequence(value))
       return read(comparer => createRange(value, comparer, typeArguments(options.receiverType ?? '')[1]));
   }
-  return {globals: {ImmutableDictionary}, member};
+  return {globals: {ImmutableDictionary}, member, index};
 }

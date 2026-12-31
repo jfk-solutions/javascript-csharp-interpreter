@@ -408,6 +408,12 @@ export function createSession(unit,options,extra,perEntry=true) {
     }
     if (context.index && target instanceof Map)
       return {get:()=>target.get(key),set:v=>target.set(key,v)};
+    const info = objects.get(target);
+    if (context.index && info) {
+      // Only the literal accessor name is looked up. Its arguments are data.
+      const ref = scriptMember(info,'this',context.indices ?? [key],context);
+      if (ref) return ref;
+    }
     if (!['string','number'].includes(typeof key) || blocked.has(key))
       throw new Error('Unavailable member');
     if (isTuple(target) && typeof key === 'string') {
@@ -422,13 +428,12 @@ export function createSession(unit,options,extra,perEntry=true) {
       const libraryNamespace = clr.namespace(namespacePath(namespace));
       if (libraryNamespace && own(libraryNamespace,key)) return read(libraryNamespace[key]);
     }
-    const info = objects.get(target);
     if (context.index && (Array.isArray(target) || typeof target === 'string')) {
       if (!Number.isInteger(key) || key < 0 || key >= target.length) throw new RangeError('Index out of range');
       if (typeof target === 'string') return {...read(target[key]),type:'char'};
     }
     if (info) {
-      const ref = context.index ? scriptMember(info,'this',context.indices ?? [key],context) : scriptMember(info,key,undefined,context);
+      const ref = !context.index && scriptMember(info,key,undefined,context);
       if (ref) return ref;
       if (info.static) {
         const child = nested(info.chain[0],key,context.types);

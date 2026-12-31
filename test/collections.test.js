@@ -504,6 +504,33 @@ test('collections retain identity of script classes and opaque host values', asy
   assert.equal(instance.invoke('Identity'), host);
 });
 
+test('immutable indexers treat host objects and reserved names as data keys only', async () => {
+  const k = {toString() { assert.fail('Unexpected key conversion'); }};
+  const instance = await new CSharpInterpreter({globals:{k, other:{}}}).createAsync(`
+    using System.Collections.Generic;
+    using System.Collections.Immutable;
+    class Example {
+      string Read() {
+        var map = ImmutableDictionary.CreateRange([KeyValuePair.Create(k,"v")]);
+        if (map.ContainsKey(other)) return "wrong identity";
+        return map.GetValueOrDefault(k) + map[k];
+      }
+      string Reserved() {
+        var map = ImmutableDictionary.CreateRange([KeyValuePair.Create("constructor","ok")]);
+        return map["constructor"];
+      }
+      void Write() {
+        var map = ImmutableDictionary.CreateRange([KeyValuePair.Create(k,"v")]);
+        map[k] = "changed";
+      }
+      object Unsafe() => other[k];
+    }`);
+  assert.equal(instance.invoke('Read'), 'vv');
+  assert.equal(instance.invoke('Reserved'), 'ok');
+  assert.throws(() => instance.invoke('Write'), /read.only|assign|writ/i);
+  assert.throws(() => instance.invoke('Unsafe'), /Unavailable member/);
+});
+
 test('Dictionary retains boxed value types across comparer lookups, out arguments and removal', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

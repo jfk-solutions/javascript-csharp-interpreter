@@ -5,6 +5,25 @@ import { scriptAssignable } from '../src/runtime/assignability.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
 
+test('script indexers take object keys and reserved property strings as data',()=>{
+  const key = {};
+  const script = new CSharpInterpreter({globals:{key}}).create(`
+    class Table {
+      object saved;
+      public object this[object k] { get => k; set => saved = k; }
+      public object Saved => saved;
+    }
+    class Test {
+      public bool Run() {
+        var table = new Table();
+        table[key] = 4;
+        return table.Saved == key && table[key] == key && (string)table["__proto__"] == "__proto__";
+      }
+    }`, 'Test');
+  assert.equal(script.invoke('Run'),true);
+  script.dispose();
+});
+
 test('type checks traverse interface diamonds and the secondary interfaces of a base class',()=>{
   assert.equal(run(`
     interface IRoot {}
