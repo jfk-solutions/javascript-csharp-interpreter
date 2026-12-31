@@ -42,6 +42,7 @@ export function concurrent(context) {
     return queues.member(value, key, options);
   }
   return {
+    collectionTargets:['ConcurrentQueue','ConcurrentDictionary','BlockingCollection'],
     classes: {
       ConcurrentDictionary,
       ConcurrentQueue: source => queues.create(source, 'concurrent'),

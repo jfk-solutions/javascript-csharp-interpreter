@@ -4,6 +4,48 @@ import { CSharpInterpreter } from '../src/index.js';
 
 const create = source => new CSharpInterpreter().createAsync(source);
 
+test('empty collection assignments construct a fresh concurrent queue with typed out parameters',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Concurrent;
+    class Job { public int Id; }
+    class Work {
+      private ConcurrentQueue<Job> jobs;
+      public int Run() {
+        jobs = [];
+        if (jobs.TryDequeue(out Job missing) || missing != null) return -1;
+        jobs.Enqueue(new Job {Id=17});
+        if (!jobs.TryDequeue(out Job first)) return -2;
+        jobs.Enqueue(first);
+        var old = jobs;
+        jobs = [];
+        return old.Count == 1 && jobs.Count == 0 ? first.Id : -3;
+      }
+    }`,'Work');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),17);
+});
+
+test('empty collection targets include aliases, dictionary initializers and queue returns',async t=>{
+  const instance = await create(`
+    using System.Collections.Generic;
+    using Jobs = System.Collections.Concurrent.ConcurrentQueue<int>;
+    class Work {
+      Dictionary<string,int> values = [];
+      Jobs NewQueue() => [];
+      int Run() {
+        var jobs = NewQueue();
+        jobs.Enqueue(12);
+        jobs.TryDequeue(out int first);
+        values.Add("answer",first);
+        Queue<int> fifo = [];
+        fifo.Enqueue(values["answer"]);
+        return fifo.Dequeue();
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),12);
+});
+
 test('in-memory queues and unbounded collection remove one item at a time', async () => {
   const instance = await create(`
     using System.Collections.Concurrent;

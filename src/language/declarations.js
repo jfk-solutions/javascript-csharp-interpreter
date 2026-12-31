@@ -349,17 +349,20 @@ export function declarations(p) {
   function member(cls) {
     const flags = prefix(cls.name);
     const ctor = constructorName(cls.name);
-    if (!ctor && startsType()) return declaration(cls.namespace, flags, cls);
-    if (peek() === 'extension' && ['(', '<'].includes(peek(1))) return extensionBlock(cls);
-    const event = take('event');
-    const isStatic = flags.has('static') || flags.has('const');
-    const destructor = take('~');
     // In "readonly ref readonly T", the first readonly restricts rebinding
     // the field and the second restricts writes through its reference.
     const refIndex = flags.modifiers.indexOf('ref');
     const refReturn = refIndex >= 0;
     const readonlyReturn = refReturn && flags.modifiers[refIndex + 1] === 'readonly';
     const readonlyBinding = flags.has('readonly') && (!refReturn || flags.modifiers.indexOf('readonly') < refIndex);
+    // After "ref readonly", record and union can start a type name.
+    // Likewise "ref extension<T>" starts a reference to a generic type.
+    const contextualName = readonlyReturn && (peek() === 'record' || peek() === 'union');
+    if (!ctor && !contextualName && startsType()) return declaration(cls.namespace, flags, cls);
+    if (!refReturn && peek() === 'extension' && ['(', '<'].includes(peek(1))) return extensionBlock(cls);
+    const event = take('event');
+    const isStatic = flags.has('static') || flags.has('const');
+    const destructor = take('~');
     let result, name, generic = [], checked = false, explicitInterface;
     if (ctor || destructor) {
       result = 'void';

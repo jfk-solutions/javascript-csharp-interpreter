@@ -590,6 +590,34 @@ test('ref field rebinding and referent writability are independent', () => {
   assert.deepEqual(type.methods.map(m=>m.readonlyReturn),[false,true,true]);
 });
 
+test('ref signatures distinguish contextual type names from nested declarations and extensions', () => {
+  const {classes} = parse(`
+    namespace record { public struct Item {} }
+    public struct @union<T> {}
+    public struct @extension<T> {}
+    public interface IReader<T> where T : unmanaged, allows ref struct {
+      ref readonly record.Item Current { get; }
+      ref readonly union<int> this[int i] { get; }
+      ref readonly extension<int> Read();
+    }
+    public ref struct Holder {
+      public readonly ref readonly record.Item Field;
+      public ref extension<int> Link;
+      public ref readonly union<int>[] Items => throw null;
+    }
+  `);
+  const [reader,holder] = classes.slice(-2);
+  assert.deepEqual(reader.constraints,[{parameter:'T',types:['unmanaged','allows ref struct']}]);
+  assert.deepEqual(reader.fields.map(f=>f.type),['record.Item','union<int>']);
+  assert.equal(reader.methods[0].result,'extension<int>');
+  assert.ok([...reader.fields,...reader.methods].every(m=>m.refReturn && m.readonlyReturn));
+  assert.deepEqual(holder.fields.map(f=>[f.type,f.readonlyReturn]),[
+    ['record.Item',true],['extension<int>',false],['union<int>[]',true]
+  ]);
+  assert.ok(holder.fields[0].readonly);
+  assert.ok(holder.fields[1].refReturn);
+});
+
 test('required partial properties can have nested tuple and tuple-array types', () => {
   const [settings] = parse(`
     public partial class Settings {

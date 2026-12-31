@@ -6,6 +6,117 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('using disposes the converted resource and honors explicit IDisposable implementations', () => {
+  const log = [];
+  const instance = new CSharpInterpreter({globals:{Log:value=>log.push(value)}}).create(`
+    using System;
+    class Sample {
+      void Run() {
+        using Resource first = 3, second = 4;
+        using (Resource third = 5) Log(third.Id);
+      }
+    }
+    class Resource : IDisposable {
+      public int Id;
+      public static implicit operator Resource(int id) => new Resource { Id = id };
+      public void Dispose() => Log(-1);
+      void IDisposable.Dispose() => Log(Id);
+    }`, 'Sample');
+  instance.invoke('Run');
+  assert.deepEqual(log,[5,5,4,3]);
+});
+
+test('using an existing struct disposes a temporary copy', () => {
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Sample {
+      int Run() {
+        var source = new Value { Count = 2 };
+        using (source) {}
+        return source.Count;
+      }
+    }
+    struct Value : IDisposable {
+      public int Count;
+      public void Dispose() { Count++; }
+    }`, 'Sample');
+  assert.equal(instance.invoke('Run'),2);
+});
+
+test('exception filters run before using and finally unwind across calls', () => {
+  const log = [];
+  const instance = script(`
+    bool Filter(string name) { Log(name); return true; }
+    void Throw() {
+      using var resource = new Resource();
+      try { throw new Exception("failure"); }
+      finally { Log("inner"); }
+    }
+    void Run() {
+      try {
+        try { Throw(); }
+        catch (Exception e) when (Filter("reject") && false) { Log("bad"); }
+        finally { Log("middle"); }
+      }
+      catch (Exception e) when (Filter("accept") && e.Message is string text) { Log(text); }
+      finally { Log("outer"); }
+    }`,{globals:{Log:value=>log.push(value)},classes:{Resource:()=>({Dispose(){log.push('dispose');}})}});
+  instance.invoke('Run');
+  assert.deepEqual(log,['reject','accept','inner','dispose','middle','failure','outer']);
+});
+
+test('a later acquisition failure unwinds earlier resources and the outermost disposal wins', () => {
+  const log = [];
+  const instance = new CSharpInterpreter({globals:{Log:value=>log.push(value)}}).create(`
+    using System;
+    class Sample {
+      Resource Fail() => throw new Exception("acquire");
+      void Run() {
+        try {
+          using (Resource a = new Resource("a"), b = new Resource("b"), c = Fail()) {}
+        } catch (Exception e) { Log(e.Message); }
+      }
+    }
+    class Resource : IDisposable {
+      string name;
+      public Resource(string name) { this.name = name; }
+      public void Dispose() { Log(name); throw new Exception("dispose " + name); }
+    }`, 'Sample');
+  instance.invoke('Run');
+  assert.deepEqual(log,['b','a','dispose a']);
+});
+
+test('script cleanup cannot turn an evaluator failure into a catchable script exception', () => {
+  const instance = script(`
+    int Run() {
+      try {
+        try { Missing(); } finally { throw new Exception("masked"); }
+      } catch { return 1; }
+      return 0;
+    }`);
+  assert.throws(()=>instance.invoke('Run'),/Missing/);
+});
+
+test('using declaration bindings are read-only and host disposal failures still release outer resources', () => {
+  const released = [];
+  const instance = script(`
+    void Rebind() { using var original = Open("original"); original = null; }
+    void Fail() {
+      try {
+        using var outer = Open("outer");
+        using var inner = Open("inner");
+      } catch { }
+    }`,{globals:{Open:name=>({
+    Dispose() {
+      released.push(name);
+      if (name === 'inner') throw new Error('host disposal failed');
+    }
+  })}});
+  assert.throws(()=>instance.invoke('Rebind'),/Invalid assignment/);
+  assert.throws(()=>instance.invoke('Fail'),/host disposal failed/);
+  assert.deepEqual(released,['original','inner','outer']);
+});
+
 test('using conditionals evaluate and dispose only the selected resource', () => {
   const events = [];
   const resource = name => ({ Dispose() { events.push(name); } });
@@ -154,6 +265,48 @@ test('nested and mixed deconstruction evaluates each source once', () => {
     }
   `);
   assert.equal(instance.invoke('Run'),20);
+});
+
+test('mixed deconstruction distinguishes a ref-returning var call from a nested designation', () => {
+  const instance = script(`
+    int[] cells = new int[2];
+    ref int var(int index) => ref cells[index];
+    int Run() {
+      (var(0), int a) = (2, 3);
+      (int b, var(1)) = (4, 5);
+      for ((var(0), int i) = (a, 0); i < 2; i++) cells[1]++;
+      (var (x, y), int z) = ((a, b), 6);
+      return cells[0] * 100 + cells[1] * 10 + x + y + z;
+    }
+  `);
+  assert.equal(instance.invoke('Run'),383);
+});
+
+test('scoped deconstruction bindings retain their modifiers in statements and loops', () => {
+  const unit = new CSharpInterpreter().parse(`
+    using System;
+    class Sample {
+      public void Deconstruct(out Span<int> values, out int size) { values = default; size = 1; }
+      int Run() {
+        (scoped Span<int> first, int n) = this;
+        foreach ((scoped var item, int count) in new[] { this }) n += count;
+        for ((scoped System.Span<int> view, int i) = this; i < 3; i++) n++;
+        return n;
+      }
+    }
+  `);
+  const [local,each,loop] = unit.classes[0].methods[1].body.items;
+  assert.deepEqual(local.names[0],{scoped:true,type:'Span<int>',name:'first'});
+  assert.deepEqual(each.names[0],{scoped:true,type:'var',name:'item'});
+  assert.deepEqual(loop.init.names[0],{scoped:true,type:'System.Span<int>',name:'view'});
+});
+
+test('scoped remains a type name in the last position of a deconstruction', () => {
+  const unit = new CSharpInterpreter().parse(`
+    class @scoped {}
+    class Sample { void Run() { (int n, scoped item) = (1, new @scoped()); } }
+  `);
+  assert.deepEqual(unit.classes[1].methods[0].body.items[0].names[1],{type:'scoped',name:'item'});
 });
 
 test('tuple foreach variables, typed nested designations and inferred bindings', () => {

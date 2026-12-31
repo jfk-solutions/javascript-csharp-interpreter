@@ -459,6 +459,42 @@ For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ 
 
 The interpreter tracks primitive types in script-created `object[]` and `List<object>` containers. For example, `new object[] { 1, 1L }.OfType<long>().Count()` returns one. Unbox a value to its original type before converting it. For a boxed `long`, use `(int)(long)value`. Host callbacks still receive ordinary JavaScript values. Host-created numbers alone cannot communicate the original integer width.
 
+### Read-only virtual files
+
+Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs. The interpreter captures the iterable once. Each session gets its own index, released on disposal. There is no operating system fallback.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const engine = new CSharpInterpreter({
+  virtualFiles: [
+    ['/project/messages/en.txt', 'Ready'],
+    ['/project/messages/fr.txt'], // visible name, no content access
+    ['/project/archive/']        // empty directory
+  ],
+  virtualWorkingDirectory: '/project'
+});
+const script = await engine.createAsync(`
+  using System.IO;
+  class Report {
+    public string Run() {
+      var dir = new DirectoryInfo("messages");
+      var count = dir.GetFileSystemInfos().Length;
+      var text = File.ReadAllText(Path.Combine(dir.FullName, "en.txt"));
+      return $"{count} entries, {text}";
+    }
+  }`, 'Report');
+try {
+  console.log(script.invoke('Run')); // 2 entries, Ready
+} finally {
+  script.dispose();
+}
+```
+
+Paths are case-sensitive. Both slash styles are accepted and output uses forward slashes. Host entries always start at the virtual root. Relative script paths start at `virtualWorkingDirectory`, an existing absolute virtual directory that defaults to `/`. The working directory is a starting point. Scripts can access every supplied entry, including siblings. Attempts to traverse above the virtual root fail. Listings include immediate children only. A file without text still passes `File.Exists`, but `ReadAllText` and `FileInfo.Length` fail. File lengths count UTF-8 bytes.
+
+`Directory.CreateDirectory` returns the metadata for an existing directory. Attempting to create a missing directory raises `UnauthorizedAccessException` and leaves the tree unchanged.
+
 ### Compatibility limits
 
 The stream readers and writers accept a `MemoryStream` created in the same interpreter session. Pass an encoding and `leaveOpen` set to true to reuse a stream after disposing its reader or writer. A stream holds up to 1 MiB and the normal execution budget still applies. A supplied byte array provides fixed-size backing storage. The text reader decodes the remaining buffer on first access, so the stream position can advance ahead of the characters returned.
@@ -472,7 +508,9 @@ The stream readers and writers accept a `MemoryStream` created in the same inter
 - Managed `stackalloc` supports explicit `Span<T>` and `ReadOnlySpan<T>` targets with primitive elements. Lifetime analysis is incomplete. Unsafe pointer operations are rejected at execution.
 - LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. Each enumeration of a script iterator gets its own parameters, including async iterators. Captured variables and the receiver remain shared. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
 - Regex supports named captures and replacement strings such as `${name}`. Lookarounds, balancing groups and pattern backreferences are unavailable.
-- The package supplies no filesystem, `System.IO.Path`, socket or process access. The optional [virtual files example](examples/virtual-files.js) shows how to inject `globals: virtualFiles([['/notes.txt', 'Hello']])`. Its `File`, `Path` and `Directory` globals use a read-only, case-sensitive in-memory snapshot with one virtual root.
+- The package supplies no native filesystem, socket or process access. The [virtual files example](examples/virtual-files.js) also supports hosts that register individual globals.
+- The default comparer in `Dictionary<object,T>` and LINQ lookups distinguishes boxed keys such as `1` and `1L`. JavaScript hosts receive an iterable of key-value pairs for this dictionary because a native `Map` would merge the two numeric keys. Other dictionary key types retain their existing representation.
+- Synchronous exception filters run before stack unwinding. Filters across asynchronous suspension points have partial support.
 
 ## Performance measurements
 

@@ -6,7 +6,7 @@ import { stringComparerKey } from './system/strings.js';
 import { simple, typeArguments } from '../runtime/types.js';
 import { scalarType } from '../runtime/generics.js';
 import { aliasBoxes, boxedAt, markBox } from '../runtime/boxing.js';
-import { withCallContext } from '../runtime/host.js';
+import { genericMethod, withCallContext } from '../runtime/host.js';
 import { decimalOp, isDecimal } from '../decimal.js';
 import { queueOperations } from './queue.js';
 import { linkedLists } from './linked-list.js';
@@ -19,6 +19,8 @@ const stacks = new WeakMap();
 const views = new WeakSet();
 const viewSources = new WeakMap();
 const listEnumerators = new WeakMap();
+const objectMaps = new WeakMap();
+const entryBoxes = new WeakMap();
 const elementType = Symbol.for('csharp.elementType');
 const argumentType = hint => hint?.boxedType ?? hint?.type;
 const contextual = fn => withCallContext((...args) => fn({},[],...args),fn);
@@ -250,24 +252,88 @@ export function collections(runtime) {
     return result;
   }
 
-  function index(target,key) {
+  // Use typed buckets only for object keys with the default comparer.
+  // Enumeration projects the original primitives, never the interned tokens.
+  const dictionaryFactory = genericMethod(function(types,...args) {
+    // Other CLR modules use the ordinary JS factory without generic arguments.
+    if (this !== undefined || !Array.isArray(types) || !Object.isFrozen(types))
+      return Dictionary(...arguments);
+    if (!['object','dynamic'].includes(simple(types[0])) || isComparer(args[0]) || args[1] != null)
+      return Dictionary(...args);
+    const source = args[0];
+    const table = Dictionary(typeof source === 'number' ? source : undefined);
+    const buckets = new Map(), tokens = new WeakMap();
+    function resolve(key,hint,insert = false) {
+      if (typeof key !== 'number' && typeof key !== 'string' && typeof key !== 'bigint') return key;
+      const type = simple(argumentType(hint));
+      if (!type || type === 'object' || type === 'dynamic' || type === 'var' || type === scalarType(key)) return key;
+      let bucket = buckets.get(type);
+      if (bucket?.has(key)) return bucket.get(key);
+      const token = Object.freeze(Object.create(null));
+      if (insert) {
+        if (!bucket) buckets.set(type,bucket = new Map());
+        bucket.set(key,token);
+        tokens.set(token,{key,type});
+      }
+      return token;
+    }
+    function forget(token) {
+      const item = tokens.get(token);
+      if (item) buckets.get(item.type).delete(item.key);
+    }
+    function entry(token,item) {
+      const key = tokens.get(token);
+      const pair = pairs.construct(types,key ? key.key : token,item);
+      entryBoxes.set(pair,{Key:key?.type, Value:table.storedBox(token)});
+      return pair;
+    }
+    const result = deferred(function* () {
+      const version = table.version;
+      for (const [k,v] of Map.prototype.entries.call(table)) {
+        tick();
+        yield entry(k,v);
+        if (table.version !== version) fail('InvalidOperationException','Dictionary changed during enumeration');
+      }
+    });
+    objectMaps.set(result,{table,types,resolve,entry,tokens,forget,clear:()=>buckets.clear()});
+    if (typeof source !== 'number') for (const pair of contents(source)) {
+      if (!Object.hasOwn(pair,'Key') || !Object.hasOwn(pair,'Value')) throw new TypeError('Expected key-value pairs');
+      const meta = entryBoxes.get(pair);
+      const key = resolve(pair.Key,{type:meta?.Key},true);
+      if (table.has(key)) fail('ArgumentException','Duplicate dictionary key');
+      table.set(key,pair.Value,meta?.Value,types[1]);
+    }
+    return result;
+  });
+
+  function index(target,key,hint) {
+    const objectMap = objectMaps.get(target);
+    if (objectMap) target = objectMap.table;
     if (!(target instanceof KeyedMap)) return;
     if (key == null) fail('ArgumentNullException','Null dictionary key');
-    const type = typeArguments(isType?.hostTypes?.get(target)?.[0] ?? '')[1];
+    const type = objectMap?.types[1] ?? typeArguments(isType?.hostTypes?.get(target)?.[0] ?? '')[1];
+    const resolve = insert => objectMap ? objectMap.resolve(key,hint,insert) : key;
     const boxed = ['object','dynamic'].includes(simple(type));
     return {
       type,
-      get boxedType() { return boxed ? target.box(key) : undefined; },
-      set boxedType(box) { if (boxed) target.mark(key,box); },
+      get boxedType() { return boxed ? target.box(resolve(false)) : undefined; },
+      set boxedType(box) { if (boxed) target.mark(resolve(false),box); },
       get() {
-        if (!target.has(key)) fail('KeyNotFoundException','Dictionary key not found');
-        return target.get(key,type);
+        const k = resolve(false);
+        if (!target.has(k)) fail('KeyNotFoundException','Dictionary key not found');
+        return target.get(k,type);
       },
-      set(item,source,box) { target.set(key,item,boxed ? box ?? source : undefined,source); }
+      set(item,source,box) { target.set(resolve(true),item,boxed ? box ?? source : undefined,source); }
     };
   }
 
   function getValueOrDefault(result,hints,dictionary,key,fallback) {
+    const objectMap = objectMaps.get(dictionary);
+    if (objectMap) {
+      dictionary = objectMap.table;
+      key = objectMap.resolve(key,hints[1]);
+      result.type ??= objectMap.types[1];
+    }
     if (!(dictionary instanceof Map)) throw new TypeError('Expected dictionary');
     if (key == null) fail('ArgumentNullException','Null dictionary key');
     const managed = dictionary instanceof KeyedMap;
@@ -328,7 +394,10 @@ export function collections(runtime) {
     const link = linked.member(value, key, context);
     if (link) return link;
     const pair = pairs.member(value,key,context);
-    if (pair) return pair;
+    if (pair) {
+      if (key === 'Key' || key === 'Value') pair.boxedType = entryBoxes.get(value)?.[key];
+      return pair;
+    }
     if (stacks.has(value)) {
       const values = stacks.get(value);
       if (key === 'Count' && !context.call) return read(values.length);
@@ -345,14 +414,17 @@ export function collections(runtime) {
         CopyTo: (target, index) => copyTo(value, target, index)
       }, key);
     }
+    const objectMap = objectMaps.get(value);
+    const receiver = value;
+    if (objectMap) value = objectMap.table;
     if (value instanceof Map || value instanceof Set) {
       const prototype = value instanceof KeyedMap ? KeyedMap.prototype :
         value instanceof KeyedSet ? KeyedSet.prototype :
         value instanceof Set ? Set.prototype : Map.prototype;
       if (key === 'Count' && !context.call)
         return read((value instanceof Set ? setSize : mapSize).call(value));
-      if (key === 'Clear') return read(() => prototype.clear.call(value));
-      const args = typeArguments(context.receiverType ?? isType?.hostTypes?.get(value)?.[0] ?? '');
+      if (key === 'Clear') return read(() => { objectMap?.clear(); prototype.clear.call(value); });
+      const args = objectMap?.types ?? typeArguments(context.receiverType ?? isType?.hostTypes?.get(value)?.[0] ?? '');
       function checkOutput(output) {
         if (!isReference(output) || output.modifier !== 'out') throw new TypeError('Expected out argument');
       }
@@ -455,7 +527,8 @@ export function collections(runtime) {
               const next = iterator.next();
               if (next.done) { current = null; return false; }
               const [k,v] = next.value;
-              current = pairs.construct([args[0] ?? 'object',args[1] ?? 'object'], k, v);
+              current = objectMap ? objectMap.entry(k,v) :
+                pairs.construct([args[0] ?? 'object',args[1] ?? 'object'], k, v);
               return true;
             },
             Dispose() {}
@@ -465,7 +538,9 @@ export function collections(runtime) {
       if (key === 'Keys' || key === 'Values') {
         const view = [];
         for (const pair of iterate(value, tick)) {
-          view.push(key === 'Keys' ? copyValue(pair.Key,args[0]) : copyValue(pair.Value,args[1]));
+          const meta = key === 'Keys' && objectMap?.tokens.get(pair.Key);
+          view.push(key === 'Keys' ? copyValue(meta ? meta.key : pair.Key,args[0]) : copyValue(pair.Value,args[1]));
+          if (meta) markBox(view,view.length-1,meta.type);
           if (boxed && key === 'Values') markBox(view,view.length-1,value.storedBox(pair.Key));
         }
         if (args.length === 2) Object.defineProperty(view,elementType,{value:args[key === 'Keys' ? 0 : 1]});
@@ -473,6 +548,7 @@ export function collections(runtime) {
         return read(Object.freeze(view));
       }
       const missing = () => defaultValue(args[1]);
+      const resolve = (k,hints,insert = false) => objectMap ? objectMap.resolve(k,hints[0],insert) : k;
       function tryAdd(k,item,hint) {
         if (k == null) fail('ArgumentNullException','Null dictionary key');
         if (prototype.has.call(value,k)) return false;
@@ -485,21 +561,24 @@ export function collections(runtime) {
         const exists = prototype.has.call(value,k);
         const item = exists ? prototype.get.call(value,k,args[1]) : missing();
         const box = boxed && exists ? value.box(k) : undefined;
-        if (exists && remove) prototype.delete.call(value,k);
+        if (exists && remove) {
+          prototype.delete.call(value,k);
+          objectMap?.forget(k);
+        }
         output.set(item,args[1],box);
         if (boxed) output.boxedType = box;
         return exists;
       }
       if (key === 'GetValueOrDefault') return {result:args[1],get:()=>contextual((result,hints,k,fallback)=>{
         result.type = args[1];
-        return getValueOrDefault(result,[undefined,...hints],value,k,fallback);
+        return getValueOrDefault(result,[undefined,...hints],receiver,k,fallback);
       })};
       return method({
         Add:contextual((_,hints,k,item) => {
-          if (!tryAdd(k,item,hints[1])) fail('ArgumentException','Duplicate dictionary key');
+          if (!tryAdd(resolve(k,hints,true),item,hints[1])) fail('ArgumentException','Duplicate dictionary key');
         }),
-        TryAdd:contextual((_,hints,k,item) => tryAdd(k,item,hints[1])),
-        ContainsKey: k => prototype.has.call(value, k),
+        TryAdd:contextual((_,hints,k,item) => tryAdd(resolve(k,hints,true),item,hints[1])),
+        ContainsKey:contextual((_,hints,k) => prototype.has.call(value,resolve(k,hints))),
         ContainsValue:contextual((_,hints,item) => {
           const {equals} = equality(null,runtime);
           const type = boxed && simple(argumentType(hints[0]) ?? scalarType(item));
@@ -511,13 +590,14 @@ export function collections(runtime) {
           }
           return false;
         }),
-        Remove(k,output) {
-          if (arguments.length === 1) return prototype.delete.call(value,k);
-          return retrieve(output,k,true);
-        },
-        TryGetValue(k, output) {
-          return retrieve(output,k,false);
-        }
+        Remove:contextual((_,hints,k,...rest) => {
+          const token = resolve(k,hints);
+          if (rest.length) return retrieve(rest[0],token,true);
+          const removed = prototype.delete.call(value,token);
+          if (removed) objectMap?.forget(token);
+          return removed;
+        }),
+        TryGetValue:contextual((_,hints,k,output) => retrieve(output,resolve(k,hints),false))
       }, key);
     }
     return queues.member(value, key, context);
@@ -907,13 +987,14 @@ export function collections(runtime) {
         copyBoxes(input,result);
         return result;
       },
-      Dictionary,
+      Dictionary:dictionaryFactory,
       HashSet,
       KeyValuePair: pairs.construct,
       SortedList: (input, comparer) => Dictionary(input, comparer, true),
       Queue: input => queues.create(input),
       Stack
     },
+    collectionTargets:['List','HashSet','Dictionary','SortedList','Queue','Stack','LinkedList'],
     defaults: {KeyValuePair:pairs.empty},
     deconstruct:pairs.deconstruct,
     index,

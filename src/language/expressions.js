@@ -130,7 +130,7 @@ export function expressions(p) {
     if (!element && sizes.length) fail('Expected stackalloc element type');
     return {kind:'stackalloc', name:element + '[]', sizes, init};
   }
-  function attributes() {
+  function skipAttributes() {
     while (take('[')) {
       let level = 1;
       while (level) {
@@ -149,13 +149,19 @@ export function expressions(p) {
     ) && take('scoped');
   }
   function lambdaHead() {
-    attributes();
+    // '[' may equally start a collection expression. Parsing its elements
+    // during speculation would recursively reparse nested collections.
+    const attributeStart = peek()==='[' ? mark() : null;
+    if (attributeStart) skipAttributes();
     let isStatic = take('static');
-    const async = peek(1) !== '=>' && take('async');
+    // In async<T> () => ... the contextual keyword names the return type.
+    // It may also be qualified, nullable, an array or a pointer.
+    const async = !['=>','<','.','::','?','[','*'].includes(peek(1)) && take('async');
     if (async && !isStatic) isStatic = take('static');
     const anonymous = peek(1) !== '*' && take('delegate');
     let result, variadic = false;
     const defaults = [], modifiers = [], types = [], scoped = [];
+    const readonly = [], parameterAttributes = [];
     if (!anonymous && peek(1) !== '=>') {
       // Explicit return type, including tuple and ref readonly returns.
       result = attempt(() => {
@@ -180,10 +186,10 @@ export function expressions(p) {
       }
       params = list(')', () => {
         if (variadic) fail('Expected params parameter last');
-        attributes();
+        parameterAttributes.push(p.attributes());
         const scopedFirst = scopedParameter();
         const modifier = ['ref', 'in', 'out', 'params'].includes(peek()) ? next() : null;
-        if (modifier === 'ref') take('readonly');
+        readonly.push(modifier === 'ref' && take('readonly'));
         scoped.push(scopedFirst || scopedParameter());
         modifiers.push(modifier);
         variadic = modifier === 'params';
@@ -194,7 +200,16 @@ export function expressions(p) {
       });
     } else if (!anonymous) params = [id()];
     if (!anonymous && !take('=>')) return null;
-    return {kind:'lambda', params, async, static:isStatic, result, defaults, variadic, types, modifiers, scoped};
+    const lambda = {kind:'lambda', params, async, static:isStatic, result, defaults, variadic, types, modifiers, scoped};
+    if (readonly.includes(true)) lambda.readonly = readonly;
+    if (parameterAttributes.some(a=>a.length)) lambda.parameterAttributes = parameterAttributes;
+    if (attributeStart) {
+      const end = mark();
+      reset(attributeStart);
+      lambda.attributes = p.attributes();
+      reset(end);
+    }
+    return lambda;
   }
   function anonymousMethod() {
     let n = 0;
@@ -629,7 +644,7 @@ export function expressions(p) {
         const name = arraySuffix(type({nullable:false}),true,beforeColon);
         return name.endsWith(']') ? name : null;
       });
-      if (tuple) return {kind:'type',name:tuple,binding:binding()};
+      if (tuple) return peek()==='{' ? propertyPattern(tuple) : {kind:'type',name:tuple,binding:binding()};
     }
     if (take('not')) return {kind:'not', pattern:pattern(3, isTest, beforeColon, constantMin)};
     if (peek() === 'var' && (identifier(peek(1)) || peek(1) === '(')) { next(); return designation(); }
@@ -639,15 +654,7 @@ export function expressions(p) {
     // Multiplication can follow a constant name. A pointer is not a pattern
     // type, so do not consume its '*' while speculating here.
     const name = identifier() ? attempt(() => arraySuffix(type({nullable:false,pointer:false}),true,beforeColon)) : null;
-    if (take('{')) {
-      const properties = list('}', () => {
-        let key = id();
-        while (take('.')) key += '.' + id();
-        expect(':');
-        return {key, pattern:pattern()};
-      }, true);
-      return {kind:'property', name, properties, binding:binding()};
-    }
+    if (peek()==='{') return propertyPattern(name);
     if (take('(')) {
       const items = list(')', () => {
         const label = identifier() && peek(1) === ':' ? id() : null;
@@ -656,7 +663,11 @@ export function expressions(p) {
         if (label) item.label = label;
         return item;
       });
-      if (!name && items.length === 1) {
+      // A single subpattern is normally grouping. A positional label,
+      // trailing designation or property clause selects deconstruction.
+      if (!name && items.length === 1 && !items[0].label && peek() !== '{') {
+        const capture = binding();
+        if (capture) return {kind:'positional', name, items, binding:capture};
         const item = items[0];
         // A grouped constant may be only the left operand, e.g. (A+1)*2.
         // Continue from its parsed tree to avoid reparsing nested groups.
@@ -682,6 +693,16 @@ export function expressions(p) {
     }
     reset(prefix);
     return {kind:'constant', expr:expression(constantMin)};
+  }
+  function propertyPattern(name) {
+    expect('{');
+    const properties = list('}', () => {
+      let key = id();
+      while (take('.')) key += '.' + id();
+      expect(':');
+      return {key, pattern:pattern()};
+    }, true);
+    return {kind:'property', name, properties, binding:binding()};
   }
   function designation() {
     if (take('_')) return {kind:'discard'};

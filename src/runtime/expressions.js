@@ -135,12 +135,15 @@ export function expressions(p) {
     }
     if (node.args.length > 1 && !Array.isArray(target) && typeof target !== 'string') {
       const indices = argumentsList(node.args,locals);
-      return member(target,indices[0],{...context,index:true,indices});
+      return member(target,indices[0],{...context,index:true,indices,indexNames:node.args.map(arg=>arg.argName)});
     }
     const type = Array.isArray(target) ? target[arrayType] : undefined;
     let ref;
     for (const arg of node.args) {
-      const key = evaluate(arg,locals);
+      // Preserve the key's declared and boxed types without evaluating it twice.
+      // Array and string indices are always offsets.
+      const hint = !Array.isArray(target) && typeof target !== 'string' ? {} : undefined;
+      const key = evaluate(arg,locals,undefined,hint);
       if (ref) target = ref.get();
       if (key?.[range]) {
         if (typeof target !== 'string' && !Array.isArray(target)) throw new TypeError('Expected array or string');
@@ -161,7 +164,7 @@ export function expressions(p) {
         }};
       } else {
         const pos = key?.[fromEnd] !== undefined ? offset(key,member(target,'Length').get()) : key;
-        ref = member(target,pos,{...context,index:true});
+        ref = member(target,pos,{...context,index:true,indexHint:pos===key ? hint : {type:'int'},indexName:arg.argName});
         const row = rowTypes.get(target);
         if (row && Number.isInteger(pos)) ref = {...ref,...row[pos]};
       }
@@ -259,7 +262,11 @@ export function expressions(p) {
         const {left,right} = item;
         if (right.kind === 'array' && right.initializer) {
           if (left.kind === 'index') {
-            const args = left.args.map(arg=>({kind:'literal',value:evaluate(arg,locals)}));
+            const args = left.args.map(arg=>{
+              const hint = {};
+              const value = evaluate(arg,locals,undefined,hint);
+              return {kind:'literal',value,numericType:hint.type,boxedType:hint.boxedType,argName:arg.argName};
+            });
             const index = {...left,args};
             populate(()=>indexReference(index,locals,receiver()).get(),right.items,locals);
           } else populate(()=>member(receiver(),left.name).get(),right.items,locals);
@@ -414,6 +421,11 @@ export function expressions(p) {
           rowTypes.set(row,types);
           return row;
         }
+        const collection = p.collectionTarget(expectedType,locals.owner);
+        if (collection && !node.items.length && !node.constructorArgs) {
+          context.type = collection;
+          return construct(collection,[],locals);
+        }
         if (node.constructorArgs) {
           if (!expectedType || expectedType === 'var') throw new TypeError('Missing collection target type');
           const args = argumentsList(node.constructorArgs,locals);
@@ -426,7 +438,7 @@ export function expressions(p) {
           }
           return result;
         }
-        const element = itemType(expectedType), values = [];
+        const element = itemType(collection ?? expectedType), values = [];
         const boxing = ['object','dynamic'].includes(simple(element));
         for (const [value,hint] of elements(node.items,locals,element)) {
           values.push(value);
@@ -434,8 +446,8 @@ export function expressions(p) {
         }
         if (expectedType?.endsWith('[]'))
           Object.defineProperty(values,arrayType,{value:expectedType});
-        if (/^(?:System\.Collections\.Generic\.)?(?:List|HashSet)</.test(expectedType))
-          return construct(expectedType,[values],locals);
+        if (collection && ['List','HashSet'].includes(simple(collection)))
+          return construct(collection,[values],locals);
         return values;
       }
       case 'tuple': {

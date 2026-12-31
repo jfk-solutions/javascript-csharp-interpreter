@@ -2,6 +2,88 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CSharpInterpreter} from '../src/index.js';
 
+test('script indexers distinguish numeric and boxed keys on get and set',t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Table {
+      public string Log = "";
+      public int this[int key] { get => 1; set => Log += "i"+value; }
+      public int this[long key] { get => 2; set => Log += "l"+value; }
+      public int this[uint key] { get => 3; set => Log += "u"+value; }
+      public int this[object key] {
+        get => key is uint && !(key is int) ? 4 : 0;
+        set => Log += key.GetType().Name + value;
+      }
+    }
+    class App {
+      string Run() {
+        var m = new Table();
+        object boxed = 1U;
+        m[1]++; m[1L]++; m[1U]++; m[boxed]++;
+        return m.Log;
+      }
+    }
+  `,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'i2l3u4UInt325');
+});
+
+test('indexer keys honor optional and named arguments across virtual dispatch',t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Base {
+      public virtual string this[int x, int y = 5] => "base";
+    }
+    class Derived : Base {
+      public override string this[int row, int col = 9] => $"{row}:{col}";
+    }
+    class App {
+      string Run() {
+        Base b = new Derived();
+        return b[1] + "," + b[y:2,x:3] + "," + ((Derived)b)[1];
+      }
+    }
+  `,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'1:5,3:2,1:9');
+});
+
+test('compound indexers convert once while keeping independent accessor parameters',t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Key {
+      public static int Calls;
+      public static implicit operator int(Key k) { Calls++; return 3; }
+    }
+    class Table {
+      public int Result;
+      public int this[int key] {
+        get { key++; return key; }
+        set { Result = key * 10 + value; }
+      }
+    }
+    class App {
+      int Run() {
+        var m = new Table();
+        m[new Key()] += 2;
+        return Key.Calls * 100 + m.Result;
+      }
+    }
+  `,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),136);
+});
+
+test('indexer params carry separate box metadata for each key',t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Table {
+      public string this[params object[] keys] => keys[0].GetType().Name + keys[1].GetType().Name;
+    }
+    class App {
+      string Run() { object value = 2L; return (new Table())[2U,value]; }
+    }
+  `,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'UInt32Int64');
+});
+
 test('base calls start above the lexical owner and preserve receiver identity',()=>{
   const instance = new CSharpInterpreter().create(`
     class A {

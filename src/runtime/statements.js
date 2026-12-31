@@ -14,6 +14,7 @@ export function statements(p) {
   const {unpack,prepare} = deconstruction(p);
   const {tick, evaluate, match, scope, invokeBody, declare, member, isType, defaultValue} = p;
   const caught = [];
+  let protectedRegion;
 
   function condition(expr,locals) {
     return p.condition(evaluate(expr,locals),locals);
@@ -58,28 +59,40 @@ export function statements(p) {
     if (node.awaited) throw new Error('Async disposal is unavailable');
     const {resource} = node;
     for (const item of resource.items ?? [resource]) {
-      const value = evaluate(item.expr ?? item.init,locals,item.type);
+      let value;
+      if (item.kind === 'var') {
+        // Dispose the converted local, not the source of the initializer.
+        const cell = variable(item,locals);
+        delete cell.set;
+        value = cell.get();
+      } else {
+        // The expression form captures a temporary even when its operand is
+        // an existing variable. A struct therefore gets an independent copy.
+        const hint = {};
+        value = p.copyValue(evaluate(item.expr,locals,undefined,hint),hint.type);
+      }
       if (value != null) resources.push(value);
-      if (item.kind === 'var') bind(item,value,locals);
     }
   }
 
-  function dispose(resources) {
-    let failure;
+  function dispose(resources, failure) {
     while (resources.length) {
+      const resource = resources.pop();
       try {
         tick();
-        member(resources.pop(),'Dispose').get()();
+        if (!p.disposeExplicit(resource)) member(resource,'Dispose',{call:true}).get()();
       } catch (error) {
-        if (!(error instanceof Thrown)) throw error;
-        failure = error;
+        if (!failure || failure instanceof Thrown) {
+          failure = error;
+          if (resources.length) failure = search(error) ?? error;
+        }
       }
     }
     if (failure) throw failure;
   }
 
   function* block(items, locals) {
-    let resources, labels;
+    let resources, labels, fatal;
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
       if (item.kind === 'function') localFunction(item,locals);
@@ -117,7 +130,10 @@ export function statements(p) {
           i = label.index - 1;
         } else if (result) return result;
       }
-    } finally { if (resources) dispose(resources); }
+    } catch (error) {
+      if (resources?.length) fatal = search(error);
+      throw error;
+    } finally { if (resources) dispose(resources,fatal); }
   }
 
   function variable(node,locals) {
@@ -128,6 +144,7 @@ export function statements(p) {
     const type = node.type === 'var' && hint.type ? hint.type : node.type;
     const cell = bind(type === node.type ? node : {...node,type},value,locals,hint.type);
     if (cell && ['object','dynamic'].includes(simple(type))) cell.boxedType = hint.boxedType ?? hint.type;
+    return cell;
   }
 
   // Straight-line bodies cannot suspend or transfer control. Check their
@@ -275,28 +292,63 @@ export function statements(p) {
     }
   }
 
-  function* handle(node, locals) {
-    try {
-      return yield* execute(node.body,locals);
-    } catch (error) {
-      if (!(error instanceof Thrown)) throw error;
-      for (const clause of node.catches) {
-        const frame = scope(locals);
-        if (clause.type && !isType(error.value,clause.type)) continue;
-        if (clause.name) declare(frame,clause.name,error.value,clause.type);
-        try {
-          if (clause.guard && !condition(clause.guard,frame)) continue;
-        } catch (filterError) {
-          if (filterError instanceof Thrown) continue;
-          throw filterError;
-        }
-        caught.push(error);
-        try { return yield* execute(clause.body,frame); }
-        finally { caught.pop(); }
+  function selectCatch(node, locals, error) {
+    for (const clause of node.catches) {
+      if (clause.type && !isType(error.value,clause.type)) continue;
+      const frame = scope(locals);
+      if (clause.name) declare(frame,clause.name,error.value,clause.type);
+      try {
+        if (clause.guard && !condition(clause.guard,frame)) continue;
+      } catch (filterError) {
+        if (filterError instanceof Thrown) continue;
+        throw filterError;
       }
+      return {clause,frame};
+    }
+  }
+
+  // C# selects a handler before unwinding finally blocks and using resources.
+  // Keep the filter frame for the catch body and never retry a rejected
+  // filter as the same exception travels through outer cleanup scopes.
+  function search(error) {
+    if (!(error instanceof Thrown)) return error;
+    const first = protectedRegion;
+    protectedRegion = undefined;
+    try {
+      for (let region = first; region; region = region.outer) {
+        if (region.error === error) break;
+        region.error = error;
+        region.selected = region.select(error);
+        if (region.selected) break;
+      }
+    } catch (fatal) { return fatal; }
+    finally { protectedRegion = first; }
+  }
+
+  function* handle(node, locals) {
+    let fatal;
+    try {
+      if (!node.catches.length) return yield* execute(node.body,locals);
+      const region = {outer:protectedRegion, select:p.bindEntry(error=>selectCatch(node,locals,error))};
+      protectedRegion = region;
+      try {
+        return yield* execute(node.body,locals);
+      } catch (error) {
+        const failure = search(error);
+        if (failure || !region.selected) throw failure ?? error;
+      } finally { protectedRegion = region.outer; }
+      const {clause,frame} = region.selected;
+      caught.push(region.error);
+      try { return yield* execute(clause.body,frame); }
+      finally { caught.pop(); }
+    } catch (error) {
+      if (node.cleanup) fatal = search(error);
       throw error;
     } finally {
-      if (node.cleanup) yield* execute(node.cleanup,locals);
+      if (node.cleanup) {
+        try { yield* execute(node.cleanup,locals); }
+        finally { if (fatal) throw fatal; }
+      }
     }
   }
 
@@ -343,10 +395,14 @@ export function statements(p) {
         throw new Error('Rethrow outside catch');
       case 'using': {
         const frame = scope(locals), resources = [];
+        let fatal;
         try {
           acquire(node,frame,resources);
           return yield* execute(node.body,frame);
-        } finally { dispose(resources); }
+        } catch (error) {
+          if (resources.length) fatal = search(error);
+          throw error;
+        } finally { dispose(resources,fatal); }
       }
       case 'lock':
         if (evaluate(node.expr,locals) == null) throw new TypeError('Null lock target');

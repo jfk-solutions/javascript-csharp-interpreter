@@ -23,10 +23,32 @@ function standalone(session,className) {
   catch (error) { session.dispose(); throw error; }
 }
 
+function captureFiles(entries) {
+  if (entries === undefined) return;
+  const files = [];
+  for (const pair of entries) {
+    if (files.length >= 100000) throw new RangeError('Virtual file index limit');
+    if (!Array.isArray(pair) || pair.length < 1 || pair.length > 2)
+      throw new TypeError('Expected virtual file [path, text?]');
+    const path = Object.getOwnPropertyDescriptor(pair,0);
+    const content = Object.getOwnPropertyDescriptor(pair,1);
+    if (typeof path?.value !== 'string' || content && (!Object.hasOwn(content,'value') ||
+        content.value !== undefined && typeof content.value !== 'string'))
+      throw new TypeError('Expected virtual file data');
+    files.push(Object.freeze([path.value,content?.value]));
+  }
+  return Object.freeze(files);
+}
+
 export class CSharpInterpreter {
   constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
     hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
-    diagnostics = false, httpTransport, networkInterfaces } = {}) {
+    diagnostics = false, httpTransport, networkInterfaces, virtualFiles, virtualWorkingDirectory } = {}) {
+    this.virtualFiles = captureFiles(virtualFiles);
+    if (virtualWorkingDirectory !== undefined && (virtualFiles === undefined ||
+        typeof virtualWorkingDirectory !== 'string' || !/^[\\/]/.test(virtualWorkingDirectory)))
+      throw new TypeError('Expected virtualFiles and an absolute virtual working directory');
+    this.virtualWorkingDirectory = virtualWorkingDirectory;
     this.networkInterfaces = captureNetworkInterfaces(networkInterfaces);
     if (httpTransport !== undefined && typeof httpTransport !== 'function') throw new TypeError('Expected an HTTP transport callback');
     this.httpTransport = httpTransport;

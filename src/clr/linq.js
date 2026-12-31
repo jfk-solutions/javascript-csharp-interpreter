@@ -166,9 +166,9 @@ export function linq(runtime) {
       return byValue.get(value);
     };
   }
-  function index(target,key) {
+  function index(target,key,hint) {
     const lookup = lookups.get(target);
-    if (lookup) return read(lookup.find(key) ?? lookup.empty);
+    if (lookup) return read(lookup.find(key,hint) ?? lookup.empty);
   }
   // Reading T copies value types. Preserve the declared source type so boxed
   // values in object and interface sequences can keep their reference identity.
@@ -206,6 +206,7 @@ export function linq(runtime) {
       const selected = normalized(selector(item));
       if (skipNullKeys && selected == null) continue;
       const declared = keyType ?? keyHint.declared;
+      keyHint.declared = declared;
       const snapshot = copyValue(selected,declared);
       const key = canonical(snapshot,true,keyHint);
       if (!groups.has(key)) {
@@ -283,7 +284,7 @@ export function linq(runtime) {
     const lookup = lookups.get(value);
     if (lookup) {
       if (key === 'Count' && !context.call) return read(lookup.groups.size);
-      if (key === 'Contains') return read(key => lookup.find(key) !== undefined);
+      if (key === 'Contains') return {...read(lookup.contains),result:'bool'};
     }
     const builtin = generic.member(value,key,context);
     if (!extensions.has(key)) return builtin;
@@ -341,15 +342,21 @@ export function linq(runtime) {
       const groupingType = keyType && groupType && 'IGrouping<' + keyType + ',' + groupType + '>';
       const build = canonical => group(items,selector,canonical,element,project,false,keyType,groupType);
       if (eager) {
-        const canonical = compare.keys();
+        const canonical = groupingKeys(compare,comparer);
         const groups = build(canonical);
         const lookup = typed(query(function* () { yield* groups.values(); }),groupingType);
         if (groupingType) {
           const type = 'ILookup<' + keyType + ',' + groupType + '>';
           runtime.tag?.(lookup,type,'System.Linq.' + type,'IEnumerable<' + groupingType + '>');
         }
-        const find = key => groups.get(canonical(normalized(key),false));
-        lookups.set(lookup,{groups,find,empty:Object.freeze(typed([],groupType))});
+        // A projected key's declared type may only become known when the
+        // selector runs. Indexing and Contains must use the same key space.
+        const declared = keyType ?? groupKeys.get(groups.values().next().value)?.declared;
+        const find = (key,hint) => groups.get(canonical(normalized(key),false,
+          {declared,type:hint?.boxedType ?? hint?.type}));
+        const contains = withCallContext(key => find(key) !== undefined,
+          (_,hints,key) => find(key,hints[0]) !== undefined);
+        lookups.set(lookup,{groups,find,contains,empty:Object.freeze(typed([],groupType))});
         return lookup;
       }
       const output = result ? context.types?.[2+args.length] ?? selectorType(result,keyType) : groupingType;

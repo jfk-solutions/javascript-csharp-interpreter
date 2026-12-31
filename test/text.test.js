@@ -215,6 +215,69 @@ test('StringBuilder overloads share character storage and preserve typed formatt
   assert.equal(instance.invoke('Run'),'B:Byzc!!bc/yzc!!/1,2,3/FFFFFFFFFFFFFFFF');
 });
 
+test('StringBuilder supports sliced character spans, value comparison and CopyTo offsets',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Text;
+    class Example {
+      bool Run() {
+        Span<char> data = stackalloc char[] {'a','b','c','d'};
+        ReadOnlySpan<char> source = data;
+        var b = new StringBuilder(4);
+        b.Append(source.Slice(1,2)).Insert(0,source.Slice(0,1)).Append('d');
+        if (!b.Equals(source) || !b.Equals(new StringBuilder("abcd",20))) return false;
+        b.Replace(source.Slice(0,2),source.Slice(2,2));
+        if (b.Equals(source) || b.ToString() != "cdcd") return false;
+        b.CopyTo(1,data.Slice(1),2);
+        return data[0] == 'a' && data[1] == 'd' && data[2] == 'c' && data[3] == 'd';
+      }
+      void Bad() {
+        ReadOnlySpan<char> chars = stackalloc char[3];
+        new StringBuilder("abc").CopyTo(0,chars,3);
+      }
+    }
+  `,'Example');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),true);
+  assert.throws(()=>instance.invoke('Bad'),/writable character span/);
+});
+
+test('StringBuilder chunk enumeration exposes UTF-16 content and independent arrays',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Text;
+    class Example {
+      string Run() {
+        var b = new StringBuilder("A💡Z");
+        var result = new StringBuilder();
+        foreach (var chunk in b.GetChunks()) {
+          var chars = chunk.ToArray();
+          chars[0] = '!';
+          result.Append(chunk.Span).Append(':').Append(chunk.Length).Append(':').Append(chunk.Slice(1,2));
+        }
+        return result.ToString();
+      }
+    }
+  `,'Example');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'A💡Z:4:💡');
+});
+
+test('StringBuilder character operations reject host getters, setters and spoofed builders',()=>{
+  const b = StringBuilder('keep');
+  let touched = false;
+  const data = Object.defineProperty([],0,{
+    get(){ touched = true; return 'x'; },
+    set(){ touched = true; }
+  });
+  assert.throws(()=>b.Append(data),TypeError);
+  assert.throws(()=>b.Insert(0,data),TypeError);
+  assert.throws(()=>b.AppendJoin(',',data),TypeError);
+  assert.throws(()=>b.CopyTo(0,data,0,1),TypeError);
+  assert.equal(b.Equals({get ToString(){ touched=true; return ()=>'keep'; }}),false);
+  assert.equal(touched,false);
+  assert.equal(b.ToString(),'keep');
+});
+
 test('StringBuilder capacities honor the configured maximum and preserve contents on failure',()=>{
   const b = StringBuilder(2,8);
   assert.equal(b.Capacity,2);

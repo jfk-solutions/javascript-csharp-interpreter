@@ -1,4 +1,4 @@
-import {candidate,choose} from './bindings.js';
+import {bind,candidate,cell,choose} from './bindings.js';
 import {canonical} from './generics.js';
 import {scriptAssignable} from './assignability.js';
 
@@ -116,7 +116,7 @@ export function dispatchTable(p,lookupType) {
     }
     throw new Error('Unknown method or wrong argument count: '+levels[0].methods[0].name);
   }
-  function field(type,key,isStatic,indices) {
+  function field(type,key,isStatic) {
     if (!type.fields.length) return;
     let index = fields.get(type);
     if (!index) {
@@ -128,11 +128,38 @@ export function dispatchTable(p,lookupType) {
       }
       fields.set(type,index);
     }
-    const first = (isStatic ? index.static : index.instance).get(key);
-    if (!first || !indices) return first;
-    const options = type.fields.filter(f=>!f.explicitInterface && f.name===key && !!f.static===isStatic).map(f=>
-      candidate(f,indices,undefined,p.isType,p.scriptType)).filter(Boolean);
-    return options.length ? choose(options,key).method : undefined;
+    return (isStatic ? index.static : index.instance).get(key);
   }
-  return {visible,implementation,selectMethod,field};
+  function indexer(type,key,isStatic,indices,names) {
+    const options = [];
+    for (const f of type.fields) {
+      if (f.explicitInterface || f.name !== key || !!f.static !== isStatic) continue;
+      const match = candidate(f,indices,names,p.isType,p.scriptType);
+      if (match) options.push(match);
+    }
+    return options.length ? choose(options,key) : undefined;
+  }
+  function bindIndexer(selection,member,owner,receiver) {
+    // The visible signature owns names and defaults. The selected virtual
+    // implementation can use different parameter names in its accessor.
+    const contract = selection.method;
+    if (member !== contract) {
+      selection.method = {...member,parameters:member.parameters.map((param,i)=>
+        ({...param,init:contract.parameters[i].init}))};
+    }
+    const args = p.scope(null,receiver);
+    args.declaring = owner;
+    args.owner = member.lexical ?? owner;
+    bind(args,selection,p.evaluate,p.declare);
+    // Compound assignment evaluates and converts each key once. Each
+    // accessor still has its own local parameter slots.
+    return frame=>{
+      for (const [name,ref] of args.bindings) {
+        const param = ref.set ? cell(p.copyValue(ref.get(),ref.type),ref.type,p.convert) : ref;
+        if (param !== ref) param.boxedType = ref.boxedType;
+        frame.bindings.set(name,param);
+      }
+    };
+  }
+  return {visible,implementation,selectMethod,field,indexer,bindIndexer};
 }

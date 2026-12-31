@@ -3,6 +3,93 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { getMemoryStream, memoryStream } from '../src/clr/memory-stream.js';
 
+test('MemoryStream async methods publish completed tasks and share the synchronous cursor', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.IO;
+    using System.Threading;
+    using System.Threading.Tasks;
+    class Probe {
+      async Task<byte[]> Run() {
+        var src = new MemoryStream(new byte[] {1,2,3,4});
+        var dst = new MemoryStream();
+        var bytes = new byte[3];
+        var first = src.ReadAsync(bytes,1,2,CancellationToken.None);
+        if (!first.IsCompletedSuccessfully || first.Result != 2 || src.Position != 2) return null;
+        await dst.WriteAsync(bytes,1,await first);
+        await src.CopyToAsync(dst,2,CancellationToken.None);
+        await dst.FlushAsync();
+        if (src.ReadByte() != -1) return null;
+        dst.Position = 0;
+        if (await dst.ReadAsync(bytes) != 3 || bytes[2] != 3) return null;
+        await dst.WriteAsync(bytes,CancellationToken.None);
+        await dst.DisposeAsync();
+        var closed = dst.ReadAsync(bytes,0,1);
+        if (!closed.IsFaulted) return null;
+        try { await closed; }
+        catch (ObjectDisposedException) { return dst.ToArray(); }
+        return null;
+      }
+    }`,'Probe');
+  assert.deepEqual(await instance.invoke('Run'),[1,2,3,1,2,3]);
+});
+
+test('canceled memory operations leave positions and buffers untouched and retain the token', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.IO;
+    using System.Threading;
+    using System.Threading.Tasks;
+    class Probe {
+      async Task<bool> Run() {
+        using var source = new CancellationTokenSource();
+        var token = source.Token;
+        source.Cancel();
+        var from = new MemoryStream(new byte[] {1,2,3});
+        var to = new MemoryStream();
+        var dest = new byte[2];
+        var read = from.ReadAsync(dest,0,2,token);
+        if (!read.IsCanceled || !to.WriteAsync(dest,token).IsCanceled ||
+            !from.CopyToAsync(to,token).IsCanceled || !to.FlushAsync(token).IsCanceled) return false;
+        try { await read; }
+        catch (OperationCanceledException ex) {
+          return ex.CancellationToken == token && from.Position == 0 && to.Length == 0 && dest[0] == 0;
+        }
+        return false;
+      }
+    }`,'Probe');
+  assert.equal(await instance.invoke('Run'),true);
+});
+
+test('memory tasks reject token lookalikes and preserve execution limits', async () => {
+  const instance = await new CSharpInterpreter({maxSteps:100}).createAsync(`
+    using System.IO;
+    using System.Threading;
+    using System.Threading.Tasks;
+    class Probe {
+      Task Flush(object fake) => new MemoryStream().FlushAsync(fake);
+      Task Write(byte[] data) => new MemoryStream().WriteAsync(data,0,data.Length);
+    }`,'Probe');
+  let touched = false;
+  const fake = {get IsCancellationRequested() { touched=true; return false; }};
+  assert.throws(()=>instance.invoke('Flush',fake),/Expected CancellationToken/);
+  assert.equal(touched,false);
+  assert.throws(()=>instance.invoke('Write',new Array(120).fill(1)),/limit/i);
+});
+
+test('memory operations remain awaitable without loading the optional task namespace', async () => {
+  const {classes:{MemoryStream}} = memoryStream();
+  const stream = MemoryStream([1,2,3]);
+  const remaining = MemoryStream();
+  const data = [0];
+  assert.equal(await stream.ReadAsync(data),1);
+  assert.deepEqual(data,[1]);
+  await stream.CopyToAsync(remaining);
+  assert.deepEqual(remaining.ToArray(),[2,3]);
+  await stream.DisposeAsync();
+  await assert.rejects(stream.ReadAsync(data),error=>error.value.Name === 'ObjectDisposedException');
+  assert.throws(()=>remaining.WriteAsync(data,{}),/Expected CancellationToken/);
+});
+
 test('MemoryStream supports managed spans, seeking, truncation and zero-filled gaps', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

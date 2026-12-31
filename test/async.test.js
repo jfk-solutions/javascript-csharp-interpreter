@@ -185,6 +185,154 @@ test('Task.WhenAll, switch, and await using with a host resource', async () => {
   assert.deepEqual(calls,['released']);
 });
 
+test('await using disposes the converted value and rejects assignment to a resource', async t=>{
+  const log = [];
+  const script = await new CSharpInterpreter({globals:{Report:n=>log.push(n)}}).createAsync(`
+    using System;
+    using System.Threading.Tasks;
+    class Lease : IAsyncDisposable {
+      int id;
+      public static implicit operator Lease(int id) => new Lease { id = id };
+      public async ValueTask DisposeAsync() { await Task.Yield(); Report(id); }
+    }
+    class Test {
+      public async Task Run() { await using Lease a = await Task.FromResult(5); }
+      public async Task Invalid() { await using Lease a = 7; a = null; }
+    }`,'Test');
+  t.after(()=>script.dispose());
+  await script.invoke('Run');
+  assert.deepEqual(log,[5]);
+  await assert.rejects(async ()=>script.invoke('Invalid'),/Invalid assignment/);
+  assert.deepEqual(log,[5,7]);
+});
+
+test('await using unwinds every declaration even when acquisition or several disposals throw',async()=>{
+  const calls = [];
+  const script = await create(`
+    class Lease : IDisposable, IAsyncDisposable {
+      string name;
+      public Lease(string n) { name = n; }
+      public void Dispose() { Record(name); throw new Exception(name); }
+      public async ValueTask DisposeAsync() {
+        await Task.Yield();
+        Dispose();
+      }
+    }
+    async Task<Lease> Fail() {
+      await Task.Yield();
+      throw new Exception("opening");
+    }
+    async Task<string> Read(bool fail) {
+      try {
+        await using Lease a = new Lease("first"), b = new Lease("second");
+        using var c = new Lease("sync");
+        await using Lease empty = null;
+        await using var d = fail ? await Fail() : new Lease("last");
+        throw new Exception("body");
+      } catch (Exception e) { return e.Message; }
+    }`,{globals:{Record:value=>calls.push(value)}});
+  assert.equal(await script.invoke('Read',false),'first');
+  assert.deepEqual(calls,['last','sync','second','first']);
+  calls.length = 0;
+  assert.equal(await script.invoke('Read',true),'first');
+  assert.deepEqual(calls,['sync','second','first']);
+});
+
+test('awaited cleanup cannot mask a host failure with a catchable script exception',async()=>{
+  const calls = [];
+  const script = await create(`
+    class Lease {
+      public async ValueTask DisposeAsync() {
+        await Task.Yield();
+        Record(1);
+        throw new Exception("cleanup");
+      }
+    }
+    async Task Read(bool inBody) {
+      try {
+        await using var outer = new Lease();
+        if (inBody) await Fail();
+        await using var inner = Acquire();
+      } catch { Record(-1); }
+    }`,{globals:{
+      Record:value=>calls.push(value),
+      Fail:async()=>{ throw new Error('host body'); },
+      Acquire:()=>({async DisposeAsync(){ throw new Error('host cleanup'); }})
+    }});
+  await assert.rejects(script.invoke('Read',true),/host body/);
+  await assert.rejects(script.invoke('Read',false),/host cleanup/);
+  assert.deepEqual(calls,[1,1]);
+});
+
+test('breaking an async iterator while nested finally clauses suspend never resumes the iterator body',async()=>{
+  const calls = [];
+  const script = await create(`
+    async IAsyncEnumerable<int> Sequence() {
+      try {
+        try { yield return 7; }
+        finally { await Task.Yield(); Record(1); }
+        Record(-1);
+        yield return 8;
+      } finally { await Task.Yield(); Record(2); }
+      Record(-2);
+    }
+    async Task<int> Read() {
+      await foreach (var n in Sequence()) return n;
+      return -1;
+    }`,{globals:{Record:value=>calls.push(value)}});
+  assert.equal(await script.invoke('Read'),7);
+  assert.deepEqual(calls,[1,2]);
+});
+
+test('DisposeAsync can precede enumeration or follow an early exit more than once',async()=>{
+  const calls = [];
+  const script = await create(`
+    async IAsyncEnumerable<int> Sequence() {
+      try { Record(1); yield return 7; Record(-1); }
+      finally { await Task.Yield(); Record(2); }
+    }`,{diagnostics:true,globals:{Record:value=>calls.push(value)}});
+  const unused = script.invoke('Sequence').GetAsyncEnumerator();
+  await unused.DisposeAsync();
+  assert.equal(await unused.MoveNextAsync(),false);
+  assert.deepEqual(calls,[]);
+  const started = script.invoke('Sequence').GetAsyncEnumerator();
+  assert.equal(await started.MoveNextAsync(),true);
+  assert.equal(await started.DisposeAsync(),undefined);
+  await started.DisposeAsync();
+  assert.equal(await started.MoveNextAsync(),false);
+  assert.deepEqual(calls,[1,2]);
+});
+
+test('await foreach and await using await explicit IAsyncDisposable implementations after a fault',async()=>{
+  const calls = [];
+  const script = await create(`
+    class Source : IAsyncDisposable {
+      int id;
+      public Source(int n) { id = n; }
+      public int Current => 1;
+      public Source GetAsyncEnumerator() => this;
+      public async ValueTask<bool> MoveNextAsync() {
+        await Task.Yield();
+        throw new FormatException("MoveNextAsync");
+      }
+      async ValueTask IAsyncDisposable.DisposeAsync() {
+        await Task.Yield();
+        Record(id);
+        if (id == 1) throw new InvalidOperationException("DisposeAsync");
+      }
+    }
+    async Task<string> Read() {
+      try {
+        await using var outer = new Source(2);
+        await foreach (var x in new Source(1)) Record(-1);
+      }
+      catch (InvalidOperationException e) { Record(3); return e.Message; }
+      return "unexpected";
+    }`,{globals:{Record:value=>calls.push(value)}});
+  assert.equal(await script.invoke('Read'),'DisposeAsync');
+  assert.deepEqual(calls,[1,2,3]);
+});
+
 test('await foreach disposes an async iterator on early break', async () => {
   const script = await create(`
     int count;

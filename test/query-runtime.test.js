@@ -498,3 +498,36 @@ test('tuple projections preserve boxed element types across copies, renamed fiel
     }
   `),[2,true,true,true,true,true,true]);
 });
+
+test('ToLookup indexers and Contains distinguish boxed keys by their original scalar type',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      object[] rows = { 2L,2,2U,2L,"x",'x',null };
+      var lookup = rows.ToLookup(x=>x);
+      object alias = 2L;
+      return new object[] { lookup.Count,lookup[alias].Count(),lookup[2].Count(),lookup[2U].Count(),
+        lookup[2UL].Any(),lookup.Contains(alias),lookup.Contains(2U),lookup.Contains(2UL),
+        lookup.Contains(null),lookup[null].Count(),lookup["x"].Single() is string,
+        lookup['x'].Single() is char,lookup.Select(g=>g.Key).ToArray() is [long,int,uint,string,char,null] };
+    }
+  `),[6,2,1,1,false,true,true,false,true,1,true,true,true]);
+});
+
+test('ToLookup carries key hints from projections and lets explicit comparers define equivalence',async ()=>{
+  assert.deepEqual(await report(`
+    class Same : IEqualityComparer<object> {
+      public int GetHashCode(object value) => 0;
+      public bool Equals(object a, object b) => true;
+    }
+    object Run() {
+      object[] values = { 3L,3 };
+      var pairs = from x in values select new { Key = x, Label = x is long ? "L" : "I" };
+      var byType = pairs.ToLookup(p => p.Key, p => p.Label);
+      var merged = values.ToLookup(x => x,new Same());
+      var insensitive = new[] { "A","a" }.ToLookup(x => x,StringComparer.OrdinalIgnoreCase);
+      return new object[] { byType[3L].Single(),byType[3].Single(),byType.Contains(3U),
+        merged.Count,merged.Contains(3U),merged[3U].Count(),merged.First().Key is long,
+        insensitive.Contains("a"),insensitive["A"].Count() };
+    }
+  `),['L','I',false,1,true,2,true,true,2]);
+});

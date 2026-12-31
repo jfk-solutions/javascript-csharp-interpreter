@@ -9,6 +9,8 @@ import { referenceArgument } from './references.js';
 // still use the synchronous evaluator (including its access checks).
 const suspends = new WeakMap();
 const yielded = Symbol('yield return');
+const endIterator = Symbol('dispose async iterator');
+const hostFailure = error => error !== endIterator && !(error instanceof Thrown);
 function asynchronous(node) {
   if (!node || typeof node !== 'object') return false;
   const cached = suspends.get(node);
@@ -112,7 +114,11 @@ export function asyncBody(p, body, locals, enumerating = false) {
     }
     if (later && !Array.isArray(target)) throw new TypeError('Cannot preserve an indexer reference across await');
     const args = [];
-    for (const index of arg.args) args.push(literal(yield* expression(index,frame)));
+    for (const index of arg.args) {
+      const key = {};
+      const value = yield* expression(index,frame,undefined,key);
+      args.push({...literal(value,key.type),boxedType:key.boxedType,argName:index.argName});
+    }
     return p.indexReference({...arg,args},frame,target,{receiverType:hint.type,owner:frame.owner});
   }
 
@@ -368,14 +374,46 @@ export function asyncBody(p, body, locals, enumerating = false) {
 
   function* acquire(node,frame,resources) {
     for (const item of node.resource.items ?? [node.resource]) {
-      const value = yield* expression(item.expr ?? item.init,frame,item.type);
+      const hint = {};
+      let value = yield* expression(item.expr ?? item.init,frame,item.type,hint);
+      if (item.kind === 'var') {
+        const type = item.type==='var' && hint.type ? hint.type : item.type;
+        const cell = p.bind({...item,type},value,frame,hint.type);
+        delete cell.set;
+        value = cell.get();
+      } else value = p.copyValue(value,hint.type);
       if (value != null) resources.push({value,awaited:node.awaited});
-      if (item.kind === 'var') p.bind(item,value,frame);
     }
+  }
+
+  function* disposeAsync(value,optional = false) {
+    tick();
+    const dispose = p.explicitDisposer(value,true) ?? p.member(value,'DisposeAsync',{call:true,optional})?.get();
+    if (dispose) yield* awaitValue(dispose());
+  }
+
+  // Consecutive declarations are nested try/finally scopes in C#. Even if
+  // the innermost cleanup fails, the remaining resources must be released.
+  function* release(resources,propagatingHostFailure) {
+    let failed = false, failure;
+    while (resources.length) {
+      const {value,awaited} = resources.pop();
+      try {
+        if (awaited) yield* disposeAsync(value);
+        else p.dispose([value]);
+      } catch (error) {
+        // A later script exception supersedes an earlier script exception,
+        // but must never turn a host or interpreter failure into a catchable one.
+        if (!failed || failure instanceof Thrown) failure = error;
+        failed = true;
+      }
+    }
+    if (failed && !propagatingHostFailure) throw failure;
   }
 
   function* block(items, frame) {
     const resources = [], labels = new Map();
+    let failed = false;
     items.forEach((item,index) => {
       if (item.kind === 'function') p.localFunction(item,frame);
       if (item.kind === 'label') labels.set(item.name,index);
@@ -390,12 +428,11 @@ export function asyncBody(p, body, locals, enumerating = false) {
           else if (result) return result;
         }
       }
+    } catch (error) {
+      failed = hostFailure(error);
+      throw error;
     } finally {
-      while (resources.length) {
-        const {value,awaited} = resources.pop();
-        if (awaited) yield* awaitValue(p.member(value,'DisposeAsync',{call:true}).get()());
-        else p.dispose([value]);
-      }
+      if (resources.length) yield* release(resources,failed);
     }
   }
 
@@ -466,6 +503,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
         if (node.awaited) {
           const it = p.member(source,'GetAsyncEnumerator',{call:true}).get()();
           const element = simple(hint.type) === 'IAsyncEnumerable' ? typeArguments(hint.type)[0] : undefined;
+          let failed = false;
           try {
             for (;;) {
               const next = yield* awaitValue(p.member(it,'MoveNextAsync',{call:true}).get()());
@@ -483,9 +521,14 @@ export function asyncBody(p, body, locals, enumerating = false) {
               if (result?.flow === 'break') break;
               if (result && result.flow !== 'continue') return result;
             }
+          } catch (error) {
+            failed = hostFailure(error);
+            throw error;
           } finally {
-            const dispose = p.member(it,'DisposeAsync',{call:true,optional:true})?.get();
-            if (dispose) yield* awaitValue(dispose());
+            if (it != null) {
+              try { yield* disposeAsync(it,true); }
+              catch (error) { if (!failed) throw error; }
+            }
           }
           break;
         }
@@ -554,9 +597,12 @@ export function asyncBody(p, body, locals, enumerating = false) {
 
   // Start synchronously. A yielded promise is the only suspension point.
   // Never run the script itself inside the host promise callback unguarded.
-  async function drive(iterator,method = 'next') {
+  async function drive(iterator,dispose = false) {
     const resume = capture();
-    let step = iterator[method]();
+    // Generator.return() can lose its pending return across a delegated
+    // yield* whose finally suspends. A private unwind signal survives those
+    // awaits and bypasses script catch blocks, which handle only Thrown.
+    let step = dispose ? iterator.throw(endIterator) : iterator.next();
     while (!step.done) {
       if (step.value?.[yielded]) return step;
       if (!(step.value instanceof Promise)) throw new TypeError('Expected task');
@@ -571,21 +617,25 @@ export function asyncBody(p, body, locals, enumerating = false) {
     const iterator = execute(body,locals);
     const resumeIterator = iteratorRunner(p);
     let busy = false, current;
-    async function advance(method) {
+    async function advance(dispose) {
       if (busy) throw new Error('Enumerator is already running');
       busy = true;
       try {
-        const step = await resumeIterator(() => drive(iterator,method));
+        const step = await resumeIterator(() => drive(iterator,dispose));
         current = step.done ? undefined : step.value.value;
         if (step.value?.boxedType) resultBoxes.set(enumerator,step.value.boxedType);
         else resultBoxes.delete(enumerator);
-        return !step.done;
+        if (!dispose) return !step.done;
+      } catch (error) {
+        current = undefined;
+        resultBoxes.delete(enumerator);
+        if (error !== endIterator) throw error;
       } finally { busy = false; }
     }
     const enumerator = Object.freeze({
       get Current() { return current; },
-      MoveNextAsync: () => advance('next'),
-      DisposeAsync: () => advance('return')
+      MoveNextAsync: () => advance(false),
+      DisposeAsync: () => advance(true)
     });
     return enumerator;
   }

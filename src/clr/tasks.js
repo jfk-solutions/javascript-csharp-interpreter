@@ -44,8 +44,12 @@ function cancellation(tag, token, name = 'TaskCanceledException') {
   return new Thrown(value);
 }
 
-export function threading({tick,tag,signal,sleep,registerSleep}) {
+export function threading(context) {
+  const {tick,tag,signal,sleep,registerSleep} = context;
   const timers = new Set();
+  // Other lazy CLR modules may check a token before doing synchronous work.
+  // Never consult a script or host object's cancellation-shaped properties.
+  context.cancellationError = token => control(token)?.canceled ? cancellation(tag,token) : undefined;
 
   function token(state) {
     const value = Object.freeze({
@@ -177,7 +181,8 @@ export function threading({tick,tag,signal,sleep,registerSleep}) {
 
 // A pending Task.Result never blocks the event loop. Retain the completed
 // value or failure privately, including tasks produced by interpreted methods.
-export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
+export function tasks(context) {
+  const { tick, capture, tag, signal, onError, copyValue } = context;
   const timers = new Map(), states = new WeakMap(), pending = new Set();
   const sources = new WeakMap();
   function notify(state,task) {
@@ -246,6 +251,15 @@ export function tasks({ tick, capture, tag, signal, onError, copyValue }) {
     track(task,TaskStatus.Canceled).error = error;
     return task;
   }
+  // Memory-backed operations can complete before the first await. Publish
+  // their status immediately, just like Task.FromResult and Task.FromCanceled.
+  context.completedTask = (value,error) => {
+    if (!error) return FromResult(value);
+    const task = Promise.reject(error);
+    const status = error.value?.Name === 'TaskCanceledException' ? TaskStatus.Canceled : TaskStatus.Faulted;
+    track(task,status).error = error;
+    return task;
+  };
   function result(state) {
     if (state.status < TaskStatus.RanToCompletion)
       throw new Error('Task is still pending. Use await instead of blocking.');

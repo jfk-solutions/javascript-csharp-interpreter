@@ -182,7 +182,7 @@ export const catalog = [
     name:'System.Text',
     description:'Build strings and convert between text and byte arrays in memory.',
     types:[
-      type('StringBuilder', 'Length Capacity MaxCapacity EnsureCapacity Append AppendLine AppendFormat AppendJoin Insert Remove Replace CopyTo Clear ToString',
+      type('StringBuilder', 'Length Capacity MaxCapacity EnsureCapacity Append AppendLine AppendFormat AppendJoin Insert Remove Replace CopyTo Clear Equals GetChunks ToString',
         'Supports reading and writing individual characters by index. AppendLine uses Environment.NewLine. The runtime limit is 1,048,576 UTF-16 code units.'),
       type('NormalizationForm','FormC FormD FormKC FormKD'),
       type('Encoding', 'Default UTF8 ASCII Unicode BigEndianUnicode Latin1 GetEncoding Convert ' + encodingMembers,
@@ -342,9 +342,16 @@ export const catalog = [
   },
   {
     name:'System.IO',
-    description:'Read and write text and binary buffers in memory. Streams accept local memory only. No filesystem access.',
+    description:'Read and write memory buffers. File and directory queries use a read-only tree supplied by the host through virtualFiles. No operating system access.',
     types:[
-      type('MemoryStream','CanRead CanSeek CanWrite Capacity Length Position GetBuffer ToArray Seek SetLength Read ReadByte Write WriteByte WriteTo CopyTo Flush Close Dispose','Synchronous operations on up to 1 MiB. Byte array constructors use fixed-size backing storage.'),
+      type('MemoryStream','CanRead CanSeek CanWrite Capacity Length Position GetBuffer ToArray Seek SetLength Read ReadAsync ReadByte Write WriteAsync WriteByte WriteTo CopyTo CopyToAsync Flush FlushAsync Close Dispose DisposeAsync','Up to 1 MiB. Byte array constructors use fixed-size backing storage.'),
+      type('File','Exists ReadAllText','Only supplied text can be read. A name alone grants no content access.'),
+      type('Path','DirectorySeparatorChar AltDirectorySeparatorChar IsPathRooted GetPathRoot GetFullPath Exists Combine GetDirectoryName GetFileName GetFileNameWithoutExtension GetExtension'),
+      type('Directory','Exists CreateDirectory GetCurrentDirectory GetParent GetFiles EnumerateFiles GetDirectories','CreateDirectory returns existing directories. Creating a new one throws UnauthorizedAccessException.'),
+      type('FileSystemInfo','FullName Name Exists Extension Attributes ToString'),
+      type('DirectoryInfo','FullName Name Exists Extension Attributes Parent GetFileSystemInfos GetFiles GetDirectories ToString'),
+      type('FileInfo','FullName Name Exists Extension Attributes Directory DirectoryName Length ToString'),
+      type('FileAttributes','ReadOnly Hidden System Directory Archive Normal ReparsePoint HasFlag'),
       type('SeekOrigin','Begin Current End'),
       type('BinaryReader','BaseStream PeekChar Read ReadByte ReadSByte ReadBytes ReadBoolean ReadInt16 ReadUInt16 ReadInt32 ReadUInt32 ReadInt64 ReadUInt64 ReadSingle ReadDouble ReadDecimal ReadChar ReadString Read7BitEncodedInt Read7BitEncodedInt64 Close Dispose'),
       type('BinaryWriter','BaseStream Seek Write Write7BitEncodedInt Write7BitEncodedInt64 Flush Close Dispose'),

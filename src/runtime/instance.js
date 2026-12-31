@@ -137,7 +137,8 @@ export function createSession(unit,options,extra,perEntry=true) {
   const execution = {tick,run,resume,capture,bindEntry,copyValue,structKey,valueEquals,running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,httpTransport:options.httpTransport,
-    networkInterfaces:options.networkInterfaces,
+    networkInterfaces:options.networkInterfaces,virtualFiles:options.virtualFiles,
+    virtualWorkingDirectory:options.virtualWorkingDirectory,
     registerSleep:options.cooperativeSleep ? (thread,delay)=>{
       sleepCall = host.bind(thread.Sleep,thread);
       wait = delay;
@@ -180,6 +181,38 @@ export function createSession(unit,options,extra,perEntry=true) {
   const p = {...execution,diagnostics:options.diagnostics,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,userConversion,callback,
     defaultValue,implicit,format:clr.format,deconstruct:clr.deconstruct,clone,call,operator,statement:(...args)=>statement(...args)};
   p.scriptType = value=>objects.get(value)?.chain[0];
+  p.collectionTarget = (name,owner)=>{
+    if (!name || name==='var' || name.endsWith(']')) return;
+    const expanded = expand(name,owner).replace(/\?$/,'');
+    const key = expanded.split('<',1)[0];
+    if (clr.collectionTargets.has(key) && !lookupType(name,owner)) return expanded;
+  };
+  // CLR disposal contracts have no script interface declaration to route
+  // through virtual dispatch. Keep explicit implementations off the public
+  // method table and resolve them only for the matching using statement.
+  p.explicitDisposer = (value,async=false)=>{
+    const info = objects.get(value);
+    if (!info || info.static) return;
+    const name = async ? 'DisposeAsync' : 'Dispose';
+    const contract = async ? 'IAsyncDisposable' : 'IDisposable';
+    for (const owner of info.chain) {
+      for (const method of owner.methods) {
+        if (method.name!==name || method.static || !method.explicitInterface || method.params.length) continue;
+        const type = expand(method.explicitInterface,method.lexical ?? owner).replace(/^global::/,'');
+        if (type===contract || type==='System.'+contract)
+          return ()=>withEntry(info.entry,()=>invoke(value,[method],[],undefined,{},owner));
+      }
+      if (owner.bases.some(base=>[contract,'System.'+contract].includes(expand(base,owner))) &&
+          owner.methods.some(m=>m.name===name && !m.static && !m.explicitInterface &&
+            !m.params.length && m.modifiers.includes('public'))) return;
+    }
+  };
+  p.disposeExplicit = value=>{
+    const fn = p.explicitDisposer(value);
+    if (!fn) return false;
+    fn();
+    return true;
+  };
   p.suspended = result=>suspensions.has(result);
   p.describe = (type,owner)=>clr.describe(type,owner);
   Object.assign(p,hostOperands(options.hostConversions,options.hostScalarTypes),expressions(p));
@@ -347,7 +380,8 @@ export function createSession(unit,options,extra,perEntry=true) {
     let levels;
     const visible = dispatch.visible(info,context);
     for (const type of visible) {
-      const declared = dispatch.field(type,key,info.static,indices);
+      const selection = indices && dispatch.indexer(type,key,info.static,indices,context?.indexNames);
+      const declared = indices ? selection?.method : dispatch.field(type,key,info.static);
       if (declared) {
         if (levels) break;
         if (info.static && type!==info.chain[0])
@@ -363,6 +397,7 @@ export function createSession(unit,options,extra,perEntry=true) {
           ? {get:()=>copyValue(storage.get(),field.type),type:field.type,boxedType:storage.boxedType} : storage;
         const resultHint = {};
         const accessorEntry = currentEntry;
+        const bindKeys = selection && dispatch.bindIndexer(selection,field,owner,info.receiver);
         function accessor(body,value,referenceResult,sourceType) {
           if (currentEntry !== accessorEntry)
             return withEntry(accessorEntry,()=>accessor(body,value,referenceResult,sourceType));
@@ -370,7 +405,7 @@ export function createSession(unit,options,extra,perEntry=true) {
           frame.referenceResult = referenceResult;
           frame.declaring = owner;
           frame.owner = field.lexical ?? owner;
-          field.params?.forEach((param,i)=>local(frame,param,indices?.[i],field.parameters?.[i]?.type));
+          bindKeys?.(frame);
           if (body === field.set || body === field.add || body === field.remove) {
             const input = local(frame,'value',value,field.type);
             if (['object','dynamic'].includes(simple(field.type))) input.boxedType = sourceType;
@@ -412,7 +447,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   function member(target,key,context = {}) {
     // Registered CLR indexers receive data keys, never JS property names.
     if (context.index && !context.indices) {
-      const ref = clr.index(target,key);
+      const ref = clr.index(target,key,context.indexHint);
       if (ref) return ref;
     }
     if (context.index && target instanceof Map)
@@ -420,7 +455,11 @@ export function createSession(unit,options,extra,perEntry=true) {
     const info = objects.get(target);
     if (context.index && info) {
       // Only the literal accessor name is looked up. Its arguments are data.
-      const ref = scriptMember(info,'this',context.indices ?? [key],context);
+      const indices = context.indices ?? [key];
+      if (!context.indices && context.indexHint)
+        Object.defineProperty(indices,Symbol.for('csharp.hints'),{value:[context.indexHint]});
+      if (context.indexName) context.indexNames = [context.indexName];
+      const ref = scriptMember(info,'this',indices,context);
       if (ref) return ref;
     }
     if (!['string','number'].includes(typeof key) || blocked.has(key))

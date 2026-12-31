@@ -86,11 +86,14 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
     if (calls?.length) return read(callback((args,names,result)=>dispatch(calls,args,names,result)));
     const get = applicable(getters), set = applicable(setters);
     if (!get?.length && !set?.length) return;
-    const args = context.indices ?? (context.index ? [key] : []);
+    const args = context.indices ?? (context.index ? argumentsWithHints([key],[context.indexHint ?? {}]) : []);
+    const names = context.indexNames ?? (context.indexName ? [context.indexName] : undefined);
     const ref = {
       property:true,
-      get:()=>dispatch(get ?? [],args,undefined,ref),
-      set:set?.length ? value=>dispatch(set,[...args,value]) : undefined
+      get:()=>dispatch(get ?? [],args,names,ref),
+      set:set?.length ? (value,type,boxedType)=>dispatch(set,
+        argumentsWithHints([...args,value],[...(args[hints] ?? []),{type,boxedType}]),
+        names?.some(Boolean) ? [...names,'value'] : undefined) : undefined
     };
     return ref;
   }

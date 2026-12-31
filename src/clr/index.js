@@ -52,12 +52,17 @@ export function library(context, extra) {
   const staticNames = new WeakMap(), namespaces = new WeakMap();
   const modules = [], converters = [], indexers = [], members = [];
   const namespacePaths = new Map();
+  const collectionTargets = new Set();
   const reflection = metadata(context);
   context.descriptorType = reflection.descriptorType;
   for (const [path, factory] of [['System',()=>reflection],['System',system],['System',array],
     ['System',version],['System',uri],...extra]) {
     const module = factory(context);
     modules.push(module);
+    for (const name of module.collectionTargets ?? []) {
+      collectionTargets.add(name);
+      collectionTargets.add(path+'.'+name);
+    }
     if (module.convert) converters.push(module);
     if (module.index) indexers.push(module);
     if (module.member) members.push(module);
@@ -79,7 +84,7 @@ export function library(context, extra) {
     for (const key of Object.keys(module.classes ?? {})) namespaces.get(namespace).add(key);
   }
   return {
-    globals, classes, defaults, format, describe:reflection.describe,
+    globals, classes, defaults, collectionTargets, format, describe:reflection.describe,
     namespace:path=>namespacePaths.get(path),
     deconstruct(value) {
       for (const module of modules) {
@@ -103,9 +108,9 @@ export function library(context, extra) {
       }
     },
     dispose() { for (const module of modules) module.dispose?.(); },
-    index(target,key) {
+    index(target,key,hint) {
       for (const module of indexers) {
-        const ref = module.index(target,key);
+        const ref = module.index(target,key,hint);
         if (ref) return ref;
       }
     },

@@ -1,0 +1,224 @@
+import { Thrown, makeException } from '../runtime/errors.js';
+
+// A virtual path never reaches an operating system API. Both slash styles
+// resolve against one case-sensitive root. Returned paths use forward slashes.
+const FileAttributes = Object.freeze({
+  ReadOnly:1, Hidden:2, System:4, Directory:16, Archive:32, Normal:128, ReparsePoint:1024
+});
+const limit = 1048576;
+const arrayType = Symbol.for('csharp.arrayType');
+function typed(items,type) {
+  return Object.defineProperty(items,arrayType,{value:type + '[]'});
+}
+function dataAt(array,index) {
+  const field = Object.getOwnPropertyDescriptor(array,index);
+  if (field && !Object.hasOwn(field,'value')) throw new TypeError('Expected virtual file data');
+  return field?.value;
+}
+
+export function virtualFiles(entries,context = {}) {
+  const {tick = () => {},tag} = context;
+  const files = new Map(), directories = new Map(), byteLengths = new Map();
+  let pathSize = 0;
+  function reserve(path) {
+    pathSize += path.length;
+    if (files.size + directories.size >= 100000 || pathSize > 16 * limit)
+      throw new RangeError('Virtual file index limit');
+  }
+  function pathText(value) {
+    if (typeof value !== 'string' || value.includes('\0')) throw new TypeError('Expected a virtual path');
+    if (value.length > limit) throw new RangeError('Virtual path too long');
+    return value.includes('\\') ? value.replaceAll('\\','/') : value;
+  }
+  // Host entries are always rooted. Only script lookups use the working directory.
+  let cwd = '/';
+  function resolve(value) {
+    const raw = pathText(value);
+    const parts = cwd==='/' || raw.startsWith('/') ? [] : cwd.slice(1).split('/');
+    for (const part of raw.split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (!parts.length) throw new RangeError('Path leaves virtual root');
+        parts.pop();
+      } else {
+        if (parts.length >= 256) throw new RangeError('Virtual directory depth limit');
+        parts.push(part);
+      }
+    }
+    const path = '/' + parts.join('/');
+    if (path.length > limit) throw new RangeError('Virtual path too long');
+    return path;
+  }
+  function directory(path) {
+    const result = directories.get(path);
+    if (!result) throw new Error('Virtual directory not found');
+    return result;
+  }
+  function createDirectory(path) {
+    reserve(path);
+    directories.set(path,{files:[],directories:[]});
+  }
+  createDirectory('/');
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length < 1 || entry.length > 2)
+      throw new TypeError('Expected a virtual path and optional file text');
+    const raw = dataAt(entry,0), text = dataAt(entry,1);
+    if (text !== undefined && typeof text !== 'string') throw new TypeError('Expected file text');
+    if (text !== undefined && text.length > limit) throw new RangeError('Virtual file too large');
+    const path = resolve(raw);
+    const isDirectory = pathText(raw).endsWith('/');
+    if (isDirectory && text !== undefined) throw new TypeError('Virtual directories cannot contain file text');
+    if (isDirectory && directories.has(path)) continue;
+    if (directories.has(path) || files.has(path)) throw new Error('Duplicate virtual path');
+    const parts = path.slice(1).split('/');
+    let parent = '/';
+    for (let i=0;i<parts.length-(isDirectory ? 0 : 1);i++) {
+      const child = parent === '/' ? '/' + parts[i] : parent + '/' + parts[i];
+      if (files.has(child)) throw new Error('Virtual file used as directory');
+      if (!directories.has(child)) {
+        directory(parent).directories.push(child);
+        createDirectory(child);
+      }
+      parent = child;
+    }
+    if (isDirectory) continue;
+    reserve(path);
+    directory(parent).files.push(path);
+    files.set(path,text);
+  }
+  cwd = resolve(context.virtualWorkingDirectory ?? '/');
+  directory(cwd);
+  context.signal?.addEventListener('abort',()=>{
+    files.clear();
+    directories.clear();
+    byteLengths.clear();
+  },{once:true});
+  function exists(store,path) {
+    if (!path || typeof path !== 'string') return false;
+    try { return store.has(resolve(path)); }
+    catch { return false; }
+  }
+  function children(path,key,...extra) {
+    if (extra.length) throw new TypeError('Only immediate directory listings are supported');
+    const result = [];
+    for (const child of directory(resolve(path))[key]) {
+      tick();
+      result.push(child);
+    }
+    return typed(result,'string');
+  }
+  function fileName(value) {
+    const path = pathText(value);
+    return path.slice(path.lastIndexOf('/') + 1);
+  }
+  const File = Object.freeze({
+    Exists: path => exists(files,path),
+    ReadAllText(path) {
+      const key = resolve(path);
+      if (!files.has(key)) throw new Error('Virtual file not found');
+      const text = files.get(key);
+      if (text === undefined) throw new Error('Virtual file content was not provided');
+      return text;
+    }
+  });
+  function byteLength(path) {
+    if (!byteLengths.has(path)) byteLengths.set(path,new TextEncoder().encode(File.ReadAllText(path)).length);
+    return byteLengths.get(path);
+  }
+  const Directory = Object.freeze({
+    GetCurrentDirectory:()=>cwd,
+    CreateDirectory(path) {
+      const full = resolve(path);
+      if (directories.has(full)) return DirectoryInfo(full);
+      if (files.has(full)) throw new Thrown(makeException('IOException','A file already exists at this virtual path.'));
+      throw new Thrown(makeException('UnauthorizedAccessException','The virtual file tree is read-only.'));
+    },
+    Exists: path => exists(directories,path),
+    GetParent(path) {
+      const parent = Path.GetDirectoryName(resolve(path));
+      return parent == null ? null : DirectoryInfo(parent);
+    },
+    GetFiles: (path,...extra) => children(path,'files',...extra),
+    EnumerateFiles: (path,...extra) => children(path,'files',...extra),
+    GetDirectories: (path,...extra) => children(path,'directories',...extra)
+  });
+  const Path = Object.freeze({
+    GetFullPath:resolve,
+    DirectorySeparatorChar:'/',
+    AltDirectorySeparatorChar:'/',
+    IsPathRooted: path => path != null && pathText(path).startsWith('/'),
+    GetPathRoot: path => path == null || path === '' ? null : Path.IsPathRooted(path) ? '/' : '',
+    Exists: path => File.Exists(path) || Directory.Exists(path),
+    Combine(...parts) {
+      let result = '';
+      for (const raw of parts) {
+        const part = pathText(raw);
+        if (!part) continue;
+        if (!result || part.startsWith('/')) result = part;
+        else result += (result.endsWith('/') ? '' : '/') + part;
+        if (result.length > limit) throw new RangeError('Virtual path too long');
+      }
+      return result;
+    },
+    GetFileName: path => path == null ? null : fileName(path),
+    GetFileNameWithoutExtension(path) {
+      if (path == null) return null;
+      const name = fileName(path), dot = name.lastIndexOf('.');
+      return dot < 0 ? name : name.slice(0,dot);
+    },
+    GetDirectoryName(value) {
+      if (value == null) return null;
+      const path = pathText(value);
+      if (!path || path === '/') return null;
+      const index = path.lastIndexOf('/');
+      return index === 0 ? '/' : index < 0 ? '' : path.slice(0,index);
+    },
+    GetExtension(path) {
+      if (path == null) return null;
+      const name = fileName(path), dot = name.lastIndexOf('.');
+      return dot < 0 || dot === name.length-1 ? '' : name.slice(dot);
+    }
+  });
+  function info(path,isDirectory) {
+    const FullName = resolve(path);
+    const Name = fileName(FullName) || '/';
+    const Exists = (isDirectory ? directories : files).has(FullName);
+    const kind = isDirectory ? 'DirectoryInfo' : 'FileInfo';
+    const hidden = Name.startsWith('.') ? FileAttributes.Hidden : 0;
+    const result = {
+      FullName, Name, Exists, Extension:Path.GetExtension(Name),
+      Attributes:isDirectory ? FileAttributes.Directory | hidden : hidden || FileAttributes.Normal,
+      ToString:() => path
+    };
+    if (isDirectory) {
+      Object.defineProperty(result,'Parent',{get:()=>Directory.GetParent(FullName)});
+      result.GetFileSystemInfos = (...args) => listInfo(FullName,undefined,args);
+      result.GetFiles = (...args) => listInfo(FullName,'files',args);
+      result.GetDirectories = (...args) => listInfo(FullName,'directories',args);
+    } else {
+      result.DirectoryName = Path.GetDirectoryName(FullName);
+      Object.defineProperties(result,{
+        Directory:{get:()=>Directory.GetParent(FullName)},
+        Length:{get:()=>byteLength(FullName)}
+      });
+    }
+    tag?.(result,kind,'System.IO.' + kind,'FileSystemInfo','System.IO.FileSystemInfo');
+    return Object.freeze(result);
+  }
+  function listInfo(path,filter,args) {
+    if (args.length) throw new TypeError('Only immediate directory listings are supported');
+    const dir = directory(path), items = [];
+    if (filter !== 'files') for (const child of dir.directories) {
+      tick();
+      items.push(DirectoryInfo(child));
+    }
+    if (filter !== 'directories') for (const child of dir.files) {
+      tick();
+      items.push(FileInfo(child));
+    }
+    return typed(items,filter === 'files' ? 'FileInfo' : filter === 'directories' ? 'DirectoryInfo' : 'FileSystemInfo');
+  }
+  const DirectoryInfo = path => info(path,true);
+  const FileInfo = path => info(path,false);
+  return {File,Path,Directory,DirectoryInfo,FileInfo,FileAttributes};
+}

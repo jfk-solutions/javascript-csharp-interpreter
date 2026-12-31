@@ -210,6 +210,9 @@ test('attributes, explicit return types, optional and params lambda parameters',
   const [f,g,h] = m.body.items.map(item => item.init);
   assert.equal(f.static,true);
   assert.equal(f.result,'int');
+  assert.equal(f.attributes[0].name,'Marker');
+  assert.equal(f.parameterAttributes[0][0].name,'Parameter');
+  assert.deepEqual(f.parameterAttributes[1],[]);
   assert.equal(f.defaults[0].value,2);
   assert.equal(f.variadic,true);
   assert.equal(f.body.expr.op,'checked');
@@ -616,6 +619,62 @@ test('a conditional lambda branch is distinct from an explicitly nullable result
   assert.equal(block.yes.body.kind,'block');
   assert.equal(set.right.kind,'conditional');
   assert.equal(set.right.no.body.expr.value,2);
+});
+
+test('explicit lambda return types named async keep their type arguments and suffixes',()=>{
+  const methods = parse(`
+    class @async<T> {}
+    class @async { public class Nested {} }
+    class C {
+      void M() {
+        var a = static async<int> () => null;
+        var b = async? () => null;
+        var c = async[] () => [];
+        var d = [Obsolete] async.Nested () => null;
+        var e = static async () => await Task.FromResult(1);
+        var f = [return: Marker("result")] static ref readonly int ([Input] ref readonly int p) => ref p;
+      }
+    }
+  `).classes.find(c=>c.name==='C').methods;
+  const items = methods[0].body.items.map(x=>x.init);
+  assert.deepEqual(items.slice(0,4).map(x=>x.result),['async<int>','async?','async[]','async.Nested']);
+  assert.ok(items.slice(0,4).every(x=>!x.async));
+  assert.equal(items[4].async,true);
+  const last = items[5];
+  assert.equal(last.attributes[0].target,'return');
+  assert.equal(last.attributes[0].args[0].value,'result');
+  assert.equal(last.result,'ref readonly int');
+  assert.deepEqual(last.readonly,[true]);
+  assert.deepEqual(last.modifiers,['ref']);
+  assert.equal(last.body.expr.op,'ref');
+});
+
+test('tuple array property patterns and single positional patterns retain captures',()=>{
+  const methods = parse(`
+    record P(int X);
+    class C {
+      bool A(object o) => o is (int a,string? y)[] { Length: > 0 } s;
+      bool B(P t) => t is (X: var x) p;
+      bool C1(P t) => t is (X: int x) { X: > 0 };
+      bool D(P t) => t is (var x) { X: > 0 };
+      bool E(P t) => t is (var x) p;
+      bool F(P t) => t is (X: var x);
+      bool G(P t) => t is (var x);
+      bool H(P t) => t switch { (X: > 0) p => p.X > 0, _ => false };
+    }
+  `).classes.find(c=>c.name==='C').methods;
+  const [a,b,c,d,e,f,g,h] = methods.map(m=>m.body.expr.pattern ?? m.body.expr.arms[0].pattern);
+  assert.equal(a.kind,'property');
+  assert.equal(a.name,'(int,string?)[]');
+  assert.equal(a.binding,'s');
+  for (const pattern of [b,e,f,h]) assert.equal(pattern.kind,'positional');
+  for (const pattern of [b,e,h]) assert.equal(pattern.binding,'p');
+  for (const pattern of [b,f,h]) assert.equal(pattern.items[0].label,'X');
+  for (const pattern of [c,d]) {
+    assert.equal(pattern.left.kind,'positional');
+    assert.equal(pattern.right.kind,'property');
+  }
+  assert.equal(g.kind,'var');
 });
 
 test('lambda parameter modifiers and pointer results preserve the declared types', () => {

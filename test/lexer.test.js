@@ -143,6 +143,25 @@ test('directive fragments preserve a trailing U+FEFF inside an identifier', () =
   errorAt('#line default\ufeff', 'default');
 });
 
+test('directive argument keywords can name symbols only with distinct source spellings', () => {
+  const keywords = ['default', 'hidden', 'checksum', 'enable', 'disable', 'restore', 'annotations', 'warnings'];
+  for (const word of keywords) {
+    const escaped = '\\u' + word.charCodeAt(0).toString(16).padStart(4,'0') + word.slice(1);
+    const source = [
+      '#define ' + escaped, '#if !' + word + '\u200c', '#error missing symbol', '#endif',
+      '#undef ' + escaped, '#if ' + escaped, '#error still defined', '#else', 'active', '#endif',
+    ].join('\u2028');
+    assert.deepEqual(words(source), ['active']);
+    assert.equal(tokenize('#if ' + escaped + '\nx\n#endif', [word])[0].text, 'x');
+    errorAt('#define ' + word, word);
+    errorAt('#if false\n#undef ' + word + '\n#endif', word);
+    errorAt('#if false\n#if ' + word + '\n#endif\n#endif', word);
+    errorAt('#if true\n#elif ' + word + '\n#endif', word);
+  }
+  // Directive commands and ordinary C# keywords are legal symbol names here.
+  assert.deepEqual(words('#define if\n#define class\n#if if && class\nok\n#endif'), ['ok']);
+});
+
 test('line maps and nullable directives accept valid spans, targets and quoted paths', () => {
   const directives = [
     '#line 1', '#line 100 "https://example.invalid/source.cs" // mapped',

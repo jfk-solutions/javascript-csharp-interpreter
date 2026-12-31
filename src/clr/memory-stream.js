@@ -72,6 +72,36 @@ function bufferAccess(buffer,offset,count,type,write) {
 
 export function memoryStream(context = {}) {
   const {tick = () => {},tag} = context;
+  // Memory operations finish inline. Check cancellation before touching a
+  // buffer, and leave step limits and invalid host access as synchronous errors.
+  function runAsync(token,operation) {
+    let value,error;
+    if (token != null) {
+      if (!context.cancellationError) throw new TypeError('Expected CancellationToken');
+      error = context.cancellationError(token);
+    }
+    if (!error) {
+      try { value = operation(); }
+      catch (reason) {
+        if (!(reason instanceof Thrown)) throw reason;
+        error = reason;
+      }
+    }
+    if (context.completedTask) return context.completedTask(value,error);
+    if (!error) return Promise.resolve(value);
+    // Programs can use await without importing System.Threading.Tasks.
+    const task = Promise.reject(error);
+    task.catch(()=>{});
+    return task;
+  }
+  function asyncBuffer(fn) {
+    function invoke([type],buffer,...args) {
+      if (args.length > 3) throw new TypeError('Unexpected buffer arguments');
+      const [offset,count,token] = args.length >= 2 ? args : [undefined,undefined,args[0]];
+      return runAsync(token,()=>fn(buffer,offset,count,type));
+    }
+    return withArgumentTypes((...args)=>invoke([],...args),invoke);
+  }
   function MemoryStream(...args) {
     const [input,index,count,editable,visible] = args;
     const expandable = !args.length || typeof input === 'number';
@@ -163,6 +193,11 @@ export function memoryStream(context = {}) {
       if (!destination) throw new TypeError('Expected a local MemoryStream');
       destination.write(data,origin+Math.min(start,length),Math.max(0,length-start));
     }
+    function copyTo(target,bufferSize = 81920) {
+      if (!nonnegative(bufferSize)) fail('ArgumentOutOfRangeException','Invalid buffer size.');
+      transfer(target,position);
+      position = Math.max(position,length);
+    }
     const typed = fn => withArgumentTypes((...args) => fn(...args),
       ([type],buffer,offset,count) => fn(buffer,offset,count,type));
     const result = Object.freeze({
@@ -194,6 +229,8 @@ export function memoryStream(context = {}) {
       },
       Read:typed(read),
       Write:typed(write),
+      ReadAsync:asyncBuffer(read),
+      WriteAsync:asyncBuffer(write),
       ReadByte() {
         check();
         if (position >= length) return -1;
@@ -208,12 +245,14 @@ export function memoryStream(context = {}) {
         return data;
       },
       WriteTo(target) { transfer(target,0); },
-      CopyTo(target,bufferSize = 81920) {
-        if (!nonnegative(bufferSize)) fail('ArgumentOutOfRangeException','Invalid buffer size.');
-        transfer(target,position);
-        position = Math.max(position,length);
+      CopyTo:copyTo,
+      CopyToAsync(target,size,token) {
+        if (arguments.length === 2 && typeof size !== 'number') [size,token] = [undefined,size];
+        return runAsync(token,()=>copyTo(target,size));
       },
       Flush() {},
+      FlushAsync:token=>runAsync(token,()=>{}),
+      DisposeAsync:()=>runAsync(undefined,dispose),
       Dispose:dispose,
       Close:dispose,
     });
@@ -225,7 +264,8 @@ export function memoryStream(context = {}) {
       set position(n) { result.Position = n; },
       get length() { check(); return length; },
     }));
-    tag?.(result,'MemoryStream','System.IO.MemoryStream','Stream','System.IO.Stream','IDisposable','System.IDisposable');
+    tag?.(result,'MemoryStream','System.IO.MemoryStream','Stream','System.IO.Stream',
+      'IDisposable','System.IDisposable','IAsyncDisposable','System.IAsyncDisposable');
     return result;
   }
 
@@ -239,6 +279,12 @@ export function memoryStream(context = {}) {
           set:key === 'Length' ? undefined : n => { value[key] = n; }};
       }
       if (key === 'Seek') return {result:'long',get:()=>value.Seek};
+      if (key === 'ReadAsync' || key === 'WriteAsync') return {
+        result:hints => (hints?.length >= 3 ? 'Task' : 'ValueTask') + (key === 'ReadAsync' ? '<int>' : ''),
+        get:()=>value[key]
+      };
+      if (key === 'CopyToAsync' || key === 'FlushAsync' || key === 'DisposeAsync')
+        return {result:key === 'DisposeAsync' ? 'ValueTask' : 'Task',get:()=>value[key]};
     }
   };
 }

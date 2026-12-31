@@ -761,5 +761,30 @@
     "UnusedTypeParameter": "long",
     "ValueArray": "1",
     "Widening": "Int64/Int64"
+  },
+  "IndexersAndKeys": {
+    "DictionaryBoxes": "i/l",
+    "DictionaryCalls": "False/True/long",
+    "DictionaryIndexes": "2/int/long",
+    "IndexCharacters": "char/string",
+    "IndexDefault": "13/16",
+    "IndexNamed": "12",
+    "IndexPair": "int-long/long-int",
+    "IndexParams": "3",
+    "IndexWidths": "int/long/object",
+    "IndexWrite": "1:long!/2",
+    "LookupBoxes": [
+      2,
+      1,
+      2
+    ],
+    "LookupComparer": "2/a/aA",
+    "LookupMissing": [
+      1,
+      0,
+      18
+    ],
+    "LookupNull": "True/2",
+    "LookupStructural": "4"
   }
 }

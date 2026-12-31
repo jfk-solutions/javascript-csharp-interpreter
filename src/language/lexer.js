@@ -8,6 +8,11 @@ const number = /(?:0[xX](?:_*[\da-fA-F])+|0[bB](?:_*[01])+)(?:[uU][lL]?|[lL][uU]
 // In flag?.5:0 and flag?..end:other, the dot begins the next operand.
 const operator = />>>=|>>=|<<=|\?\?=|=>|->|::|\.\.|\?\?|\?\.(?![.\d])|&&|\|\||\+\+|--|[+*/%!=<>&|^-]=|[{}()[\].;,?:+*/%!=<>&|^~-]/y;
 const directive = /#[\p{Zs}\t\v\f\u001a\ufeff]*([a-z]+)(?![_\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]|\\[uU])([^\r\n\u0085\u2028\u2029]*)/uy;
+// In directive arguments Roslyn gives these words their own tokens. Check
+// the source spelling before decoding escapes or dropping format characters.
+const directiveKeywords = new Set([
+  'default', 'hidden', 'checksum', 'enable', 'disable', 'restore', 'annotations', 'warnings',
+]);
 
 function match(pattern, source, index) {
   pattern.lastIndex = index;
@@ -148,6 +153,7 @@ export function tokenize(source, predefined = []) {
           break;
         case 'define':
         case 'undef': {
+          if (directiveKeywords.has(arg)) invalid('Invalid preprocessor symbol', argAt);
           const name = symbol(arg, argAt);
           if (active) {
             if (tokens.length) invalid('Symbols must be declared before code', end - rest.length - command.length);
@@ -248,7 +254,8 @@ function condition(source, symbols, offset, end) {
   for (let at = 0; at < source.length;) {
     const name = match(word, source, at);
     const text = name ?? match(/\s+|&&|\|\||==|!=|[!()]/y, source, at);
-    if (!text || text.startsWith('@')) invalid('Invalid preprocessor expression', offset + at);
+    if (!text || text.startsWith('@') || directiveKeywords.has(text))
+      invalid('Invalid preprocessor expression', offset + at);
     if (!/^\s/.test(text)) {
       tokens.push(name ? identifier(text, offset + at) : text);
       positions.push(offset + at);

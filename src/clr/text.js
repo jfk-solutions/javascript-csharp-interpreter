@@ -1,7 +1,8 @@
 import { encodings, encodingClasses } from './encoding.js';
 import { format, registerFormatter, strings, typedComposite } from './system/strings.js';
 import { withArgumentTypes } from '../runtime/host.js';
-import { integer, isArray, itemAt } from './sequence.js';
+import { spanAccess } from '../runtime/spans.js';
+import { deferred, integer, isArray } from './sequence.js';
 
 const limit = 1048576;
 const indexers = new WeakMap();
@@ -11,6 +12,37 @@ export const isStringBuilder = (value,context) => owners.has(value) && owners.ge
 function character(value) {
   if (typeof value !== 'string' || value.length !== 1) throw new TypeError('Expected a character');
   return value;
+}
+
+function dataAt(source,index) {
+  const descriptor = Object.getOwnPropertyDescriptor(source,index);
+  if (!descriptor) throw new RangeError('Missing array element');
+  if (!Object.hasOwn(descriptor,'value')) throw new TypeError('Expected array data');
+  return descriptor;
+}
+
+function charSpan(value,hint) {
+  const span = spanAccess(value,hint);
+  if (span && !/<(?:char|(?:System\.)?Char)>$/.test(span.type))
+    throw new TypeError('Expected a character span');
+  return span;
+}
+
+// This builder stores one contiguous string. A chunk therefore needs no
+// character copy until the caller explicitly requests a writable array.
+function chunk(value,tick) {
+  const memory = Object.freeze({
+    Length:value.length,IsEmpty:value.length===0,Span:value,
+    ToString:()=>value,
+    Slice:(start,count)=>chunk(value.slice(start,sliceEnd(value.length,start,count)),tick),
+    ToArray() {
+      const chars = [];
+      for (let i=0;i<value.length;i++) { tick(); chars.push(value[i]); }
+      return Object.defineProperty(chars,Symbol.for('csharp.arrayType'),{value:'char[]'});
+    }
+  });
+  registerFormatter(memory,()=>value);
+  return memory;
 }
 
 function range(length,start,count) {
@@ -54,17 +86,18 @@ function StringBuilder(args, tick, join, newLine = '\n') {
       capacity = Math.min(bound,Math.max(length,capacity+Math.min(capacity,8000)));
   }
 
-  function piece(value,start = 0,count) {
-    if (!isArray(value)) {
+  function piece(value,start = 0,count,maximum = bound) {
+    const span = charSpan(value);
+    if (!span && !isArray(value)) {
       const source = format(value);
       return source.slice(start,sliceEnd(source.length,start,count));
     }
-    const end = sliceEnd(value.length,start,count);
-    integer(end-start,bound);
+    const end = sliceEnd(span?.length ?? value.length,start,count);
+    integer(end-start,maximum);
     let chars = '';
     for (let i=start; i<end; i++) {
       tick();
-      chars += character(itemAt(value,i));
+      chars += character(span ? span.at(i).get() : dataAt(value,i).value);
     }
     return chars;
   }
@@ -79,6 +112,27 @@ function StringBuilder(args, tick, join, newLine = '\n') {
     grow(text.length + value.length);
     text += value;
     return result;
+  }
+
+  function copyTo(types,start,destination,index,count) {
+    const span = charSpan(destination,types[1]);
+    if (span?.type.startsWith('ReadOnlySpan')) throw new TypeError('Expected a writable character span');
+    if (!span && !Array.isArray(destination)) throw new TypeError('Expected a character array or span');
+    const type = Object.getOwnPropertyDescriptor(destination,Symbol.for('csharp.arrayType'))?.value;
+    if (type !== undefined && !['char[]','Char[]','System.Char[]'].includes(type))
+      throw new TypeError('Expected a character array');
+    if (count === undefined) { count = index; index = 0; }
+    else if (span) throw new TypeError('Expected a source index, destination span and count');
+    range(text.length,start,count);
+    range(span?.length ?? destination.length,index,count);
+    for (let i=0;i<count;i++) {
+      tick();
+      if (span) span.at(i).set(text[start+i]);
+      else {
+        if (!dataAt(destination,index+i).writable) throw new TypeError('Expected writable character data');
+        destination[index+i] = text[start+i];
+      }
+    }
   }
 
   const result = {
@@ -104,7 +158,19 @@ function StringBuilder(args, tick, join, newLine = '\n') {
     AppendFormat: withArgumentTypes(
       (...values) => append(typedComposite([], ...values)),
       (types,...values) => append(typedComposite(types, ...values))),
-    AppendJoin: (...values) => append(join(...values)),
+    AppendJoin(separator,...values) {
+      if (values.length===1 && isArray(values[0])) {
+        const source = values[0];
+        // A host-supplied array may contain accessors. Joining a sequence
+        // must never implicitly invoke those getters.
+        values[0] = deferred(function*() {
+          for (let i=0;i<source.length;i++) yield dataAt(source,i).value;
+        });
+      }
+      // AppendJoin has params and sequence overloads, but no start/count
+      // overload like String.Join. Keep separate arguments as one sequence.
+      return append(join(separator,values.length===1 ? values[0] : values));
+    },
     Remove(start, count) {
       const end = range(text.length,start,count);
       text = text.slice(0, start) + text.slice(end);
@@ -118,6 +184,8 @@ function StringBuilder(args, tick, join, newLine = '\n') {
       return result;
     },
     Replace(oldValue,newValue,start = 0,count) {
+      if (charSpan(oldValue)) oldValue = piece(oldValue,0,undefined,limit);
+      if (charSpan(newValue)) newValue = piece(newValue,0,undefined,limit);
       if (typeof oldValue !== 'string' || !oldValue || (newValue != null && typeof newValue !== 'string'))
         throw new TypeError('Expected a nonempty search string and a string replacement');
       newValue ??= '';
@@ -137,15 +205,21 @@ function StringBuilder(args, tick, join, newLine = '\n') {
       text = text.slice(0,start) + output + text.slice(cursor);
       return result;
     },
-    CopyTo(start,destination,index,count) {
-      if (!Array.isArray(destination)) throw new TypeError('Expected a character array');
-      range(text.length,start,count);
-      range(destination.length,index,count);
-      for (let i=0; i<count; i++) {
+    CopyTo:withArgumentTypes((...args)=>copyTo([],...args),copyTo),
+    Equals(other) {
+      if (owners.has(other)) return text === other.ToString();
+      if (typeof other === 'string') return text === other;
+      const span = charSpan(other);
+      if (!span || span.length!==text.length) return false;
+      for (let i=0;i<text.length;i++) {
         tick();
-        if (!Object.hasOwn(destination,index+i)) throw new RangeError('Missing array element');
-        destination[index+i] = text[start+i];
+        if (text[i]!==span.at(i).get()) return false;
       }
+      return true;
+    },
+    GetChunks() {
+      const snapshot = text;
+      return deferred(function*() { yield chunk(snapshot,tick); });
     },
     Clear() {
       text = '';

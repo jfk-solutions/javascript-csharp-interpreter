@@ -278,6 +278,24 @@ test('extension properties, methods, indexers and nested static types', () => {
     }`),10);
 });
 
+test('extension indexers preserve the type of the key for reads and assignments',()=>{
+  assert.equal(run(`
+    class Box { public int N; }
+    static class Extensions {
+      extension(Box b) {
+        public int this[int i] { get => 1; set => b.N = value; }
+        public int this[long i] { get => 2; set => b.N = value + 10; }
+      }
+    }
+    class Test {
+      int Run() {
+        Box b = new();
+        b[i:1L] = 4;
+        return b.N * 100 + b[1] * 10 + b[1L];
+      }
+    }`),1412);
+});
+
 test('qualified script names, using aliases and static storage', () => {
   const code = `
     using Next = A.B.Counter;

@@ -612,6 +612,78 @@ test('immutable indexers treat host objects and reserved names as data keys only
   assert.throws(() => instance.invoke('Unsafe'), /Unavailable member/);
 });
 
+test('Dictionary<object,T> distinguishes equal-valued boxed keys in indexers and methods', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Example {
+      string Run() {
+        var d = new Dictionary<object,string> { [1] = "i", [1L] = "l" };
+        object u = 1U;
+        d.Add(u,"u");
+        d.Add(1d,"d");
+        d['x'] = "c";
+        d["x"] = "s";
+        if (d.Count != 6 || d.TryAdd(1L,"bad") || d.ContainsKey(1UL)) return "identity";
+        if (!d.TryGetValue(1L,out var l) || !d.Remove(1d,out var n)) return "lookup";
+        if (!d.Remove('x') || d.ContainsKey('x') || !d.ContainsKey("x")) return "remove";
+        d.Add('x',"C");
+        string result = d[1] + l + d.GetValueOrDefault(1U) + n + d['x'] +
+          CollectionExtensions.GetValueOrDefault(d,"x");
+        d.Clear();
+        if (!d.TryAdd(1L,"z") || d.ContainsKey(1)) return "clear";
+        return result + d[1L];
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 'iludCsz');
+});
+
+test('boxed dictionary keys round-trip via snapshots, explicit iterators and foreach', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Example {
+      string Run() {
+        var d = new Dictionary<object,object> { {2,"a"}, {2L,2U}, {2U,2L} };
+        var copy = new Dictionary<object,object>(d);
+        if (copy[2L] is not uint || copy[2U] is not long || copy.Count != 3) return "copy";
+        string names = "";
+        foreach (var pair in d) names += pair.Key.GetType().Name;
+        foreach (var key in d.Keys) names += key.GetType().Name;
+        var iterator = d.GetEnumerator();
+        while (iterator.MoveNext()) names += iterator.Current.Key.GetType().Name;
+        return names;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 'Int32Int64UInt32'.repeat(3));
+});
+
+test('custom object key comparers still control equality and boxed iteration observes limits', async () => {
+  const source = `
+    using System.Collections.Generic;
+    class Same : IEqualityComparer<object> {
+      public int GetHashCode(object key) => 0;
+      public bool Equals(object left, object right) => true;
+    }
+    class Example {
+      bool Custom() {
+        var d = new Dictionary<object,int>(new Same());
+        d.Add(1,10);
+        return !d.TryAdd(1L,20) && d[1U] == 10 && d.Count == 1;
+      }
+      int Copy() {
+        var d = new Dictionary<object,int>();
+        for (int i = 0; i < 10; i++) d.Add((long)i,i);
+        int n = 0;
+        for (int i = 0; i < 50; i++) n += new Dictionary<object,int>(d).Count;
+        return n;
+      }
+    }`;
+  const instance = await new CSharpInterpreter().createAsync(source, 'Example');
+  assert.equal(instance.invoke('Custom'), true);
+  assert.equal(instance.invoke('Copy'), 500);
+  const limited = await new CSharpInterpreter({maxSteps:1500}).createAsync(source, 'Example');
+  assert.throws(() => limited.invoke('Copy'), /Step limit/);
+});
+
 test('Dictionary retains boxed value types across comparer lookups, out arguments and removal', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

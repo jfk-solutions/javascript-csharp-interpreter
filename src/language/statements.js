@@ -72,6 +72,19 @@ export function statements(p) {
     return !level && peek(n) === token;
   }
 
+  function bindingLocal() {
+    // Only treat scoped as a modifier when a type and name follow it.
+    // In (scoped item, int n) it can still be the name of a type.
+    if (peek() === 'scoped') {
+      const local = attempt(() => {
+        next();
+        return {scoped:true,type:type(),name:id()};
+      });
+      if (local) return local;
+    }
+    return attempt(() => ({type:type(),name:id()}));
+  }
+
   // Lower nested designations into one binding per level. Internal locals
   // cannot collide with C# identifiers. The source expression runs only once.
   function binding(inferred, steps) {
@@ -79,24 +92,24 @@ export function statements(p) {
     enter();
     const names = [];
     do {
+      const start = mark(), tails = [];
       const nestedVar = !inferred && peek() === 'var' && peek(1) === '(';
       if (nestedVar) next();
       // ((a, b), int n) starts with a nested binding, but ((a), int n)
       // and ((flag ? ref a : ref b), int n) have a single grouped target.
       // Keep provisional steps separate until the nested binding succeeds.
-      const start = mark(), tails = [];
       const nested = peek() === '(' && (followsTuple(',') || followsTuple(')')) &&
         attempt(() => binding(inferred || nestedVar,tails));
       if (nested) {
         const name = '$tuple' + start.i;
         names.push({name});
         steps.push({kind:'var',type:'var',...nested,init:{kind:'name',name}},...tails);
-      } else if (nestedVar) {
-        fail('Expected deconstruction');
       } else if (inferred || (peek() === '_' && [',',')'].includes(peek(1)))) {
         names.push({name:id()});
       } else {
-        const local = attempt(() => ({type:type(),name:id()}));
+        // A failed nested designation can be a ref-returning call named var.
+        if (nestedVar) reset(start);
+        const local = bindingLocal();
         if (local) names.push(local);
         else {
           // A method call may return a writable reference. Determining its

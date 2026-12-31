@@ -2,6 +2,128 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { virtualFiles } from '../examples/virtual-files.js';
+import { virtualFiles as snapshot } from '../src/clr/virtual-files.js';
+
+test('CreateDirectory returns mounted directories but cannot change a read-only tree',async t=>{
+  const instance = await new CSharpInterpreter({virtualFiles:[['/dir/'],['/file']]}).createAsync(`
+    using System;
+    using System.IO;
+    class App {
+      string Ensure(string path) {
+        try { return Directory.CreateDirectory(path).FullName; }
+        catch (UnauthorizedAccessException e) { return e.Message; }
+        catch (IOException) { return "file"; }
+      }
+      bool Exists(string path) => Directory.Exists(path);
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Ensure','dir'),'/dir');
+  assert.equal(instance.invoke('Ensure','file'),'file');
+  assert.match(instance.invoke('Ensure','new/sub'),/read-only/);
+  assert.equal(instance.invoke('Exists','new'),false);
+});
+
+test('virtual working directories resolve script paths and expose empty directories',async t=>{
+  const engine = new CSharpInterpreter({
+    virtualFiles:[['work/inbox/'],['work/out/'],['work/readme','data'],['work/'],['/readme','root']],
+    virtualWorkingDirectory:'/work/inbox/'
+  });
+  const source = `using System.IO;
+    class App {
+      string[] Run() => new[] { Directory.GetCurrentDirectory(), Path.GetFullPath("../out"),
+        File.ReadAllText("../readme"), File.ReadAllText("/readme") };
+      bool Empty() => new DirectoryInfo(".").GetFileSystemInfos().Length == 0
+        && Directory.Exists("../out") && !File.Exists("../out");
+      string Escape() => File.ReadAllText("../../../readme");
+      object Info() => new DirectoryInfo("..");
+    }`;
+  const a = await engine.createAsync(source);
+  const b = await engine.createAsync(source);
+  t.after(()=>b.dispose());
+  assert.deepEqual(a.invoke('Run'),['/work/inbox','/work/out','data','root']);
+  assert.equal(a.invoke('Empty'),true);
+  assert.throws(()=>a.invoke('Escape'),/virtual root/);
+  const info = a.invoke('Info');
+  a.dispose();
+  assert.throws(()=>info.GetFiles(),/not found|disposed/i);
+  assert.equal(b.invoke('Empty'),true);
+  assert.throws(()=>new CSharpInterpreter({virtualWorkingDirectory:'/work'}),/virtualFiles/);
+  assert.throws(()=>new CSharpInterpreter({virtualFiles:[],virtualWorkingDirectory:'work'}),/absolute/);
+  assert.throws(()=>snapshot([['folder/','text']]),/directories/);
+  assert.throws(()=>snapshot([['folder/'],['folder']]),/Duplicate/);
+});
+
+test('virtual name-only entries support browsing without granting access to contents', async () => {
+  const entries = [['data/sub/a.txt'],['data/name.txt'],['data/.hidden','secret'],['data/known.txt','ä😀']];
+  const engine = new CSharpInterpreter({virtualFiles:entries});
+  const instance = await engine.createAsync(`
+    using System.IO;
+    using System.Linq;
+    class Probe {
+      string[] Names() {
+        var root = new DirectoryInfo("/data");
+        var items = root.GetFileSystemInfos();
+        return items.Where(x => x is FileInfo && !x.Attributes.HasFlag(FileAttributes.Hidden))
+            .Select(x => x.Name).ToArray();
+      }
+      bool Browse() {
+        var dir = new DirectoryInfo(Path.Combine("data","sub"));
+        var item = dir.GetFileSystemInfos()[0];
+        return dir.Exists && dir.Parent.FullName == "/data" && dir.Parent is DirectoryInfo
+          && dir.Attributes.HasFlag(FileAttributes.Directory) && !item.Attributes.HasFlag(FileAttributes.Directory)
+          && item is FileSystemInfo && item is FileInfo && item.Exists && File.Exists(item.FullName)
+          && Path.DirectorySeparatorChar == '/' && item.FullName == "/data/sub/a.txt"
+          && Directory.GetParent(item.FullName).Name == "sub" && Directory.GetParent("/") == null;
+      }
+      string Info() {
+        var file = new FileInfo("data/known.txt");
+        return file.DirectoryName + "/" + Path.GetFileNameWithoutExtension(file.Name) + file.Extension + ":" + file.Length;
+      }
+      string Read(string path) => System.IO.File.ReadAllText(path);
+      long Size(string path) => new FileInfo(path).Length;
+    }`,'Probe');
+  assert.deepEqual(instance.invoke('Names'),['name.txt','known.txt']);
+  assert.equal(instance.invoke('Browse'),true);
+  assert.equal(instance.invoke('Info'),'/data/known.txt:6');
+  assert.equal(instance.invoke('Read','data/known.txt'),'ä😀');
+  for (const method of ['Read','Size']) assert.throws(()=>instance.invoke(method,'data/name.txt'),/content was not provided/);
+  instance.dispose();
+});
+
+test('snapshot rejects data accessors and charges listings against the execution budget', () => {
+  let touched = false;
+  const entry = Object.defineProperty(['a'],1,{get(){ touched=true; return 'never'; }});
+  assert.throws(()=>snapshot([entry]),/file data/);
+  assert.throws(()=>snapshot([['a',()=>{ touched=true; }]]),/file text/);
+  assert.equal(touched,false);
+  let remaining = 1;
+  const {DirectoryInfo} = snapshot([['a'],['b']],{tick(){
+    if (--remaining < 0) throw new RangeError('budget');
+  }});
+  const root = DirectoryInfo('/');
+  assert.throws(()=>root.GetFileSystemInfos(),/budget/);
+  assert.throws(()=>{root.Name = 'changed';},TypeError);
+});
+
+test('one-shot virtual entries are captured once and stay private to the configured engine', async () => {
+  const pair = ['a.txt','initial'];
+  const engine = new CSharpInterpreter({virtualFiles:[pair].values()});
+  pair[1] = 'changed';
+  const source = `using System.IO; class Probe {
+    string Read() => File.ReadAllText(Path.Combine(Path.GetPathRoot("/data"),"a.txt"));
+    bool Has() => Path.Exists("/a.txt");
+  }`;
+  for (let i=0;i<2;i++) {
+    const instance = await engine.createAsync(source,'Probe');
+    assert.equal(instance.invoke('Read'),'initial');
+    assert.equal(instance.invoke('Has'),true);
+    instance.dispose();
+  }
+  const other = await new CSharpInterpreter({virtualFiles:[]}).createAsync(source,'Probe');
+  assert.equal(other.invoke('Has'),false);
+  assert.throws(()=>other.invoke('Read'),/not found/);
+  other.dispose();
+});
 
 test('virtual file globals expose a read-only snapshot and immediate children', async () => {
   const entries = new Map([['/data/a.txt','first'],['data/log/b.txt','second'],['/data/empty','']]);

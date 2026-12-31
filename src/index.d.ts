@@ -129,6 +129,10 @@ export interface ScriptLocation {
   readonly column: number;
 }
 export interface InterpreterOptions {
+  /** Read-only virtual paths. Omit text for names only. A trailing slash declares a directory. */
+  virtualFiles?: Iterable<readonly [path: string, text?: string | undefined]>;
+  /** Absolute directory from virtualFiles for resolving relative script paths. Defaults to '/'. */
+  virtualWorkingDirectory?: string;
   /** Virtual network interfaces. Uses numeric .NET enum values. */
   networkInterfaces?: readonly {
     readonly id: string;
