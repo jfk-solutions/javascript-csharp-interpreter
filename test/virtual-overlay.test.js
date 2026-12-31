@@ -3,6 +3,92 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { virtualFiles } from '../src/clr/virtual-files.js';
 
+test('virtual line and append operations preserve newline settings, old streams and watcher visibility',async t=>{
+  const instance = await new CSharpInterpreter({
+    virtualFiles:[['/work/']],virtualWorkingDirectory:'/work',virtualWritable:true,
+    environment:{platform:'Win32NT'}
+  }).createAsync(`
+    using System.IO;
+    using System.Collections.Generic;
+    using System.Linq;
+    class App {
+      string Run() {
+        string events = "";
+        using var watcher = new FileSystemWatcher("/work","*.txt");
+        watcher.Created += (s,e) => events += "C" + File.ReadAllText(e.FullPath).Length + "/";
+        watcher.Changed += (s,e) => events += "W" + File.ReadAllText(e.FullPath).Length + "/";
+        watcher.EnableRaisingEvents = true;
+        File.AppendAllText("a.txt","A");
+        File.AppendAllText("a.txt",null);
+        using var old = File.OpenRead("a.txt");
+        File.AppendAllLines("a.txt",new List<string> { "B", null, "é" });
+        File.AppendAllLines("a.txt",Array.Empty<string>());
+        File.WriteAllLines("a.txt",File.ReadLines("a.txt").Where(s=>s.Length>0));
+        if (old.Length != 1 || old.ReadByte() != 65) return "old stream";
+        return events + File.ReadAllText("a.txt");
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'C1/W9/W7/AB\r\né\r\n');
+});
+
+test('virtual append requires readable contents and a writable tree',async t=>{
+  const entries = [['/meta',{byteLength:123}],['/name'],['/text','x']];
+  const source = `
+    using System;
+    using System.IO;
+    class App {
+      void Append(string path) => File.AppendAllText(path,"more");
+      void More(string path) => File.AppendAllLines(path,new[] {"new"});
+      void Write(string path) => File.WriteAllLines(path,new string[] {"x",null,"y"});
+      string Read(string path) => File.ReadAllText(path);
+      long Length(string path) => new FileInfo(path).Length;
+    }`;
+  const app = await new CSharpInterpreter({virtualFiles:entries,virtualWritable:true}).createAsync(source);
+  const locked = await new CSharpInterpreter({virtualFiles:entries}).createAsync(source);
+  t.after(()=>app.dispose());
+  t.after(()=>locked.dispose());
+  for (const method of ['Append','More','Write'])
+    assert.throws(()=>locked.invoke(method,'text'),/Unavailable member/);
+  for (const method of ['Append','More']) for (const path of ['meta','name'])
+    assert.throws(()=>app.invoke(method,path),e=>e.value?.Name==='UnauthorizedAccessException');
+  assert.equal(app.invoke('Length','meta'),123);
+  app.invoke('Write','text');
+  app.invoke('More','text');
+  app.invoke('Append','text');
+  assert.equal(app.invoke('Read','text'),'x\n\ny\nnew\nmore');
+  assert.equal(locked.invoke('Read','text'),'x');
+  assert.deepEqual(entries,[['/meta',{byteLength:123}],['/name'],['/text','x']]);
+});
+
+test('line writes do not coerce host data or publish partially validated contents',()=>{
+  const changes = [];
+  let budget = 10000;
+  const {File} = virtualFiles([['a','safe']],{
+    virtualWritable:true, notify:(...event)=>changes.push(event),
+    tick(){ if (--budget<0) throw new RangeError('budget'); }
+  });
+  const trap = {toString(){assert.fail('coercion');},*[Symbol.iterator](){assert.fail('iteration');}};
+  const accessor = Object.defineProperty(['first'],1,{get(){assert.fail('getter');}});
+  for (const value of [trap,[trap],accessor])
+    assert.throws(()=>File.WriteAllLines('a',value),TypeError);
+  assert.throws(()=>File.AppendAllText('a',trap),TypeError);
+  assert.throws(()=>File.AppendAllLines('a',['é'.repeat(524286)]),/too large/);
+  assert.throws(()=>File.WriteAllLines('b',null),e=>e.value?.Name==='ArgumentNullException');
+  budget = 3;
+  assert.throws(()=>File.AppendAllLines('b',['a','b','c','d']),/budget/);
+  assert.equal(File.Exists('b'),false);
+  assert.equal(File.ReadAllText('a'),'safe');
+  assert.deepEqual(changes,[]);
+  budget = 100;
+  File.AppendAllLines('b',[]);
+  File.AppendAllText('b',null);
+  File.WriteAllLines('a',[]);
+  assert.equal(File.ReadAllText('a'),'');
+  assert.equal(File.ReadAllText('b'),'');
+  assert.deepEqual(changes,[['/b','Created'],['/a','Changed']]);
+});
+
 test('virtual watcher raises synchronous typed events only for new files and changed text',async t=>{
   const instance = await new CSharpInterpreter({
     virtualFiles:[['/work/'],['/other/']],virtualWritable:true

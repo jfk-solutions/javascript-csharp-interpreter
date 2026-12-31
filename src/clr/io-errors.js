@@ -28,6 +28,7 @@ export function ioErrors(context = {}) {
     const {DirectoryInfo,FileInfo,FileStream,openText,...globals} = virtualFiles(context.virtualFiles,{
       virtualPathAliases:context.virtualPathAliases,
       virtualWritable:context.virtualWritable,
+      newLine:context.environment?.newLine,
       notify:watchers.notify,
       tick:context.tick,tag:context.tag,signal:context.signal,virtualWorkingDirectory:context.virtualWorkingDirectory,
       openVirtualFile:memory.readOnlyFile,openVirtualReader:fromStream

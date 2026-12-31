@@ -3,7 +3,7 @@ import { SearchOption, searchFiles } from './file-search.js';
 import { memoryStream } from './memory-stream.js';
 import { stringReader } from './string-reader.js';
 import { streamText } from './stream-text.js';
-import { deferred } from './sequence.js';
+import { deferred, isDeferred, iterate } from './sequence.js';
 import { captureFileData } from './virtual-file-data.js';
 
 // A virtual path never reaches an operating system API. Both slash styles
@@ -189,15 +189,42 @@ export function virtualFiles(entries,context = {}) {
     }
     return resolve(path,true);
   }
-  function writeAllText(path,text) {
-    if (arguments.length !== 2 || (text != null && typeof text !== 'string'))
-      throw new TypeError('Expected a virtual path and text');
+  function linesText(source) {
+    if (source == null) throw new Thrown(makeException('ArgumentNullException','Missing lines.',null,'contents'));
+    const newLine = context.newLine === '\r\n' ? '\r\n' : '\n';
+    const lines = [];
+    let length = 0;
+    function add(line) {
+      if (line !== null && typeof line !== 'string') throw new TypeError('Expected virtual file text lines');
+      length += (line?.length ?? 0) + newLine.length;
+      if (length > limit) throw new RangeError('Virtual file too large');
+      lines.push(line ?? '',newLine);
+    }
+    if (Array.isArray(source)) {
+      // Only own data slots, including those of array-backed List<string>.
+      for (let i=0;i<source.length;i++) {
+        tick();
+        add(dataAt(source,i));
+      }
+    } else if (isDeferred(source) || source instanceof Set) {
+      for (const line of iterate(source,tick)) add(line);
+    } else throw new TypeError('Expected a managed sequence of virtual file text lines');
+    return lines.join('');
+  }
+  function writeFile(path,data,append,asLines) {
     const full = writePath(path);
     if (directories.has(full) || /[\\/]$/.test(path))
       throw new Thrown(makeException('UnauthorizedAccessException','Cannot write a directory as a file.'));
     const parent = directory(full.slice(0,full.lastIndexOf('/')) || '/');
-    text ??= '';
-    if (text.length > limit) throw new RangeError('Virtual file too large');
+    // Appending requires the old contents. Never substitute empty text for
+    // a name-only or metadata-only entry. Materialize before publishing so
+    // File.ReadLines can safely be the source of a write to the same path.
+    const prefix = append && files.has(full) ? content(full) : '';
+    const suffix = asLines ? linesText(data) : data ?? '';
+    if (typeof suffix !== 'string') throw new TypeError('Expected a virtual path and text');
+    if (context.signal?.aborted) throw new Thrown(makeException('ObjectDisposedException','Virtual tree disposed.'));
+    if (prefix.length + suffix.length > limit) throw new RangeError('Virtual file too large');
+    const text = prefix + suffix;
     for (let i=0;i<text.length;i+=1024) tick();
     const bytes = new TextEncoder().encode(text);
     if (bytes.length > limit) throw new RangeError('Virtual file too large');
@@ -216,8 +243,17 @@ export function virtualFiles(entries,context = {}) {
     encoded.set(full,bytes);
     if (changed) context.notify?.(full,created ? 'Created' : 'Changed');
   }
+  function writer(append,asLines) {
+    return function(path,data) {
+      if (arguments.length !== 2) throw new TypeError('Expected a virtual path and contents');
+      writeFile(path,data,append,asLines);
+    };
+  }
   const File = Object.freeze({
-    ...(writable && {WriteAllText:writeAllText}),
+    ...(writable && {
+      WriteAllText:writer(false,false), AppendAllText:writer(true,false),
+      WriteAllLines:writer(false,true), AppendAllLines:writer(true,true)
+    }),
     Exists: path => exists(files,path),
     ReadAllText:path=>content(resolve(path)),
     OpenRead:openRead,
