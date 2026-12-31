@@ -1,4 +1,5 @@
 import { names } from '../runtime/names.js';
+import { moduleInitializers } from '../language/module-initializers.js';
 import { referencedTypes } from './type-references.js';
 import { receiverInfo } from './receivers.js';
 import { walkBody } from './scopes.js';
@@ -8,6 +9,7 @@ const typeNames = new Set(['new','cast','default','typeof','sizeof','type']);
 
 export function projectAnalysis(unit,{parts,directives}) {
   const index = names(unit), extensions = extensionIndex(unit,index);
+  const initializers = moduleInitializers(unit.classes,index.imports,index.lookupType);
   const cache = new Map();
   function direct(type) {
     if (cache.has(type)) return cache.get(type);
@@ -92,6 +94,7 @@ export function projectAnalysis(unit,{parts,directives}) {
     dependencies(className) {
       const root = index.lookupType(className) ?? index.root(className);
       const pending = new Set([root]), files = new Set(), types = new Set();
+      for (const {owner} of initializers) pending.add(owner);
       for (const type of pending) {
         types.add(index.fullName(type));
         const edges = direct(type);

@@ -26,6 +26,7 @@ import {scriptValues} from './values.js';
 import {isTuple,makeTuple,tupleReference,tupleFields} from './tuples.js';
 import {conditions} from './conditions.js';
 import {dispatchTable} from './dispatch.js';
+import {moduleInitializers,validateInitializers} from '../language/module-initializers.js';
 
 export function createSession(unit,options,extra,perEntry=true) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
@@ -188,16 +189,34 @@ export function createSession(unit,options,extra,perEntry=true) {
     const result = clr.convert(value,type) ?? convert(value,type);
     return copyValue(result,mode==='explicit' && !['object','dynamic'].includes(simple(type)) ? type : sourceType);
   }
-  function local(frame,key,value,type,constant,elementType,sourceType) {
-    if (elementType) {
-      value = value.map((v,i)=>implicit(v,elementType,sourceType?.[i]));
-      // Only expanded params need a fresh collection. Use the already loaded
-      // CLR factory so a script or host class named List is never invoked.
-      if (/^(?:System\.Collections\.Generic\.)?List<.*>\??$/.test(type) &&
-          own(clr.classes,'List') && !lookupType(type,frame.owner)) {
-        value = clr.classes.List(value);
-        runtimeTypes.set(value,[type]);
+  function packParams(frame,type,values,elementType,sourceTypes,boxes) {
+    const cls = type.endsWith(']') ? undefined : lookupType(type,frame.owner);
+    if (cls && !cls.static && ['class','struct','record'].includes(cls.kind)) {
+      // Only run constructors and Add after overload selection. Use the script
+      // declaration directly, never a similarly named host factory.
+      const result = construct(type,[],frame,undefined,cls);
+      if (!values.length) return result;
+      const add = scriptMember(objects.get(result),'Add')?.get();
+      if (!isType.methodGroups.has(add)) throw new TypeError('Expected a collection Add method');
+      for (let i=0;i<values.length;i++) {
+        const args = [implicit(values[i],elementType,sourceTypes?.[i])];
+        Object.defineProperty(args,Symbol.for('csharp.hints'),{value:[{type:elementType,boxedType:boxes?.[i]}]});
+        call(add,args,[],{});
       }
+      return result;
+    }
+    const items = values.map((v,i)=>implicit(v,elementType,sourceTypes?.[i]));
+    if (boxes) boxes.forEach((box,i)=>markBox(items,i,box));
+    const kind = /^(?:System\.Collections\.Generic\.)?(List|HashSet|IList|ICollection)<.*>\??$/.exec(type)?.[1];
+    const factory = kind === 'HashSet' ? 'HashSet' : 'List';
+    if (!kind || cls || !own(clr.classes,factory)) return items;
+    const result = hostCall(clr.classes[factory],[items],[elementType]);
+    runtimeTypes.set(result,[factory+'<'+elementType+'>',factory]);
+    return result;
+  }
+  function local(frame,key,value,type,constant,elementType,sourceType,elementBoxes) {
+    if (elementType) {
+      value = packParams(frame,type,value,elementType,sourceType,elementBoxes);
     }
     return declare(frame,key,implicit(value,type,elementType ? undefined : sourceType),type,constant,coerce);
   }
@@ -786,10 +805,30 @@ export function createSession(unit,options,extra,perEntry=true) {
     }
     throw new Error('Unknown method: '+name);
   }
+  // A session owns one module. Run its startup code before entry type
+  // initialization, using only session globals, and remember failures.
+  let moduleStarted = false, moduleFailure;
+  function startModule() {
+    if (moduleFailure) throw moduleFailure.error;
+    if (moduleStarted) return;
+    moduleStarted = true;
+    try {
+      const entries = moduleInitializers(unit.classes,imports,lookupType);
+      validateInitializers(entries);
+      if (entries.length) withEntry(undefined,()=>resume(()=>{
+        for (const {owner,method} of entries)
+          invoke(staticObject(owner),[method],[],undefined,{},owner);
+      }));
+    } catch (error) {
+      moduleFailure = {error};
+      throw error;
+    }
+  }
   function open(className,constructorArgs) {
     if (disposed) throw new Error('Instance disposed');
     if (!depth) budget = {steps:0};
     const entry = root(className);
+    startModule();
     const instance = construct(fullName(entry),constructorArgs);
     const info = objects.get(instance);
     return {

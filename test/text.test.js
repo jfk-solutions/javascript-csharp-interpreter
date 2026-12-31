@@ -272,10 +272,72 @@ test('StringBuilder character operations reject host getters, setters and spoofe
   assert.throws(()=>b.Append(data),TypeError);
   assert.throws(()=>b.Insert(0,data),TypeError);
   assert.throws(()=>b.AppendJoin(',',data),TypeError);
+  assert.throws(()=>b.AppendFormat('{0}',data),TypeError);
   assert.throws(()=>b.CopyTo(0,data,0,1),TypeError);
   assert.equal(b.Equals({get ToString(){ touched=true; return ()=>'keep'; }}),false);
   assert.equal(touched,false);
   assert.equal(b.ToString(),'keep');
+});
+
+test('StringBuilder chunk cursors and MoveChunks preserve capacity and release original contents',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Text;
+    class Example {
+      bool Run() {
+        var source = new StringBuilder(5,9).Append("abc");
+        var chunks = source.GetChunks();
+        try { var invalid = chunks.Current; return false; }
+        catch (InvalidOperationException) {}
+        if (!chunks.MoveNext() || chunks.Current.ToString() != "abc" || chunks.MoveNext()) return false;
+        var target = StringBuilder.MoveChunks(source);
+        if (source.Length != 0 || source.Capacity != 0 || source.MaxCapacity != 9) return false;
+        source.Append("new");
+        return source.ToString() == "new" && target.ToString() == "abc"
+          && target.Capacity == 5 && target.MaxCapacity == 9;
+      }
+    }`,'Example');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),true);
+  const local = text();
+  const foreign = StringBuilder('original');
+  assert.throws(()=>local.globals.StringBuilder.MoveChunks(foreign),/local StringBuilder/);
+  assert.equal(foreign.ToString(),'original');
+});
+
+test('StringBuilder distinguishes UTF-16 indices from Unicode scalars and replaces malformed input',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Text;
+    class Example {
+      string Run(string raw) {
+        var source = new StringBuilder(raw);
+        Rune lamp = source.GetRuneAt(1);
+        if (default(Rune).Value != 0 || !Rune.IsValid(lamp.Value) || Rune.IsValid(0xd800)) return "validity";
+        if (lamp.Value != 0x1F4A1 || lamp.Utf16SequenceLength != 2 || lamp.Utf8SequenceLength != 4) return "size";
+        if (source.TryGetRuneAt(2,out var low) || low.Value != 0) return "low surrogate";
+        if (source.TryGetRuneAt(3,out Rune high) || high.Value != 0) return "high surrogate";
+        try { source.GetRuneAt(2); return "invalid"; } catch (ArgumentException) {}
+        try { source.TryGetRuneAt(4,out _); return "index"; } catch (ArgumentOutOfRangeException) {}
+        var b = new StringBuilder();
+        foreach (Rune r in source.EnumerateRunes()) b.Append(r);
+        b.Insert(0,lamp).Replace(lamp,new Rune('!'),0,2);
+        return b.ToString();
+      }
+    }`,'Example');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run','a💡\ud800'),'!a💡�');
+});
+
+test('StringBuilder Unicode and composite operations enforce work and allocation limits',()=>{
+  const local = text({tick(){ throw Error('Step limit'); }});
+  const b = local.classes.StringBuilder(2,2).Append('a');
+  const lamp = local.classes.Rune(0x1f4a1);
+  assert.throws(()=>b.Append(lamp),RangeError);
+  assert.throws(()=>b.Insert(0,lamp),RangeError);
+  assert.throws(()=>b.AppendFormat('{0}',[1]),/Step limit/);
+  assert.throws(()=>b.EnumerateRunes().MoveNext(),/Step limit/);
+  assert.equal(b.ToString(),'a');
 });
 
 test('StringBuilder capacities honor the configured maximum and preserve contents on failure',()=>{

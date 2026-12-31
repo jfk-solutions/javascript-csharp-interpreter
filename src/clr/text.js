@@ -1,13 +1,67 @@
 import { encodings, encodingClasses } from './encoding.js';
 import { format, registerFormatter, strings, typedComposite } from './system/strings.js';
 import { withArgumentTypes } from '../runtime/host.js';
+import { Thrown } from '../runtime/errors.js';
+import { isReference } from '../runtime/references.js';
 import { spanAccess } from '../runtime/spans.js';
 import { deferred, integer, isArray } from './sequence.js';
 
 const limit = 1048576;
 const indexers = new WeakMap();
 const owners = new WeakMap();
+const runes = new WeakSet();
+const current = new WeakMap();
 export const isStringBuilder = (value,context) => owners.has(value) && owners.get(value) === context;
+
+function fail(Name,Message) { throw new Thrown({Name,Message}); }
+
+function validScalar(code) {
+  return Number.isInteger(code) && code>=0 && code<=0x10ffff && !(code>=0xd800 && code<=0xdfff);
+}
+
+function runeFactory(tag) {
+  return (value=0,low)=>{
+    let code = value;
+    if (low!==undefined) {
+      code = (character(value)+character(low)).codePointAt(0);
+      if (code<0x10000) fail('ArgumentOutOfRangeException','Invalid surrogate pair');
+    } else if (typeof value==='string') code = character(value).charCodeAt(0);
+    if (!validScalar(code)) fail('ArgumentOutOfRangeException','Invalid Unicode scalar');
+    const rune = Object.freeze({
+      Value:code,IsAscii:code<128,IsBmp:code<65536,
+      Utf16SequenceLength:code<65536?1:2,
+      Utf8SequenceLength:code<128?1:code<2048?2:code<65536?3:4,
+      ToString:()=>String.fromCodePoint(code),
+      Equals:other=>runes.has(other) && code===other.Value,
+      GetHashCode:()=>code
+    });
+    runes.add(rune);
+    registerFormatter(rune,rune.ToString);
+    tag?.(rune,'Rune','System.Text.Rune');
+    return rune;
+  };
+}
+
+// GetChunks and EnumerateRunes both support explicit cursor advancement
+// and independent foreach loops. Never materialize one object per scalar.
+function enumerator(factory) {
+  let iterator, item, started = false;
+  const sequence = deferred(factory,{
+    MoveNext() {
+      iterator ??= factory();
+      const step = iterator.next();
+      if (step.done) return false;
+      item = step.value;
+      started = true;
+      return true;
+    }
+  });
+  current.set(sequence,()=>{
+    if (!started) fail('InvalidOperationException','Enumeration has not started');
+    return item;
+  });
+  return sequence;
+}
 
 function character(value) {
   if (typeof value !== 'string' || value.length !== 1) throw new TypeError('Expected a character');
@@ -57,7 +111,7 @@ function sliceEnd(length,start,count) {
   return length;
 }
 
-function StringBuilder(args, tick, join, newLine = '\n') {
+function StringBuilder(args, tick, join, rune, newLine = '\n') {
   const [initial,second,count,last] = args;
   if (args.length > 2 && (args.length !== 4 || typeof initial === 'number'))
     throw new TypeError('Invalid StringBuilder constructor arguments');
@@ -114,6 +168,26 @@ function StringBuilder(args, tick, join, newLine = '\n') {
     return result;
   }
 
+  function appendFormat(types,...values) {
+    const index = typeof values[0] === 'string' ? 1 : 2;
+    if (values.length===index+1 && Array.isArray(values[index])) {
+      const source = values[index], items = [];
+      integer(source.length,100000);
+      for (let i=0;i<source.length;i++) {
+        tick();
+        items.push(dataAt(source,i).value);
+      }
+      values[index] = items;
+    }
+    return append(typedComposite(types,...values));
+  }
+
+  function scalarAt(index) {
+    if (!Number.isSafeInteger(index) || index<0 || index>=text.length)
+      fail('ArgumentOutOfRangeException','Invalid character index');
+    return text.codePointAt(index);
+  }
+
   function copyTo(types,start,destination,index,count) {
     const span = charSpan(destination,types[1]);
     if (span?.type.startsWith('ReadOnlySpan')) throw new TypeError('Expected a writable character span');
@@ -155,9 +229,7 @@ function StringBuilder(args, tick, join, newLine = '\n') {
       return append(arguments.length === 2 ? repeat(character(value),start) : piece(value,start,count));
     },
     AppendLine: value => append(format(value) + newLine),
-    AppendFormat: withArgumentTypes(
-      (...values) => append(typedComposite([], ...values)),
-      (types,...values) => append(typedComposite(types, ...values))),
+    AppendFormat:withArgumentTypes((...values)=>appendFormat([],...values),appendFormat),
     AppendJoin(separator,...values) {
       if (values.length===1 && isArray(values[0])) {
         const source = values[0];
@@ -184,6 +256,10 @@ function StringBuilder(args, tick, join, newLine = '\n') {
       return result;
     },
     Replace(oldValue,newValue,start = 0,count) {
+      if (runes.has(oldValue) && runes.has(newValue)) {
+        oldValue = oldValue.ToString();
+        newValue = newValue.ToString();
+      }
       if (charSpan(oldValue)) oldValue = piece(oldValue,0,undefined,limit);
       if (charSpan(newValue)) newValue = piece(newValue,0,undefined,limit);
       if (typeof oldValue !== 'string' || !oldValue || (newValue != null && typeof newValue !== 'string'))
@@ -219,7 +295,28 @@ function StringBuilder(args, tick, join, newLine = '\n') {
     },
     GetChunks() {
       const snapshot = text;
-      return deferred(function*() { yield chunk(snapshot,tick); });
+      return enumerator(function*() { yield chunk(snapshot,tick); });
+    },
+    GetRuneAt(index) {
+      const code = scalarAt(index);
+      if (!validScalar(code)) fail('ArgumentException','Invalid Unicode scalar at index');
+      return rune(code);
+    },
+    TryGetRuneAt(index,out) {
+      if (!isReference(out) || out.modifier!=='out') throw new TypeError('Expected an out argument');
+      const code = scalarAt(index), valid = validScalar(code);
+      out.set(rune(valid ? code : 0));
+      return valid;
+    },
+    EnumerateRunes() {
+      const snapshot = text;
+      return enumerator(function*() {
+        for (const ch of snapshot) {
+          tick();
+          const code = ch.codePointAt(0);
+          yield rune(validScalar(code) ? code : 0xfffd);
+        }
+      });
     },
     Clear() {
       text = '';
@@ -259,16 +356,32 @@ export function text(context = {}) {
   tagEncoding(Encoding.Default,'UTF8Encoding');
   tagEncoding(Encoding.Latin1,'Encoding');
   const { Join } = strings(tick);
+  const rune = runeFactory(context.tag);
+  function createBuilder(...args) {
+    const builder = StringBuilder(args,tick,Join,rune,environment?.newLine);
+    owners.set(builder,context);
+    context.tag?.(builder,'StringBuilder','System.Text.StringBuilder');
+    return builder;
+  }
+  function moveChunks(source) {
+    if (source==null) fail('ArgumentNullException','Missing source builder');
+    if (!isStringBuilder(source,context)) throw new TypeError('Expected a local StringBuilder');
+    const target = createBuilder(source.Capacity,source.MaxCapacity);
+    target.Capacity = source.Capacity;
+    target.Append(source);
+    source.Clear().Capacity = 0;
+    return target;
+  }
   return {
     globals: { Encoding, ...inherited,
+      StringBuilder:Object.freeze({MoveChunks:moveChunks}),
+      Rune:Object.freeze({IsValid:validScalar,ReplacementChar:rune(0xfffd)}),
       NormalizationForm: Object.freeze({FormC:1,FormD:2,FormKC:5,FormKD:6}) },
-    classes: { ...constructors, StringBuilder: (...args) => {
-      const builder = StringBuilder(args,tick,Join,environment?.newLine);
-      owners.set(builder,context);
-      return builder;
-    } },
+    classes: { ...constructors, StringBuilder:createBuilder, Rune:rune },
+    defaults: { Rune:()=>rune(0) },
     member(value,key,context) {
       if (context?.index) return indexers.get(value)?.(key);
+      if (key==='Current' && current.has(value)) return {get:current.get(value)};
     }
   };
 }

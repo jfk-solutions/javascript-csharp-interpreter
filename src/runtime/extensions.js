@@ -42,13 +42,35 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
     if (seed===false) return;
     const closed = p.resolveMethod(method,args,names,types,owner,seed);
     if (!closed || closed.generic?.length && !closed.closedTypes) return;
-    const match = candidate(closed,args,names,p.isType,p.scriptType);
+    const match = candidate(closed,args,names,p.isType,p.scriptType,owner);
     if (match) {
       match.owner = owner;
       match.template = method;
     }
     return match;
   }
+
+  // Deconstruction supplies implicitly typed out arguments. Probe against
+  // the same extension index as a reduced call, without running a user
+  // method until its output labels have been checked.
+  const deconstructors = index.get('Deconstruct');
+  if (deconstructors) p.extensionDeconstruct = (value,sourceType,scope,outputs)=>{
+    const type = actual(value,sourceType);
+    const args = argumentsWithHints([value,...outputs],[{type}]);
+    const candidates = [];
+    for (const entry of deconstructors) {
+      const {method,owner} = entry;
+      if (method.extensionStatic || method.result !== 'void' ||
+          method.parameters.length !== args.length || !visible(owner,scope) ||
+          method.parameters.some((param,i)=>i && param.modifier !== 'out')) continue;
+      const match = selectCandidate(entry,type,args);
+      if (match && (value == null || p.isType(value,match.method.parameters[0].type,type)))
+        candidates.push(match);
+    }
+    if (!candidates.length) return;
+    const selection = choose(candidates,'Deconstruct');
+    return {names:selection.method.params.slice(1),invoke:()=>execute(selection,{})};
+  };
 
   function member(target,key,context,staticType) {
     const name = context.index ? 'this' : key;

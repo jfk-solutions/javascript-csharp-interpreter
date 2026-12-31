@@ -1120,6 +1120,77 @@ test('WhenAll publishes its terminal state synchronously, including duplicate in
   assert.equal(await script.invoke('Read'),8);
 });
 
+test('WhenEach observes completion order before enumeration and preserves duplicates and task identity',async()=>{
+  const script = await create(`
+    async Task<int> Read() {
+      var first = new TaskCompletionSource<int>();
+      var second = new TaskCompletionSource<int>();
+      var jobs = Task.WhenEach(first.Task,second.Task,first.Task);
+      second.SetResult(5);
+      first.SetResult(3);
+      int n = 0;
+      await foreach (var task in jobs.ConfigureAwait(false)) {
+        if (task != first.Task && task != second.Task) return -1;
+        n = n * 10 + (await task) / 2;
+      }
+      await foreach (var task in jobs) return -2;
+      return n;
+    }
+    async Task<int> Move() {
+      var source = new TaskCompletionSource<int>();
+      await using var it = Task.WhenEach(source.Task).GetAsyncEnumerator();
+      var next = it.MoveNextAsync();
+      if (next.IsCompleted) return -1;
+      source.SetResult(7);
+      if (!await next || it.Current != source.Task || await it.MoveNextAsync()) return -2;
+      return 7;
+    }`);
+  assert.equal(await script.invoke('Read'),211);
+  assert.equal(await script.invoke('Move'),7);
+});
+
+test('WhenEach yields canceled and faulted inputs and cancels only the enumeration',async()=>{
+  const script = await threaded(`
+    async Task<int> Read() {
+      var token = new CancellationToken(true);
+      var jobs = new Task<int>[] {Task.FromCanceled<int>(token),Task.FromException<int>(new FormatException())};
+      int n = 0;
+      await foreach (var task in Task.WhenEach(jobs)) {
+        if (task.IsCanceled) n++;
+        if (task.IsFaulted) n += 2;
+      }
+      try { await foreach (var task in Task.WhenEach(jobs).WithCancellation(token)) return -1; }
+      catch (OperationCanceledException) { n += 4; }
+      using var source = new CancellationTokenSource();
+      var pending = new TaskCompletionSource<int>();
+      await using var it = Task.WhenEach(pending.Task).GetAsyncEnumerator(source.Token);
+      var next = it.MoveNextAsync();
+      source.Cancel();
+      try { await next; }
+      catch (OperationCanceledException e) { if (e.CancellationToken == source.Token) n += 8; }
+      pending.SetResult(1);
+      return n + await pending.Task;
+    }`);
+  assert.equal(await script.invoke('Read'),16);
+});
+
+test('WhenEach releases unfinished inputs on break and bounds outstanding sequences until disposal',async()=>{
+  const script = await create(`
+    TaskCompletionSource<int> source = new TaskCompletionSource<int>();
+    async Task Read() {
+      for (int i=0; i<300; i++) {
+        await foreach (var task in Task.WhenEach(Task.FromResult(i),source.Task)) break;
+      }
+    }
+    async Task Wait() { await foreach (var task in Task.WhenEach(source.Task)) {} }
+    void Fill() { for (int i=0; i<300; i++) Task.WhenEach(source.Task); }`);
+  await script.invoke('Read');
+  const wait = script.invoke('Wait');
+  assert.throws(()=>script.invoke('Fill'),/continuation limit/);
+  script.dispose();
+  await assert.rejects(wait,/disposed/i);
+});
+
 test('WhenAny preserves the winning task identity and does not flatten nested results', async () => {
   const script = await create(`
     async Task<int> Read() {

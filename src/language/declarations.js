@@ -237,7 +237,7 @@ export function declarations(p) {
   function primaryConstructor(cls, signature, initializer) {
     const items = [];
     for (const {name,type,attributes} of signature.parameters) {
-      cls.fields.push({name,type,init:null,property:cls.kind === 'record',public:cls.kind === 'record',auto:true,
+      cls.fields.push({name,type,init:null,property:cls.kind === 'record',public:cls.kind === 'record',auto:true,primary:true,
         attributes:attributes.filter(a => a.target === 'property' || a.target === 'field'),static:false});
       items.push({kind:'expr',expr:{kind:'assign',op:'=',
         left:{kind:'member',target:{kind:'name',name:'this',receiver:true},name},right:{kind:'name',name}}});
@@ -637,6 +637,22 @@ export function assignMemberScope(cls) {
   }
 }
 
+// An explicit member can replace a positional property or hide a class
+// primary parameter. Keep its initializer and the original constructor
+// signature, but suppress the generated storage and assignment together.
+function reconcilePrimaryMembers(cls) {
+  const ctor = cls.methods.find(m=>m.primary);
+  if (!ctor || cls.fields.length <= ctor.params.length) return;
+  const supplied = new Set();
+  for (const field of cls.fields) {
+    if (!field.primary && !field.static && !field.explicitInterface && !field.parameters)
+      supplied.add(field.name);
+  }
+  if (!ctor.params.some(name=>supplied.has(name))) return;
+  cls.fields = cls.fields.filter(f=>!f.primary || !supplied.has(f.name));
+  ctor.body.items = ctor.body.items.filter((_,index)=>!supplied.has(ctor.params[index]));
+}
+
 export function mergePartials(classes) {
   const partials = new Map(), aliases = new WeakMap();
   const merged = classes.filter(cls => {
@@ -657,6 +673,8 @@ export function mergePartials(classes) {
       if (first.caseTypes) throw new SyntaxError('Duplicate union case list for ' + cls.name);
       first.caseTypes = cls.caseTypes;
     }
+    if (cls.methods.some(m=>m.primary) && first.methods.some(m=>m.primary))
+      throw new SyntaxError('Duplicate primary constructor for ' + cls.name);
     first.bases.push(...cls.bases);
     first.fields.push(...cls.fields);
     first.methods.push(...cls.methods);
@@ -669,6 +687,7 @@ export function mergePartials(classes) {
     cls.fields = combineMembers(cls.fields,signature,field => field.get || field.set || field.add || field.remove);
     cls.methods = combineMembers(cls.methods,signature,method => method.body);
   }
+  for (const cls of merged) if (cls.fields.length > 1) reconcilePrimaryMembers(cls);
   return merged;
 }
 

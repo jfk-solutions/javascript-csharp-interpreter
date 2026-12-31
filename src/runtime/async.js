@@ -521,16 +521,25 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
     let pending;
     items.forEach((item,index) => {
       if (item.kind === 'function') p.localFunction(item,frame);
-      if (item.kind === 'label') labels.set(item.name,index);
+        if (item.kind === 'label') p.registerLabels(labels,item,index);
     });
     try {
       for (let i=0; i<items.length; i++) {
         const item = items[i];
+        if (item.kind === 'label') {
+          const label = labels.get(item.name);
+          label.bindings = frame.bindings.size;
+          label.resources = resources.length;
+        }
         if (item.kind === 'using' && !item.body) yield* acquire(item,frame,resources);
         else {
           const result = yield* execute(item,frame);
-          if (result?.flow === 'goto' && labels.has(result.name)) i = labels.get(result.name) - 1;
-          else if (result) return result;
+          if (result?.flow === 'goto' && labels.has(result.name)) {
+            const label = labels.get(result.name);
+            const leaving = p.rewind(label,i,frame,resources);
+            if (leaving) yield* release(leaving);
+            i = label.index - 1;
+          } else if (result) return result;
         }
       }
     } catch (error) {
@@ -649,30 +658,8 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
       }
       case 'switch': {
         const hint = {};
-        let value = yield* expression(node.test,frame,undefined,hint), defaultOnly = false;
-        for (;;) {
-          let selected, fallback;
-          search: for (const section of node.sections) {
-            for (const label of section.labels) {
-              tick();
-              if (label.fallback) fallback = section;
-              else if (!defaultOnly) {
-                const inner = scope(frame);
-                if (p.match(label.pattern,value,inner,hint.boxedType ?? hint.type,hint.type) && (!label.guard || (yield* condition(label.guard,inner)))) {
-                  selected = {body:section.body,inner};
-                  break search;
-                }
-              }
-            }
-          }
-          if (!selected && !fallback) return;
-          const result = yield* execute(selected?.body ?? fallback.body,selected?.inner ?? frame);
-          if (result?.label && result.label !== node.label) return result;
-          if (result?.flow === 'break') return;
-          if (result?.flow !== 'goto' || result.name) return result;
-          value = result.value;
-          defaultOnly = result.fallback;
-        }
+          const value = yield* expression(node.test,frame,undefined,hint);
+          return yield* p.switchSections(node,frame,value,hint,execute,condition);
       }
       case 'try': return yield* handlers.handle(node,frame);
       case 'using': return yield* block([{...node,body:null},node.body],scope(frame));

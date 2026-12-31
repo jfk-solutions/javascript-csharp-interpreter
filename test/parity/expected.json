@@ -987,5 +987,53 @@
     "StringLiteral": "\u0022a\\nb\u0022",
     "ThisInitializer": ".ctor/2 * 3",
     "UnaryOperatorName": "op_UnaryNegation"
+  },
+  "ModuleAndCollections": {
+    "DeconstructPair": "7",
+    "DistinctParams": "2",
+    "EmptyParams": "0",
+    "ExistingSet": "3",
+    "ExplicitRecordProperty": "6",
+    "IndexedSum": "19",
+    "PairPattern": "True",
+    "Startup": "20"
+  },
+  "PriorityCases": {
+    "Construct": "wide",
+    "DifferentGroups": "exact",
+    "EqualPriorities": "exact",
+    "Expanded": "many",
+    "Extension": "wide",
+    "Generic": "generic",
+    "Higher": "wide",
+    "Inapplicable": "string",
+    "Index": "wide",
+    "Lower": "wide"
+  },
+  "ConversionChains": {
+    "BestInput": "long",
+    "BestOutput": "70",
+    "CheckedNarrowAfter": "throws OverflowException",
+    "DeclaredBaseInput": "base",
+    "DerivedInput": "derived",
+    "ExactInput": "double",
+    "ExactOutput": "60",
+    "ExactOverload": "int",
+    "ExplicitLiftedNull": "True",
+    "ExplicitLiftedValue": "35",
+    "InheritedOperator": "80",
+    "LiftedAfter": "40",
+    "LiftedBefore": "51",
+    "LiftedNull": "True",
+    "NarrowAfter": "25",
+    "NarrowBefore": "35",
+    "NullReference": "50",
+    "NullableParameter": "40",
+    "OtherOverload": "object",
+    "ReferenceAfter": "ChainDerived",
+    "SpecificOverload": "bridge",
+    "WidenAfter": "35",
+    "WidenBefore": "22",
+    "WidenBeforeArgument": "14"
   }
 }

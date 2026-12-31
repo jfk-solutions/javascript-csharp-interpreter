@@ -1,6 +1,7 @@
 import { Thrown } from '../runtime/errors.js';
 import { isSequence } from './sequence.js';
 import { markBox } from '../runtime/boxing.js';
+import { makeTuple } from '../runtime/tuples.js';
 
 function invalid(Message) {
   throw new Thrown({ Name: 'InvalidOperationException', Message });
@@ -12,12 +13,14 @@ function required(value, name) {
 }
 
 export const operatorNames = [
-  'Single','SingleOrDefault','Aggregate','Chunk','DistinctBy','ExceptBy','IntersectBy','UnionBy',
+  'Single','SingleOrDefault','Aggregate','Chunk','Index','Shuffle','DistinctBy','ExceptBy','IntersectBy','UnionBy',
   'MinBy','MaxBy','SkipWhile','TakeWhile','SkipLast','TakeLast','Union','Intersect','Distinct','Except'
 ];
 
+export const indexedType = element => '(int Index,' + (element ?? 'object') + ' Item)';
+
 export function linqOperator(key,{
-  items, values, query, typed, element, fallbackValue, callTypes, seedType, matching, resultBox,
+  items, values, query, typed, element, fallbackValue, callTypes, seedType, matching, resultBox, tick,
   copyValue, typedLambda, keySet, orderingComparer, orderingKey, compareOrdered
 }) {
   function callback(value, ...types) {
@@ -127,6 +130,45 @@ export function linqOperator(key,{
     }),element && element + '[]');
   }
 
+  function Index() {
+    if (arguments.length) throw new TypeError('Invalid Index argument count');
+    return typed(query(function* () {
+      let index = 0;
+      const box = {};
+      for (const item of items(box)) {
+        if (index > 2147483647)
+          throw new Thrown({Name:'OverflowException',Message:'Index exceeds Int32 bounds'});
+        yield makeTuple([index++,item],[
+          {name:'Index',type:'int'},
+          {name:'Item',type:element ?? 'object',boxedType:box.type !== element ? box.type : undefined}
+        ],copyValue);
+      }
+    }),indexedType(element));
+  }
+
+  function Shuffle() {
+    if (arguments.length) throw new TypeError('Invalid Shuffle argument count');
+    return typed(query(function* (box) {
+      const pool = [], input = {};
+      for (const item of items(input)) {
+        if (pool.length === 2147483647)
+          throw new Thrown({Name:'OverflowException',Message:'Sequence exceeds Int32 bounds'});
+        pool.push({item,type:input.type});
+      }
+      // Draw without replacement. Keep each boxed type with its value, and
+      // shuffle only as far as the consumer advances this enumeration.
+      while (pool.length) {
+        tick();
+        const index = Math.floor(Math.random() * pool.length);
+        const row = pool[index];
+        pool[index] = pool[pool.length - 1];
+        pool.pop();
+        box.type = row.type;
+        yield row.item;
+      }
+    }),element);
+  }
+
   function prefix(predicate,take) {
     const test = callback(predicate,element,'int');
     return typed(query(function* (box) {
@@ -177,6 +219,8 @@ export function linqOperator(key,{
     case 'SingleOrDefault': return (...args) => single(args, true);
     case 'Aggregate': return Aggregate;
     case 'Chunk': return Chunk;
+    case 'Index': return Index;
+    case 'Shuffle': return Shuffle;
     case 'DistinctBy': return (selector,comparer) => combineSets('distinct',null,comparer,selector);
     case 'ExceptBy': return (keys,selector,comparer) => combineSets('except',keys,comparer,selector);
     case 'IntersectBy': return (keys,selector,comparer) => combineSets('intersect',keys,comparer,selector);

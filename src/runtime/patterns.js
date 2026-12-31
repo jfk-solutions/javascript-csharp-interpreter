@@ -61,12 +61,9 @@ export function patterns(p,evaluate) {
   function readField(field,element) {
     return {value:field.get(),type:field.boxedType ?? field.type ?? element,declared:field.type ?? element};
   }
-  function deconstruct(value,items,sourceType) {
-    const declared = fields(value,items.length,items);
+  function deconstruct(value,items,sourceType,owner) {
+    const declared = fields(value,items.length,items,sourceType,owner);
     if (declared) return declared;
-    const pair = p.deconstruct(value);
-    if (pair) return pair.values.length===items.length ?
-      pair.values.map((v,i)=>({get:()=>v,type:pair.types[i]})) : undefined;
     if (Array.isArray(value) && value.length !== items.length) return;
     return items.map((sub,i)=>member(value,(!isTuple(value) && sub.label) || 'Item'+(i+1),
       {optional:true,receiverType:sourceType}));
@@ -177,7 +174,8 @@ export function patterns(p,evaluate) {
       }
       case 'positional': {
         if (value == null || pattern.name && !isType(value,pattern.name,sourceType)) return false;
-        const fields = cached(cache,'#tuple'+pattern.items.length,()=>deconstruct(value,pattern.items,sourceType));
+        const fields = cached(cache,'#tuple'+pattern.items.length,()=>deconstruct(
+          value,pattern.items,pattern.name ?? sourceType,locals.owner ?? p.scriptType(locals.receiver)));
         if (!fields) return false;
         for (const [i,sub] of pattern.items.entries()) {
           if (sub.kind==='discard') continue;

@@ -266,6 +266,46 @@ test('record signatures, custom accessors, indexers and top-level statements', (
   assert.equal(program.methods[0].name,'Main');
 });
 
+test('explicit positional members keep their own initializer and primary constructor parameters', () => {
+  const {classes:[,point,sample,counter]} = parse(`
+    interface IPoint { int X { get; } }
+    public record Point(int X, int Y) {
+      public int X { get; init; } = X + 1;
+    }
+    public readonly record struct Sample(int X, int Y) : IPoint {
+      int IPoint.X => X + 1;
+    }
+    public class Counter(int value) {
+      public int value = value + 1;
+    }
+  `);
+  const assignments = type=>type.methods.find(m=>m.primary).body.items.map(item=>item.expr.left.name);
+  assert.deepEqual(point.methods[0].params,['X','Y']);
+  assert.deepEqual(assignments(point),['Y']);
+  assert.equal(point.fields.filter(f=>f.name === 'X').length,1);
+  assert.equal(point.fields.find(f=>f.name === 'X').init.op,'+');
+  assert.deepEqual(assignments(sample),['X','Y']);
+  assert.equal(sample.fields.filter(f=>f.name === 'X').length,2);
+  assert.deepEqual(assignments(counter),[]);
+  assert.equal(counter.fields.length,1);
+  assert.equal(counter.fields[0].init.op,'+');
+});
+
+test('an explicit positional field in a separate partial record replaces generated storage in either order', () => {
+  const parts = [
+    {path:'signature.cs',source:'public partial record Part(int X,int Y);'},
+    {path:'body.cs',source:'public partial record Part { public int X = X + 1; }'}
+  ];
+  for (const files of [parts,[...parts].reverse()]) {
+    const [part] = parse(files).classes;
+    assert.equal(part.fields.length,2);
+    assert.equal(part.fields.find(f=>f.name === 'X').sourcePath,'body.cs');
+    assert.deepEqual(part.methods[0].params,['X','Y']);
+    assert.deepEqual(part.methods[0].body.items.map(item=>item.expr.left.name),['Y']);
+  }
+  assert.throws(()=>parse('partial class A(int x); partial class A(string x);'),/Duplicate primary constructor/);
+});
+
 test('declarations reject malformed signatures and accessors', () => {
   for (const text of ['class A { int X { get; get; } }', 'class A { int X { } }',
     'class A { void Run(int x, string x) {} }', 'class A { void F(); }',

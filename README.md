@@ -86,6 +86,12 @@ try {
 
 Files share the parser token budget. Preprocessor definitions and ordinary imports stay local to each file. Global imports apply across files, and partial types merge in input order. For a merged class, inspect each method or field's `sourcePath` to locate its declaration. A syntax error in a file carries its `path` and uses positions relative to that file.
 
+### Run module initializers
+
+The first entry created in a session runs methods marked with `System.Runtime.CompilerServices.ModuleInitializer` before the entry type initializes. Use a public or internal static parameterless `void` method on a non-generic type. Initializers see session globals. Per-entry overrides apply after startup. A failed initialization stays failed for that session.
+
+Parsing and project analysis never run these methods. Dependency results include the initializer types and their dependencies, even when the entry has no direct reference to them.
+
 ### Capture caller information
 
 Optional parameters can record the calling member and the original argument text.
@@ -366,7 +372,11 @@ try {
 
 The [C# 15 fixture suite](test/syntax) checks parser acceptance and selected syntax tree structures. Run `npm run test:syntax` with the .NET 11 SDK to check the same inputs with Roslyn. The 22 valid fixtures exercise 247 of 250 concrete Roslyn node classes, including structured comments and directives. The other three appear in the malformed fixture. This inventory measures the diversity of the inputs. It cannot establish full grammar or execution compatibility.
 
-Script types can declare implicit and explicit conversion operators, including checked explicit conversions. Overload selection checks applicability before invoking an operator. Complex chains of standard and user-defined conversions have partial support.
+Script types can declare implicit and explicit conversion operators, including checked explicit conversions. The interpreter compares applicable operators before invoking one. It supports nullable lifting and standard numeric or reference conversions on either side of a user-defined conversion.
+
+`OverloadResolutionPriority` filters applicable overloads within each declaring type before ordinary argument ranking. It accepts integer literals and simple constant expressions using fields of the declaring type. External invocation predicates still restrict the candidates first.
+
+Expanded `params` arguments can populate a `HashSet<T>`, a list for `IList<T>` or `ICollection<T>`, or a script collection that directly implements `IEnumerable<T>` and has a parameterless constructor and an `Add` method. Extension methods named `Deconstruct` work in assignments, declarations and positional patterns.
 
 Closed script types such as `Box<int>` and `Box<string>` have separate static storage. Generic methods support explicit arguments and inference from common primitive, array and constructed types.
 
@@ -396,13 +406,13 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | Namespace | Available examples |
 | --- | --- |
 | Core `System` | Strings, numeric parsing and conversions, `Math`, `Random`, `DateTime`, `TimeSpan`, `Guid`, `Console`, exceptions, `Array` and `BitConverter` |
-| `System.Collections.Generic`, `System.Linq` | `List<T>`, `LinkedList<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`, `GroupBy`, `ToLookup`, `CountBy`, `AggregateBy`, `LeftJoin` and `RightJoin` |
-| `System.Text`, `System.Globalization` | `StringBuilder`, UTF-8, ASCII and `CultureInfo.InvariantCulture` |
+| `System.Collections.Generic`, `System.Linq` | `List<T>`, `LinkedList<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, `Queue<T>`, `PriorityQueue<TElement,TPriority>`, `Stack<T>`, `GroupBy`, `ToLookup`, `CountBy`, `AggregateBy`, `Index`, `Shuffle`, `LeftJoin` and `RightJoin` |
+| `System.Text`, `System.Globalization` | `StringBuilder`, `Rune`, UTF-8, ASCII and read-only culture, number and date information |
 | `System.Text.Json`, `System.Text.RegularExpressions`, `System.Xml.Linq` | Selected `JsonSerializer` operations, bounded regex matching, splitting and replacement, in-memory `XDocument.Parse` and attribute updates |
 | `System.IO` | `MemoryStream`, `BinaryReader`, `BinaryWriter`, `StreamReader`, `StreamWriter`, `StringReader`, `StringWriter`, `IOException`, `EndOfStreamException`, `InvalidDataException`. In-memory data only |
 | `System.Xml.Serialization` | Write script objects to a `StringWriter` and deserialize from a local `StringReader` or `StreamReader` into a declared script type |
 | `System.Net.Http`, `System.Net.NetworkInformation` | Text requests through a host callback and read-only interface snapshots supplied by the host |
-| `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult`, `WhenAll`, `WhenAny` and `TaskCompletionSource<T>` |
+| `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult`, `WhenAll`, `WhenAny`, `WhenEach` and `TaskCompletionSource<T>` |
 | `System.Timers` | `Timer` with `Elapsed`, `Start`, `Stop`, `AutoReset` and instance cleanup. The `onError` option receives uncaught timer errors. |
 | `System.Reflection` | In-memory descriptions of script types, fields and properties |
 | `System.Threading` | Cooperative cancellation, immediate event polling and single-threaded `Interlocked.Increment` |

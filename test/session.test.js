@@ -2,6 +2,68 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('module startup runs once before entry statics and uses session globals',async t=>{
+  const files = [
+    {path:'Entry.cs',source:`class App {
+      static string initial = State.Text;
+      public string Read() => initial + "/" + Owner;
+    }`},
+    {path:'State.cs',source:'static class State { public static string Text = ""; }'},
+    {path:'Init.cs',source:`using System.Runtime.CompilerServices;
+      static class Startup {
+        [ModuleInitializer] internal static void Begin() { State.Text = Owner; Log(Owner); }
+      }`},
+    {path:'End.cs',source:`using Start = System.Runtime.CompilerServices.ModuleInitializerAttribute;
+      class After { [Start] public static void End() => State.Text += "!"; }`},
+    {path:'Other.cs',source:'class Other {}'}
+  ];
+  const calls = [];
+  const engine = new CSharpInterpreter({globals:{Owner:'session',Log:s=>calls.push(s)}});
+  engine.parse(files);
+  assert.deepEqual(engine.analyzeProject(files).dependencies('App').files,
+    ['End.cs','Entry.cs','Init.cs','State.cs']);
+  const session = await engine.createSessionAsync(files);
+  t.after(()=>session.dispose());
+  assert.deepEqual(calls,[]);
+  assert.equal(session.createWithGlobals({Owner:'one'},'App').invoke('Read'),'session!/one');
+  assert.equal(session.createWithGlobals({Owner:'two'},'App').invoke('Read'),'session!/two');
+  assert.deepEqual(calls,['session']);
+  const fresh = engine.create(files,'App');
+  t.after(()=>fresh.dispose());
+  assert.equal(fresh.invoke('Read'),'session!/session');
+  assert.deepEqual(calls,['session','session']);
+});
+
+test('module startup preserves failures and shares the entry step limit',t=>{
+  let count = 0;
+  const engine = new CSharpInterpreter({maxSteps:50,globals:{Started(){count++;}}});
+  const session = engine.createSession(`class App {
+    [System.Runtime.CompilerServices.ModuleInitializerAttribute]
+    internal static void Init() { Started(); while(true) {} }
+  }`);
+  t.after(()=>session.dispose());
+  for (let i=0;i<2;i++) assert.throws(()=>session.create('App'),/Step limit/);
+  assert.equal(count,1);
+});
+
+test('module startup rejects invalid signatures before execution and ignores unrelated attributes',t=>{
+  let calls = 0;
+  const engine = new CSharpInterpreter({globals:{Started(){calls++;}}});
+  assert.throws(()=>engine.create(`using System.Runtime.CompilerServices;
+    class App {
+      [ModuleInitializer] public static void First() => Started();
+      [ModuleInitializer] public static void Invalid(int arg) => Started();
+    }`,'App'),/Invalid module initializer/);
+  const app = engine.create(`using System.Runtime.CompilerServices;
+    class ModuleInitializerAttribute : System.Attribute {}
+    class App {
+      [ModuleInitializer] public static void Other() => Started();
+      [Custom.ModuleInitializer] public static void Unrelated() => Started();
+    }`,'App');
+  t.after(()=>app.dispose());
+  assert.equal(calls,0);
+});
+
 test('entry globals retain live accessors, method receivers and constructor arguments',t=>{
   const engine = new CSharpInterpreter({globals:{Owner:'default',Suffix:'!'}});
   const session = engine.createSession(`

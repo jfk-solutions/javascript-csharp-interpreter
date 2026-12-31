@@ -5,6 +5,110 @@ import { CSharpInterpreter, createReference } from '../src/index.js';
 
 const tick = () => {};
 
+test('PriorityQueue copies structs, preserves boxed ranges, bounds iteration and rejects host comparers', async () => {
+  let probes = 0;
+  const Fake = {get Compare() { probes++; return () => 0; }};
+  const instance = await new CSharpInterpreter({globals:{Fake},maxSteps:300}).createAsync(`
+    using System;
+    using System.Collections.Generic;
+    struct Sample { public int Value; }
+    class Probe {
+      int Copy() {
+        var q = new PriorityQueue<Sample,int>();
+        Sample s = new Sample { Value = 7 };
+        q.Enqueue(s,0);
+        s.Value++;
+        var p = q.Peek();
+        p.Value++;
+        return q.Dequeue().Value;
+      }
+      string Range() {
+        var q = new PriorityQueue<object,int>();
+        q.EnqueueRange(new object[]{ 1L, 1U }, 4);
+        q.Remove(1U,out var item,out var priority);
+        return item.GetType().Name + "/" + q.Dequeue().GetType().Name;
+      }
+      void Budget(int[] items) { new PriorityQueue<int,int>().EnqueueRange(items,0); }
+      void Untrusted() { new PriorityQueue<int,int>(Fake); }
+      bool Mutate() {
+        var q = new PriorityQueue<int,int>();
+        q.Enqueue(1,1);
+        try { foreach (var item in q.UnorderedItems) q.Clear(); }
+        catch (InvalidOperationException) { return true; }
+        return false;
+      }
+    }`, 'Probe');
+  assert.equal(instance.invoke('Copy'), 7);
+  assert.equal(instance.invoke('Range'), 'UInt32/Int64');
+  assert.equal(instance.invoke('Mutate'), true);
+  assert.throws(() => instance.invoke('Budget',Array(400).fill(1)), /Step limit/);
+  assert.throws(() => instance.invoke('Untrusted'), /Unsupported priority comparer/);
+  assert.equal(probes,0);
+});
+
+test('PriorityQueue heap operations, typed outputs and empty defaults', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Probe {
+      string Run() {
+        var q = new PriorityQueue<object,long>();
+        q.Enqueue(1L, 3L);
+        q.Enqueue(2U, -1L);
+        q.TryPeek(out var x, out var p);
+        string text = x.GetType().Name + "/" + p.GetType().Name + "/" + q.Peek().GetType().Name;
+        q.TryDequeue(out var first, out var rank);
+        text += "/" + first + "/" + rank + "/" + q.Dequeue().GetType().Name;
+        if (!q.TryDequeue(out x, out p) && x == null && p == 0) text += "/empty";
+        try { q.Dequeue(); } catch (InvalidOperationException) { text += "/caught"; }
+        return text;
+      }
+      bool Order() {
+        var q = new PriorityQueue<int,int>(3);
+        for(int i = 0; i < 101; i++) q.Enqueue(i, (53*i)%101);
+        int next = 0;
+        while (q.TryDequeue(out var value, out var priority))
+          if (priority != next++ || priority != (value*53)%101) return false;
+        return next == 101;
+      }
+    }`, 'Probe');
+  assert.equal(instance.invoke('Run'), 'UInt32/Int64/UInt32/2/-1/Int64/empty/caught');
+  assert.equal(instance.invoke('Order'), true);
+});
+
+test('PriorityQueue tuple ranges, replacement, removal, custom ordering and views', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Desc : IComparer<int> { public int Compare(int a, int b) => b - a; }
+    class Probe {
+      string Run() {
+        var q = new PriorityQueue<string,int>(new[]{ ("a", 1), ("b", 2) }, new Desc());
+        var items = q.UnorderedItems;
+        q.EnqueueRange(new[]{ ("c", 3), ("d", 4) });
+        q.EnqueueRange(new[]{"e"},5);
+        string text = items.Count + "/" + q.EnqueueDequeue("f",6) + q.EnqueueDequeue("x",0);
+        text += q.DequeueEnqueue("y",-1);
+        q.Remove("B",out var found,out var rank,StringComparer.OrdinalIgnoreCase);
+        text += found + rank;
+        int sum = 0;
+        foreach (var pair in items) sum += pair.Priority;
+        while (q.Count > 0) text += q.Dequeue();
+        return text + "/" + sum;
+      }
+      int Capacity() {
+        var q = new PriorityQueue<int,int>();
+        q.EnsureCapacity(20);
+        q.Enqueue(1,1);
+        q.TrimExcess();
+        q.Clear();
+        return q.Capacity;
+      }
+    }`, 'Probe');
+  assert.equal(instance.invoke('Run'), '5/fedb2caxy/3');
+  assert.equal(instance.invoke('Capacity'), 1);
+});
+
 test('boxed DayOfWeek keys from constants and calendars stay distinct from int', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

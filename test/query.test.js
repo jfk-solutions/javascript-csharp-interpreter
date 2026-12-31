@@ -716,6 +716,69 @@ test('LINQ keeps boxed references in object sequences and copies mutable record 
   finally { instance.dispose(); }
 });
 
+test('Index exposes typed named tuples, deconstruction and empty defaults',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      object[] Run() {
+        var values = new long[]{9,8,7};
+        var first = values.Index().First();
+        var pairs = Enumerable.Index<long>(values).ToArray();
+        var (index,item) = pairs[1];
+        var empty = Enumerable.Empty<long>().Index().FirstOrDefault();
+        return new object[]{first.Index,first.Item,first.Item.GetType().Name,pairs[1].Item,
+          pairs[2].Item1,pairs[2].Item2,index,item,empty.Index,empty.Item,empty.Item.GetType().Name,
+          values.Index().Select(p=>p.Item+p.Index).ToArray()};
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Run'),[0,9,'Int64',8,2,7,1,8,0,0,'Int64',[9,9,9]]);
+});
+
+test('Index and Shuffle preserve boxed types across projection and materialization',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      object[] Run() {
+        var values = new object[]{3L,3,3U,'a',"a"};
+        var pairs = values.Index().ToArray();
+        var shuffled = Enumerable.Shuffle(values).ToArray();
+        return new object[]{pairs[0].Item.GetType().Name,pairs[2].Item.GetType().Name,
+          pairs[3].Item.GetType().Name,shuffled.OfType<long>().Count(),shuffled.OfType<uint>().Count(),
+          shuffled.OfType<char>().Count(),values.Index().Select(x=>x.Item).OfType<long>().Count(),
+          Enumerable.Empty<long>().Shuffle().FirstOrDefault().GetType().Name};
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Run'),['Int64','UInt32','Char',1,1,1,1,'Int64']);
+});
+
+test('Index streams and restarts, Shuffle buffers a fresh permutation without mutating its source',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      int calls;
+      int Read(int n) { calls++; return n; }
+      object[] Run() {
+        int[] a = {4,2,2,7};
+        var q = a.Select(n=>Read(n)).Shuffle();
+        var indexed = a.Select(n=>Read(n)).Index();
+        var before = calls;
+        var first = indexed.First();
+        var after = calls;
+        var shuffled = q.Order().ToArray();
+        var middle = calls;
+        a[0] = 6;
+        return new object[]{before,first.Item,after,shuffled,middle,q.Order().ToArray(),calls,a,
+          indexed.First().Index,indexed.First().Item,calls};
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Run'),[0,4,1,[2,2,4,7],5,[2,2,6,7],9,[6,2,2,7],0,6,11]);
+});
+
 test('Chunk allocates typed batches lazily, handles a partial tail and validates size eagerly', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System;
@@ -828,13 +891,16 @@ test('batching and key selectors share the execution budget without preallocatin
     using System.Linq;
     class Report {
       int First() => Enumerable.Range(1,100000000).Chunk(2).First()[0];
+      int Indexed() => Enumerable.Range(1,int.MaxValue).Index().First().Item;
+      int[] Shuffled() => Enumerable.Range(1,int.MaxValue).Shuffle().ToArray();
       int[] Whole() => Enumerable.Range(1,100000000).Chunk(int.MaxValue).First();
       int Last() => Enumerable.Range(1,100000000).MaxBy(n => n);
       int Keys() => Enumerable.Range(1,100000000).DistinctBy(n => n).Count();
     }`);
   try {
     assert.equal(instance.invoke('First'),1);
-    for (const method of ['Whole','Last','Keys'])
+    assert.equal(instance.invoke('Indexed'),1);
+    for (const method of ['Whole','Last','Keys','Shuffled'])
       assert.throws(() => instance.invoke(method), /Step limit/);
   } finally { instance.dispose(); }
 });

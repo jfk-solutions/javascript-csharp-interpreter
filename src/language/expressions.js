@@ -580,9 +580,10 @@ export function expressions(p) {
           if (end > n) n = end - 1;
         }
         if (token === 'as') n = afterSpeculation(n + 1, asType) - 1;
-        // A nullable element annotation in an array pattern is not a
-        // conditional. Leave a following ternary marker for the next step.
-        if (token === 'is') {
+        // A nullable element annotation can also occur after a pattern
+        // combinator. Counting it as a conditional would turn an earlier
+        // collection arm into an indexer in a nested conditional.
+        if (token === 'is' || token === 'not' || token === 'and' || token === 'or') {
           const end = afterSpeculation(n+1,()=>type({pointer:false}));
           if (end > n+1 && peek(end-1) === ']' &&
               (identifier(peek(end)) || peek(end) === '{')) n = end-1;
@@ -590,7 +591,10 @@ export function expressions(p) {
         // A nullable constructor or spaced conditional access in a later
         // branch has no matching colon of its own.
         if (token === 'new') n = afterSpeculation(n + 1,type) - 1;
-        if (token === '?' && peek(n + 1) !== '.') colons++;
+        // A rank specifier such as ?[,] cannot start a collection arm,
+        // even in a type pattern without a following designation.
+        if (token === '?' && peek(n + 1) !== '.' &&
+            !(peek(n+1) === '[' && peek(n+2) === ',')) colons++;
         if (token === ':' && --colons < 0) return false;
       }
     }

@@ -1,8 +1,8 @@
 import {convert, simple, typeArguments, typePath} from './types.js';
 import {canonical,delegateSignature,lambdaOutput,nullableSyntax,projection,scalarType,widening} from './generics.js';
 import {scriptAssignable} from './assignability.js';
-import {markBox} from './boxing.js';
 import {callerInfo,callerDefault} from './caller-info.js';
+import {prioritize} from './overload-priority.js';
 import {inferOutType,isReference} from './references.js';
 import {Thrown,makeException} from './errors.js';
 
@@ -308,20 +308,36 @@ function conversion(value,source,target,type,isType,hint,nullableSource,nullable
   return 2;
 }
 
-function elementType(type) {
+function elementType(type,isType,owner) {
   type = type.replace(/\?$/,'');
-  return type.endsWith('[]') ? type.slice(0,-2) : type.match(/<(.+)>$/)?.[1] ?? 'object';
+  if (type.endsWith('[]')) return type.slice(0,-2);
+  // The iteration type can differ from a custom collection's own generic
+  // arguments, or be supplied by a non-generic class implementing IEnumerable<T>.
+  const cls = isType?.lookupType?.(type,owner);
+  const sequence = cls?.bases?.find(base=>simple(base)==='IEnumerable' && base.includes('<'));
+  return typeArguments(sequence ?? type)[0] ?? 'object';
 }
 
-// A single array may itself be one expanded element. Resolve the normal
-// form first, including array covariance and typed nulls, before packing.
+// A single collection may itself be one expanded element. Resolve the
+// normal form first, including array covariance and typed nulls.
 function singleParamsElement(target,declared,value,isType) {
   const array = target.replace(/\?$/,'');
-  if (simple(array) === 'List' && array.endsWith('>')) {
-    if (declared && declared !== 'var' && declared !== 'dynamic')
-      return declared.endsWith(']') || simple(declared) !== 'List';
-    return Array.isArray(value) && !!value[arrayTag];
+  if (array.endsWith('>')) {
+    const kind = simple(array);
+    if (kind === 'List' || kind === 'HashSet') {
+      if (declared && declared !== 'var' && declared !== 'dynamic') {
+        const type = declared.replace(/\?$/,'');
+        if (type.endsWith(']') || simple(type) !== kind) return true;
+        if (!type.includes('<') || bindingType(type) === bindingType(array)) return false;
+        return value == null || !isType(value,array,declared);
+      }
+      if (value == null) return false;
+      if (kind === 'List' && Array.isArray(value) && value[arrayTag]) return true;
+      return !isType(value,array,declared);
+    }
   }
+  if (!array.endsWith('[]') && value != null && isType(value,array,declared)) return false;
+  if (value !== null && !Array.isArray(value)) return true;
   if (!array.endsWith('[]')) return false;
   const element = elementType(array);
   if (declared && declared !== 'var' && declared !== 'dynamic') {
@@ -334,6 +350,7 @@ function singleParamsElement(target,declared,value,isType) {
 }
 
 export function candidate(method,args,names,isType,scriptType,owner) {
+  const declaringType = owner;
   owner = method.lexical ?? owner;
   // An unclosed template did not acquire all its type arguments. It cannot
   // compete with a real overload using an erased T as a catch-all.
@@ -366,12 +383,12 @@ export function candidate(method,args,names,isType,scriptType,owner) {
     if (byRef && !['ref','out','in'].includes(param.modifier)) return;
     if (!byRef && !readOnly && ['ref','out'].includes(param.modifier)) return;
     if (rest && index === last) {
-      if (args.length > params.length || (value !== null && !Array.isArray(value)) ||
-          value === null && nullableSource || singleParamsElement(target,declared,value,isType)) {
+      if (args.length > params.length || value === null && nullableSource ||
+          singleParamsElement(target,declared,value,isType)) {
         if (name) return;
         if (!expanded) values[last] = [];
         expanded = true;
-        target = elementType(target);
+        target = elementType(target,isType,owner);
       }
     }
     const source = argumentType(value,declared,scriptType,isType,hint?.typeOwner);
@@ -426,7 +443,7 @@ export function candidate(method,args,names,isType,scriptType,owner) {
   const defaults = supplied.size < params.length;
   if (defaults && params.some((p,i)=>!supplied.has(i) && !p.init)) return;
   const caller = defaults ? callerInfo(args,params) : undefined;
-  return {method,values,supplied,conversions,expanded,sourceTypes,boxes,isType,defaults,caller};
+  return {method,values,supplied,conversions,expanded,sourceTypes,boxes,isType,defaults,caller,declaringType};
 }
 
 // When inference produced equivalent parameter lists, compare their original
@@ -503,6 +520,7 @@ export function select(methods,args,names,isType,scriptType,owner) {
   return choose(candidates,name);
 }
 export function choose(candidates,name) {
+  if (candidates.length > 1) candidates = prioritize(candidates);
   if (candidates.length === 1) return candidates[0];
   if (!candidates.length) throw new Error('Unknown method or wrong argument count: ' + name);
   const best = candidates.reduce((x,y)=>better(y,x) ? y : x);
@@ -522,19 +540,17 @@ export function bind(locals,selection,evaluate,define = declare) {
       if (modifier === 'out') inferOutType(value,type);
       locals.bindings.set(name,aliasCell(type,value,readonly || modifier === 'in',define.copyValue));
     } else {
-      const element = selection.expanded && modifier === 'params' && define !== declare ? elementType(type) : undefined;
+      const element = selection.expanded && modifier === 'params' && define !== declare
+        ? elementType(type,selection.isType,locals.owner) : undefined;
       const source = info == null ? selection.sourceTypes?.[i] : typeof info === 'number' ? 'int' : 'string';
       const boxes = selection.boxes?.[i];
-      const ref = define(locals,name,value,type,false,element,source);
-      if (element && (/\[\]\??$/.test(type) || simple(type) === 'List')) {
-        // define() coerces the expanded elements into a fresh array. Store
-        // metadata on that array, never on a caller's ordinary array argument.
-        const array = ref.get();
-        if (/\[\]\??$/.test(type)) Object.defineProperty(array,arrayTag,{value:type.replace(/\?$/,'')});
-        if (objectSlot(element)) {
-          for (let j=0;j<array.length;j++)
-            if (array[j] != null) markBox(array,j,boxedType(boxes?.[j] ?? source?.[j]));
-        }
+      // HashSet<object> needs boxed identities before inserting an element:
+      // boxed Int32(1) and UInt32(1) must not collapse to the same key.
+      const elementBoxes = element && objectSlot(element)
+        ? value.map((_,j)=>boxedType(boxes?.[j] ?? source?.[j])) : undefined;
+      const ref = define(locals,name,value,type,false,element,source,elementBoxes);
+      if (element && /\[\]\??$/.test(type)) {
+        Object.defineProperty(ref.get(),arrayTag,{value:type.replace(/\?$/,'')});
       } else if (value != null && objectSlot(type)) {
         ref.boxedType = boxedType(boxes ?? source);
       }

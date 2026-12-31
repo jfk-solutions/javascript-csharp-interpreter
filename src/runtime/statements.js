@@ -3,6 +3,7 @@ import { isDeferred, iterate, listStates, typedEnumerables } from '../clr/sequen
 import { Thrown } from './errors.js';
 import { aliasCell, bind as bindParameters, select } from './bindings.js';
 import { simple } from './types.js';
+import { widening } from './generics.js';
 import { itemType } from './patterns.js';
 import { deconstruction } from './deconstruction.js';
 import { boxedAt } from './boxing.js';
@@ -29,7 +30,7 @@ export function statements(p) {
 
   function bind(node, value, locals, sourceType) {
     if (!node.names) return declare(locals,node.name,value,node.type,node.constant,undefined,sourceType);
-    const parts = unpack(value,node.names.length,sourceType);
+    const parts = unpack(value,node.names.length,sourceType,locals.owner ?? p.scriptType(locals.receiver));
     node.names.forEach(({type,name},i) => {
       if (name !== '_') declare(locals,name,parts.values[i],!type || type === 'var' ? parts.types?.[i] ?? type : type);
     });
@@ -95,16 +96,34 @@ export function statements(p) {
     if (failure) throw failure;
   }
 
+  // Consecutive labels share one destination and one scope checkpoint.
+  function registerLabels(labels,item,index) {
+    const target = {index};
+    for (let label = item; label.kind === 'label'; label = label.body) {
+      if (labels.has(label.name)) throw new Error('Duplicate label ' + label.name);
+      labels.set(label.name,target);
+    }
+  }
+
+  function rewind(label,index,locals,resources) {
+    if (label.index > index) return;
+    // Keep cells declared before the label, including their latest writes.
+    if (label.bindings < locals.bindings.size) {
+      let count = 0;
+      for (const name of locals.bindings.keys()) {
+        tick();
+        if (count++ >= label.bindings) locals.bindings.delete(name);
+      }
+    }
+    if (resources?.length > label.resources) return resources.splice(label.resources);
+  }
+
   function* block(items, locals) {
     let resources, labels, fatal;
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
       if (item.kind === 'function') localFunction(item,locals);
-      if (item.kind === 'label') {
-        labels ??= new Map();
-        if (labels.has(item.name)) throw new Error('Duplicate label ' + item.name);
-        labels.set(item.name,{index});
-      }
+      if (item.kind === 'label') registerLabels(labels ??= new Map(),item,index);
     }
     try {
       for (let i = 0; i < items.length; i++) {
@@ -121,16 +140,8 @@ export function statements(p) {
         const result = yield* execute(item,locals);
         if (result?.flow === 'goto' && labels?.has(result.name)) {
           const label = labels.get(result.name);
-          if (label.index <= i && label.bindings < locals.bindings.size) {
-            // A backward jump re-enters declarations after the target label.
-            // Keep the cells already in scope there, including their writes.
-            let count = 0;
-            for (const name of locals.bindings.keys()) {
-              tick();
-              if (count++ >= label.bindings) locals.bindings.delete(name);
-            }
-            if (resources) dispose(resources.splice(label.resources));
-          }
+          const leaving = rewind(label,i,locals,resources);
+          if (leaving) dispose(leaving);
           i = label.index - 1;
         } else if (result) return result;
       }
@@ -273,32 +284,46 @@ export function statements(p) {
     }
   }
 
-  function* switchBody(node, locals) {
-    const hint = {};
-    let value = evaluate(node.test,locals,undefined,hint), defaultOnly = false;
+  function* switchSections(node, locals, value, hint, run = execute, asyncGuard) {
+    let jump;
     for (;;) {
       let selected, fallback;
       search: for (const section of node.sections) {
         for (const label of section.labels) {
           tick();
-          if (label.fallback) fallback = section;
-          else if (!defaultOnly) {
-            const frame = scope(locals);
-            if (match(label.pattern,value,frame,hint.boxedType ?? hint.type,hint.type) &&
-                (!label.guard || condition(label.guard,frame))) {
-              selected = {body:section.body,frame};
-              break search;
-            }
+          if (label.fallback) {
+            if (!jump || jump.fallback) fallback = section;
+            continue;
           }
+          // A goto names an unguarded constant label. It never re-runs
+          // property patterns or guards, even if they precede the target.
+          if (jump && (jump.fallback || label.guard || label.pattern.kind !== 'constant')) continue;
+          const frame = scope(locals);
+          const sourceType = jump ? jump.type : hint.boxedType ?? hint.type;
+          if (!match(label.pattern,value,frame,sourceType,hint.type)) continue;
+          if (label.guard && !(asyncGuard ? yield* asyncGuard(label.guard,frame) : condition(label.guard,frame))) continue;
+          selected = {body:section.body,frame};
+          break search;
         }
       }
-      if (!selected && !fallback) return;
-      const result = yield* execute(selected?.body ?? fallback.body,selected?.frame ?? locals);
+      if (!selected && !fallback) {
+        if (jump) throw new Error('Missing switch jump target');
+        return;
+      }
+      const result = yield* run(selected?.body ?? fallback.body,selected?.frame ?? locals);
       if (result?.label && result.label !== node.label) return result;
       if (result?.flow === 'break') return;
       if (result?.flow !== 'goto' || result.name) return result;
+      jump = result;
       value = result.value;
-      defaultOnly = result.fallback;
+      // A goto constant can use a narrower numeric type than the switch.
+      // Object switches instead preserve the exact boxed type of the label.
+      if (value != null) {
+        const type = simple(hint.type);
+        if (typeof value === 'string' && simple(jump.type) === 'char' && widening.get('char').has(type))
+          value = value.charCodeAt(0);
+        if (type === 'decimal') value = p.implicit(value,hint.type,jump.type);
+      }
     }
   }
 
@@ -388,8 +413,12 @@ export function statements(p) {
       case 'empty': case 'function': break;
       case 'block': return yield* block(node.items,scope(locals));
       case 'label': return yield* execute(node.body,locals);
-      case 'goto': return {flow:'goto',name:node.name,fallback:node.fallback,
-        value:node.expr ? evaluate(node.expr,locals) : undefined};
+      case 'goto': {
+        if (!node.expr) return {flow:'goto',name:node.name,fallback:node.fallback};
+        const hint = {};
+        const value = evaluate(node.expr,locals,undefined,hint);
+        return {flow:'goto',value,type:hint.boxedType ?? hint.type};
+      }
       case 'declarations':
         if (node.deconstruction) {
           const {outputs,commit} = prepare(node,locals);
@@ -417,7 +446,11 @@ export function statements(p) {
       case 'break': case 'continue': return {flow:node.kind,label:node.label};
       case 'while': case 'do': case 'for': return yield* loop(node,scope(locals));
       case 'foreach': return yield* foreach(node,locals);
-      case 'switch': return yield* switchBody(node,locals);
+      case 'switch': {
+        const hint = {};
+        const value = evaluate(node.test,locals,undefined,hint);
+        return yield* switchSections(node,locals,value,hint);
+      }
       case 'try': return yield* handle(node,locals);
       case 'throw':
         if (node.expr) throw new Thrown(evaluate(node.expr,locals));
@@ -467,5 +500,6 @@ export function statements(p) {
     return step.value;
   }
 
-  return {statement, execute, bind, localFunction, acquire, dispose, iterable, iterationScopes,asyncHandlerScope,prepareDeconstruction:prepare};
+  return {statement, execute, bind, localFunction, acquire, dispose, iterable, iterationScopes,
+    switchSections, registerLabels, rewind, asyncHandlerScope, prepareDeconstruction:prepare};
 }

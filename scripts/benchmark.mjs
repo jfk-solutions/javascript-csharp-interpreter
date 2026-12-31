@@ -12,16 +12,16 @@ const { values } = parseArgs({options:{
   json:{type:'boolean'},
   help:{type:'boolean',short:'h'}
 }});
+const warmups = 3;
 if (values.help) {
   console.log('Usage: node scripts/benchmark.mjs [--root checkout] [--compare baseline] [--rounds N] [--json]');
-  console.log('Runs two warm-up batches per workload. Each measured batch checks its result.');
+  console.log(`Runs ${warmups} warm-up batches per workload. Each measured batch checks its result.`);
   process.exit(0);
 }
 const rounds = Number(values.rounds);
 if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 1000)
   throw new RangeError('--rounds must be an integer from 1 to 1000');
 const root = resolve(values.root);
-const warmups = 3;
 const results = [];
 const baseline = values.compare && resolve(values.compare);
 
@@ -98,6 +98,25 @@ async function workloads(directory) {
   `),2,2 * (3 * 1499 * 1500 / 2 + 1500) + 1);
 
   invoke('script-calls',interpreter.create(files,'Example.Work'),2,2 * (3 * 499 * 500 / 2 + 500),()=>500);
+
+  invoke('conversion-operators',interpreter.create(`
+    class Reading {
+      public int Value;
+      public static implicit operator int(Reading r) => r.Value;
+    }
+    class Work {
+      public int Run(int seed) {
+        var r = new Reading();
+        int sum = seed;
+        for (int i = 0; i < 250; i++) {
+          r.Value = i;
+          int sample = r;
+          sum += sample;
+        }
+        return sum;
+      }
+    }
+  `,'Work'),2,2 * 249 * 250 / 2 + 1);
 
   let reading = 0;
   const gauge = {

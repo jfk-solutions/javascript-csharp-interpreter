@@ -461,6 +461,59 @@ test('nested and mixed deconstruction evaluates each source once', () => {
   assert.equal(instance.invoke('Run'),20);
 });
 
+test('imported extension Deconstruct binds declarations, assignments and cached positional patterns', () => {
+  const instance = new CSharpInterpreter().create(`
+    using Splitters;
+    public class Pair { public int Reads; }
+    namespace Hidden {
+      public static class Other {
+        public static void Deconstruct(this Pair p, out int x, out int y) { x = y = -1; }
+      }
+    }
+    namespace Splitters {
+      public static class E {
+        public static void Deconstruct(this Pair p, out int x, out int y) {
+          p.Reads++; x = 3; y = 4;
+        }
+      }
+    }
+    class App {
+      int Run() {
+        var pair = new Pair();
+        var (a,b) = pair;
+        (b,a) = pair;
+        if (pair is (x: 0, y: 1) or (x: 3, y: 4)) return pair.Reads * 100 + a * 10 + b;
+        return -1;
+      }
+      bool BadLabel() => new Pair() is (first: 3, y: 4);
+    }`,'App');
+  assert.equal(instance.invoke('Run'),343);
+  assert.throws(()=>instance.invoke('BadLabel'),/Invalid positional label first/);
+});
+
+test('generic extension blocks infer Deconstruct outputs and defer to instance methods of matching arity', () => {
+  const instance = new CSharpInterpreter().create(`
+    public class Pair<T> {
+      public T Value;
+      public void Deconstruct(out int a, out int b, out int c) { a = 1; b = 2; c = 3; }
+    }
+    public static class E {
+      extension<T>(Pair<T> p) {
+        public void Deconstruct(out T x, out int y) { x = p.Value; y = 7; }
+        public void Deconstruct(out int a, out int b, out int c) { a = b = c = -1; }
+      }
+    }
+    class App {
+      string Run() {
+        var pair = new Pair<long> { Value = 3L };
+        var (a,b,c) = pair;
+        var (x,y) = pair;
+        return x.GetType().Name + ":" + (a+b+c+y) + ":" + (pair is (long, 7));
+      }
+    }`,'App');
+  assert.equal(instance.invoke('Run'),'Int64:13:True');
+});
+
 test('mixed deconstruction distinguishes a ref-returning var call from a nested designation', () => {
   const instance = script(`
     int[] cells = new int[2];
@@ -839,6 +892,90 @@ test('goto exits inner scopes and goto case/default select the requested section
     }
   `);
   assert.equal(instance.invoke('Run'),10);
+});
+
+test('goto case selects an unguarded constant using the jump value’s boxed type', () => {
+  const instance = new CSharpInterpreter().create(`
+    public class Sample {
+      public int Run() {
+        int calls = 0;
+        object key = "start";
+        bool Probe() { calls++; return true; }
+        switch (key) {
+          case "start": goto case 2L;
+          case long x when Probe(): return -1;
+          case 2: return -2;
+          case 2L: goto case 3;
+          case 3 when Probe(): return -3;
+          case 3: goto default;
+          default: return calls;
+        }
+      }
+    }
+  `);
+  assert.equal(instance.invoke('Run'),0);
+});
+
+test('goto case converts numeric constants to the switch type', () => {
+  const instance = script(`
+    int Money(decimal n) {
+      switch (n) {
+        case 1: goto case 2;
+        case 2m: return 123;
+        default: return -1;
+      }
+    }
+    int Code(int n) {
+      switch (n) {
+        case 1: goto case 'a';
+        case 97: return 234;
+        default: return -1;
+      }
+    }
+    int Run() => Money(1m) + Code(1);
+  `);
+  assert.equal(instance.invoke('Run'),357);
+});
+
+test('chained labels share a checkpoint when a backward jump re-enters declarations', () => {
+  const instance = script(`
+    int Run() {
+      int count = 0;
+      goto Second;
+      First: Second: count++;
+      int snapshot = count;
+      if (snapshot == 1) goto First;
+      if (snapshot == 2) goto Second;
+      return snapshot;
+    }
+  `);
+  assert.equal(instance.invoke('Run'),3);
+});
+
+test('async goto restores locals across awaits and skips guards at the target', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Threading.Tasks;
+    public class Sample {
+      public async Task<int> Run() {
+        int count = 0;
+        int probes = 0;
+        async Task<bool> Probe() { await Task.Yield(); probes++; return true; }
+        goto Second;
+        First: Second: count++;
+        int snapshot = count;
+        await Task.Yield();
+        if (snapshot == 1) goto First;
+        if (snapshot == 2) goto Second;
+        switch (count) {
+          case 3 when await Probe(): goto case 4;
+          case 4 when await Probe(): return -1;
+          case 4: return probes * 10 + snapshot;
+          default: return -2;
+        }
+      }
+    }
+  `);
+  assert.equal(await instance.invoke('Run'),13);
 });
 
 test('foreach walks rectangular arrays in row-major order and disposes custom enumerators', () => {

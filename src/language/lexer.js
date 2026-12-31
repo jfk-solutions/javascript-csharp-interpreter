@@ -8,6 +8,7 @@ const number = /(?:0[xX](?:_*[\da-fA-F])+|0[bB](?:_*[01])+)(?:[uU][lL]?|[lL][uU]
 // In flag?.5:0 and flag?..end:other, the dot begins the next operand.
 const operator = />>>=|>>=|<<=|\?\?=|=>|->|::|\.\.|\?\?|\?\.(?![.\d])|&&|\|\||\+\+|--|[+*/%!=<>&|^-]=|[{}()[\].;,?:+*/%!=<>&|^~-]/y;
 const directive = /#[\p{Zs}\t\v\f\u001a\ufeff]*([a-z]+)([^\r\n\u0085\u2028\u2029]*)/uy;
+const identifierStart = /[_\p{L}\p{Nl}]/u;
 const identifierPart = /[_\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]/u;
 // In directive arguments Roslyn gives these words their own tokens. Check
 // the source spelling before decoding escapes or dropping format characters.
@@ -41,16 +42,20 @@ function codePoint(code, index) {
 
 function identifier(text, index) {
   let name = text;
-  if (text.includes('\\')) {
-    name = text.replace(/\\(?:u[\da-fA-F]{4}|U[\da-fA-F]{8})/g, (code, offset) =>
-      codePoint(code, index + offset));
-    // An escaped '@' cannot introduce a verbatim identifier.
-    if (name.startsWith('@') !== text.startsWith('@') || name.includes('\\') || match(word, name, 0) !== name)
-      invalid('Invalid identifier', index);
+  if (/[\\\ud800-\udfff]/.test(text)) {
+    // Validate escapes at their original offsets, before decoding earlier
+    // escapes or deleting format characters shifts the error position.
+    const first = text.startsWith('@') ? 1 : 0;
+    name = text.replace(/\\(?:u[\da-fA-F]{4}|U[\da-fA-F]{8})|[\ud800-\udfff]/g, (code, offset) => {
+      const at = offset === first ? index : index + offset;
+      const char = code[0] === '\\' ? codePoint(code, at) : code;
+      // Roslyn classifies identifiers by UTF-16 code unit. Supplementary
+      // characters remain valid in strings and comments, but not names.
+      const allowed = offset === first ? identifierStart : identifierPart;
+      if (char.length !== 1 || !allowed.test(char)) invalid('Invalid identifier', at);
+      return char;
+    });
   }
-  // Roslyn classifies identifiers by UTF-16 code unit. Supplementary
-  // characters remain valid in strings and comments, but not names.
-  if (/[\ud800-\udfff]/.test(name)) invalid('Invalid identifier', index);
   return name.replace(/\p{Cf}/gu, '');
 }
 

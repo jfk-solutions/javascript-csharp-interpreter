@@ -37,6 +37,72 @@ test('CurrentCulture uses the host locale for Gregorian month and weekday names'
   assert.equal(script.invoke('Run'), label('month') + '/' + label('weekday'));
 });
 
+test('named cultures expose their language, parent chain and localized names',async t=>{
+  const script = await example(t,`
+    string Name(string input) {
+      var c = new CultureInfo(input);
+      return c.IetfLanguageTag + "/" + c.TwoLetterISOLanguageName + "/" + c.EnglishName + "/" + c.NativeName;
+    }
+    bool Parent() {
+      var c = CultureInfo.GetCultureInfo("de-DE");
+      var root = CultureInfo.InvariantCulture;
+      return !c.IsNeutralCulture && c.Parent.IsNeutralCulture && c.Parent.Name == "de"
+        && c.Parent.Parent == root && root.Parent == root && !root.IsNeutralCulture
+        && root.TwoLetterISOLanguageName == "iv" && CultureInfo.CurrentUICulture.Name == CultureInfo.CurrentCulture.Name
+        && CultureInfo.GetCultureInfo("zh-Hant-TW").Parent.Name == "zh-Hant"
+        && CultureInfo.GetCultureInfo("zh-CN").Parent.Name == "zh-Hans";
+    }
+  `);
+  assert.equal(script.invoke('Name','de-de'),'de-DE/de/German (Germany)/Deutsch (Deutschland)');
+  assert.equal(script.invoke('Parent'),true);
+});
+
+test('number format metadata distinguishes invariant, grouped and localized percent formats',async t=>{
+  const script = await example(t,`
+    string Patterns(string locale) {
+      var n = NumberFormatInfo.GetInstance(CultureInfo.GetCultureInfo(locale));
+      var groups = n.PercentGroupSizes;
+      groups[0] = 9;
+      var digits = n.NativeDigits;
+      digits[0] = "changed";
+      return n.PercentSymbol + n.PerMilleSymbol + "/" + n.PercentPositivePattern + n.PercentNegativePattern
+        + "/" + n.NumberDecimalDigits + n.PercentDecimalDigits + "/" + n.PercentDecimalSeparator + n.PercentGroupSeparator
+        + "/" + n.PercentGroupSizes[0] + n.NativeDigits[0];
+    }
+    bool Groups() {
+      var info = CultureInfo.GetCultureInfo("hi-IN").NumberFormat;
+      return info.NumberGroupSizes[0] == 3 && info.NumberGroupSizes[1] == 2 && info.PercentGroupSizes[1] == 2;
+    }
+  `);
+  assert.equal(script.invoke('Patterns',''),'%‰/00/22/.,/30');
+  assert.equal(script.invoke('Patterns','de-DE'),'%‰/00/33/,./30');
+  assert.equal(script.invoke('Patterns','en-US'),'%‰/11/33/.,/30');
+  assert.equal(script.invoke('Groups'),true);
+});
+
+test('GetInstance resolves only local immutable providers and skips host accessors',async t=>{
+  const script = await example(t,`
+    bool Check(object other) {
+      var culture = CultureInfo.GetCultureInfo("de-DE");
+      var numbers = culture.NumberFormat;
+      var calendar = culture.DateTimeFormat;
+      return culture.IsReadOnly && CultureInfo.ReadOnly(culture) == culture
+        && numbers.IsReadOnly && NumberFormatInfo.ReadOnly(numbers) == numbers
+        && calendar.IsReadOnly && DateTimeFormatInfo.ReadOnly(calendar) == calendar
+        && NumberFormatInfo.GetInstance(numbers) == numbers && DateTimeFormatInfo.GetInstance(culture) == calendar
+        && DateTimeFormatInfo.GetInstance(null) == DateTimeFormatInfo.CurrentInfo
+        && NumberFormatInfo.GetInstance(other) == NumberFormatInfo.CurrentInfo;
+    }
+    bool Null() {
+      try { NumberFormatInfo.ReadOnly(null); return false; }
+      catch (ArgumentNullException) { return true; }
+    }
+  `);
+  const host = { get NumberFormat(){ throw new Error('host property'); },get GetFormat(){ throw new Error('host method'); } };
+  assert.equal(script.invoke('Check',host),true);
+  assert.equal(script.invoke('Null'),true);
+});
+
 test('invalid calendar indices raise script exceptions', async t => {
   const script = await example(t, `
     string Run(int month, int day) {

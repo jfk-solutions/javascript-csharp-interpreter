@@ -3,6 +3,47 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import {decimal} from '../src/decimal.js';
 
+test('repeated conversions use the current receiver, checked context and session',t=>{
+  const engine = new CSharpInterpreter();
+  const source = `
+    class Counter {
+      static int calls;
+      public int Offset;
+      public static explicit operator int(Counter c) => ++calls + c.Offset;
+      public static explicit operator checked int(Counter c) => ++calls - c.Offset;
+    }
+    class App {
+      public int Run(int n, bool safe) {
+        var value = new Counter { Offset = n };
+        return safe ? checked((int)value) : (int)value;
+      }
+    }`;
+  for (let i=0;i<2;i++) {
+    const app = engine.create(source,'App');
+    t.after(()=>app.dispose());
+    assert.equal(app.invoke('Run',10,false),11);
+    assert.equal(app.invoke('Run',20,true),-18);
+    assert.equal(app.invoke('Run',30,false),33);
+    assert.equal(app.invoke('Run',40,true),-36);
+  }
+});
+
+test('priority applies across partial files only after external approval',t=>{
+  const script = new CSharpInterpreter().create([
+    {path:'First.cs',source:`partial class App {
+      const int Higher = 3;
+      public string Pick(int n) => "exact";
+      public string Run() => Pick(1);
+    }`},
+    {path:'Second.cs',source:`using P = System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute;
+      partial class App { [P(Higher)] public string Pick(long n) => "wide"; }`}
+  ],'App');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'wide');
+  assert.equal(script.invoke('Pick',1),'wide');
+  assert.equal(script.invokeWhere('Pick',m=>m.parameters[0].type==='int',1),'exact');
+});
+
 function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
@@ -384,6 +425,71 @@ test('expanded List params use fresh CLR lists and preserve ordinary list argume
   assert.equal(script.invoke('Run'),'3,1,1,3,3,Int323UInt322UInt32Int641');
 });
 
+test('expanded HashSet params deduplicate typed values and retain existing set identity',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Linq;
+    class Sample {
+      int Count(params HashSet<int> xs) => xs.Count();
+      int Add(params HashSet<int> xs) { xs.Add(4); return xs.Count; }
+      int Boxes(params HashSet<object> xs) => xs.Count;
+      int Groups(params HashSet<HashSet<int>> xs) => xs.Count;
+      string Describe<T>(params HashSet<T> xs) => typeof(T).Name + xs.Count;
+      string Run() {
+        var data = new HashSet<int>{1,2};
+        return $"{Count(1,1,2)},{Add()},{Add()},{Add(data)},{data.Count},{Groups(data)},"
+             + Describe(data) + Describe(1L,1L,2L) + Boxes(1,1U,1L,1U);
+      }
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'2,1,1,3,3,1,Int323Int6423');
+});
+
+test('mutable interface params use fresh lists and preserve an existing collection',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Sample {
+      int Append(params IList<int> xs) { xs.Add(5); return xs.Count; }
+      int Insert(params ICollection<int> xs) { xs.Add(5); return xs.Count; }
+      int[] Run() {
+        var set = new HashSet<int>{1,5};
+        return new[] {Append(1,1),Insert(1,1),Insert(xs:set),set.Count};
+      }
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.deepEqual(script.invoke('Run'),[3,3,2,2]);
+});
+
+test('script collection params construct and populate only the selected overload',async t=>{
+  const script = await new CSharpInterpreter({classes:{Bag(){throw Error('Host factory called');}}}).createAsync(`
+    using System.Collections;
+    using System.Collections.Generic;
+    class Bag : IEnumerable<int> {
+      public static int Created;
+      public int Sum;
+      public Bag() { Created++; }
+      public void Add(int x) { Sum = 10*Sum+x; }
+      public IEnumerator<int> GetEnumerator() { yield return Sum; }
+      IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+    class Sample {
+      int Sum(params Bag data) => data.Sum;
+      int Pick(int value) => value;
+      int Pick(params Bag data) => data.Sum;
+      public string Run() {
+        int first = Pick(5);
+        int made = Bag.Created;
+        var existing = new Bag {3,4};
+        return $"{first},{made},{Sum(7,8)},{Sum()},{Sum(existing)},{Bag.Created}";
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'5,0,78,0,34,3');
+});
+
 test('open templates with missing inference bounds do not participate in overload selection',t=>{
   const script = create(`
     string Pick<T>(T value) => "T";
@@ -734,6 +840,70 @@ test('destination operators distinguish implicit and explicit conversions during
   assert.equal(script.invoke('Implicit'),17);
   assert.equal(script.invoke('ExplicitOnly'),-1);
   assert.equal(script.invoke('Cast'),3);
+});
+
+test('checked and unchecked narrowing happens before calling a conversion operator',t=>{
+  const script = create(`
+    struct ByteBox {
+      public static int Calls;
+      public int Number;
+      public static explicit operator ByteBox(byte value) {
+        Calls++;
+        return new ByteBox { Number = value };
+      }
+    }
+    int Read(int n) => unchecked((ByteBox)n).Number;
+    int Checked(int n) => checked((ByteBox)n).Number;
+    int Count() => ByteBox.Calls;
+  `);
+  t.after(()=>script.dispose());
+  assert.throws(()=>script.invoke('Checked',258),/overflow/i);
+  assert.equal(script.invoke('Count'),0);
+  assert.equal(script.invoke('Read',258),2);
+  assert.equal(script.invoke('Count'),1);
+});
+
+test('lifted conversions skip null while a declared nullable operator receives null',t=>{
+  const script = create(`
+    struct Scale {
+      public static int Calls;
+      public int Number;
+      public static implicit operator Scale(long n) {
+        Calls++;
+        return new Scale { Number = (int)n };
+      }
+    }
+    struct Optional {
+      public int Number;
+      public static implicit operator Optional(int n) => new Optional { Number = n };
+      public static implicit operator Optional?(int? n) => new Optional { Number = n ?? 23 };
+    }
+    int Read(Scale? n) => n?.Number ?? -1;
+    int Lift(int? x) => Read(x);
+    int Declared(int? x) { Optional? result = x; return result?.Number ?? -1; }
+    int Count() => Scale.Calls;
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Lift',null),-1);
+  assert.equal(script.invoke('Count'),0);
+  assert.equal(script.invoke('Lift',8),8);
+  assert.equal(script.invoke('Count'),1);
+  assert.equal(script.invoke('Declared',null),23);
+});
+
+test('incomparable conversion inputs are ambiguous without running either operator',t=>{
+  const script = create(`
+    class Choice {
+      public static int Calls;
+      public static implicit operator Choice(int n) { Calls++; return new Choice(); }
+      public static implicit operator Choice(uint n) { Calls++; return new Choice(); }
+    }
+    void Run() { byte n = 4; Choice result = n; }
+    int Count() => Choice.Calls;
+  `);
+  t.after(()=>script.dispose());
+  assert.throws(()=>script.invoke('Run'),/Ambiguous conversion/);
+  assert.equal(script.invoke('Count'),0);
 });
 
 test('named and expanded arguments retain the source type used to choose a conversion', t=>{

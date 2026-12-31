@@ -21,7 +21,7 @@ function selectDeclaration(methods,owner,values,isType,names,node,isStatic) {
     if (node && (template.name !== node.callee.name || template.explicitInterface ||
         isStatic !== undefined && !!template.static !== isStatic)) continue;
     const method = resolveMethod(template,values,names,node?.types,owner);
-    const match = method && candidate(method,values,names,matches);
+    const match = method && candidate(method,values,names,matches,undefined,owner);
     // Delegate conversion cannot supply omitted defaults or expand params.
     if (!match || !node && (match.defaults || match.expanded)) continue;
     match.template = template;

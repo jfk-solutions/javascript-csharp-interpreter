@@ -42,6 +42,18 @@ class C {
   assert.equal(index.args[0].callerText,'n + 1');
 });
 
+test('nullable arrays in compound patterns do not consume a previous collection arm',()=>{
+  for (const pattern of ['not string?[] x','not not string?[] { Length: 0 }','not int?[,]',
+      'not null and string?[] { Length: 0 }','null or int?[] { Length: 0 }']) {
+    const [type] = parse(`class C { int[] Choose(bool outer, bool inner, object data) =>
+      outer ? inner ? [1] : data is ${pattern} ? [2] : [3] : []; }`).classes;
+    const branch = type.methods[0].body.expr.yes;
+    assert.equal(branch.kind,'conditional',pattern);
+    assert.equal(branch.yes.kind,'array',pattern);
+    assert.equal(branch.no.test.kind,'is',pattern);
+  }
+});
+
 test('nullable array patterns leave the surrounding collection conditional intact',()=>{
   for (const pattern of ['int?[] x','int?[] { Length: 1 }','int?[,] x',
       'int?[] and not null','string?[] x','int?[]?[] x']) {

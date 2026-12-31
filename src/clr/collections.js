@@ -10,6 +10,7 @@ import { aliasBoxes, boxedAt, markBox } from '../runtime/boxing.js';
 import { genericMethod, hostCall, withCallContext } from '../runtime/host.js';
 import { decimalOp, isDecimal } from '../decimal.js';
 import { queueOperations } from './queue.js';
+import { priorityQueues } from './priority-queue.js';
 import { linkedLists } from './linked-list.js';
 import { keyValuePairs, entryBoxes } from './key-value-pair.js';
 import { equality } from './linq-equality.js';
@@ -251,6 +252,7 @@ export function collections(runtime) {
     throw new TypeError('Unsupported Contains overload');
   };
   const queues = queueOperations({tick, defaultValue, copyValue});
+  const priorities = priorityQueues(runtime, {compare, checkCapacity, grow, contextual, objectSlot, boxType});
   const linked = linkedLists(runtime, copyTo, contains);
   const isComparer = value => stringComparerKey(value) ||
     (runtime.scriptType?.(value) && isType(value, 'IEqualityComparer'));
@@ -830,7 +832,7 @@ export function collections(runtime) {
         TryGetValue:contextual((_,hints,k,output) => retrieve(output,resolve(k,hints),false))
       });
     }
-    return queues.member(value, key, context);
+    return priorities.member(value, key, context) ?? queues.member(value, key, context);
   }
 
   function listMember(value, key, context, state) {
@@ -1244,6 +1246,7 @@ export function collections(runtime) {
       KeyValuePair: pairs.construct,
       SortedList: (input, comparer) => Dictionary(input, comparer, true),
       Queue: input => queues.create(input),
+      PriorityQueue: priorities.construct,
       Stack
     },
     collectionTargets:['List','HashSet','Dictionary','SortedList','Queue','Stack','LinkedList'],

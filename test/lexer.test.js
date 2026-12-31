@@ -418,6 +418,17 @@ test('diagnostics point to the invalid directive argument, including in an inact
   errorAt('#  123', 0);
 });
 
+test('invalid identifier escapes report their original position even after earlier normalization', () => {
+  const start = 'class C { int ';
+  errorAt(start + '@a\\u00df\\u005C; }', '\\u005C');
+  errorAt(start + 'a\\U00000061\\u0040; }', '\\u0040');
+  errorAt(start + 'a\u200d\\u0301\\u0020; }', '\\u0020');
+  errorAt(start + 'a\\u00df𝒜; }', '𝒜');
+  errorAt(start + 'a\\u00df\\U0001d49c; }', '\\U0001d49c');
+  errorAt(start + '@\\u0031x; }', '@');
+  errorAt('class C { string M() => $$"""\r\n  💡 {{F<G,H>($"nested {n\\u0061\\u0020}")}}\r\n  """; }', '\\u0020');
+});
+
 test('line span diagnostics locate malformed coordinates, separators and paths', () => {
   const prefix = '// 💡\r\n#line ';
   errorAt(prefix + '(1,column)-(2,2) "f"', 'column');

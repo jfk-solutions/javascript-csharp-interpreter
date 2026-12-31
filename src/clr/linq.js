@@ -5,7 +5,7 @@ import { Thrown } from '../runtime/errors.js';
 import { compact, fit64 } from '../integer.js';
 import { decimal, decimalOp, isDecimal } from '../decimal.js';
 import { equality } from './linq-equality.js';
-import { linqOperator, operatorNames } from './linq-operators.js';
+import { indexedType, linqOperator, operatorNames } from './linq-operators.js';
 import { keyedAggregates } from './linq-keyed.js';
 import { pairTypes } from './key-value-pair.js';
 import { boxedAt, markBox } from '../runtime/boxing.js';
@@ -352,6 +352,8 @@ export function linq(runtime) {
     if (key === 'Contains') return 'bool';
     if (key === 'ToHashSet' && element) return 'HashSet<' + element + '>';
     if (key === 'Chunk' && element) return 'IEnumerable<' + element + '[]>';
+    if (key === 'Index') return 'IEnumerable<' + indexedType(element) + '>';
+    if (key === 'Shuffle' && element) return 'IEnumerable<' + element + '>';
     if (elementResults.has(key) || key === 'MinBy' || key === 'MaxBy')
       return element;
     if (aggregates.has(key)) {
@@ -770,7 +772,7 @@ export function linq(runtime) {
     if (key === 'CountBy' || key === 'AggregateBy')
       return keyedAggregates({runtime,context,items,element,query,typed,selectorType,normalized,
         pair:generic.classes.KeyValuePair})[key];
-    return linqOperator(key,{items,values,query,typed,element,fallbackValue,callTypes:context.types,
+    return linqOperator(key,{items,values,query,typed,element,fallbackValue,tick,callTypes:context.types,
       matching,resultBox:()=>context.result,seedType:()=>context.innerType,copyValue,typedLambda,keySet,
       orderingComparer,orderingKey,compareOrdered});
   }

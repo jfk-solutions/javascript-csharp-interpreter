@@ -52,12 +52,36 @@ function numberFormat(name,locale) {
   const part = type=>parts.find(p=>p.type===type)?.value;
   const groups = parts.filter(p=>p.type==='integer').slice(1).reverse().map(p=>p.value.length);
   const sizes = groups.filter((size,index)=>size!==groups[index-1]);
+  const percent = new Intl.NumberFormat(locale,{style:'percent'});
+  const percentParts = percent.formatToParts(-1);
+  const digits = name ? formatter.resolvedOptions().maximumFractionDigits : 2;
+  const nonNumeric = parts=>parts.filter(p=>p.type==='literal' || p.type.endsWith('Sign'))
+    .map(p=>p.value).join('').replace(/\s/g,'');
+  const negative = nonNumeric(parts);
+  const symbol = nonNumeric(percent.formatToParts(1));
+  const prefix = percentParts.findIndex(p=>p.type==='percentSign') < percentParts.findIndex(p=>p.type==='integer');
+  const space = percentParts.some(p=>p.type==='literal' && /\s/.test(p.value));
+  // NumberFormatInfo indexes: n %, n%, %n, % n. The invariant culture
+  // includes a space even though its Gregorian labels use en-US.
+  const pattern = !name ? 0 : prefix ? (space ? 3 : 2) : (space ? 0 : 1);
+  const nativeDigits = Array.from({length:10},(_,i)=>formatter.format(i));
   return {
+    NumberDecimalDigits:digits,
+    NumberNegativePattern:1,
     NumberDecimalSeparator:part('decimal'),
     NumberGroupSeparator:part('group') ?? '',
     get NumberGroupSizes() { return sizes.slice(); },
-    NegativeSign:part('minusSign'),
-    PositiveSign:'+',
+    get NativeDigits() { return nativeDigits.slice(); },
+    PercentDecimalDigits:digits,
+    PercentDecimalSeparator:part('decimal'),
+    PercentGroupSeparator:part('group') ?? '',
+    get PercentGroupSizes() { return sizes.slice(); },
+    PercentSymbol:symbol,
+    PerMilleSymbol:symbol.includes('٪') ? '؉' : '‰',
+    PercentPositivePattern:pattern,
+    PercentNegativePattern:pattern === 3 ? 7 : pattern,
+    NegativeSign:negative,
+    PositiveSign:negative.replace(part('minusSign'),'+'),
     NaNSymbol:name ? formatter.format(NaN) : 'NaN',
     PositiveInfinitySymbol:name ? formatter.format(Infinity) : 'Infinity',
     NegativeInfinitySymbol:name ? formatter.format(-Infinity) : '-Infinity',
@@ -69,7 +93,7 @@ const DateTimeStyles = Object.freeze({None: 0, RoundtripKind: 128});
 const TimeSpanStyles = Object.freeze({None:0,AssumeNegative:1});
 
 export function globalization({tag,descriptorType} = {}) {
-  const cache = new Map(), cultures = new WeakSet();
+  const cache = new Map(), cultures = new WeakSet(), providers = new WeakMap();
   function mark(value,type) {
     tag?.(value,type,'System.Globalization.' + type,'IFormatProvider','System.IFormatProvider');
   }
@@ -79,6 +103,8 @@ export function globalization({tag,descriptorType} = {}) {
   }
   function provider(value,type) {
     value.GetFormat = descriptor=>formatType(descriptor) === type ? value : null;
+    value.IsReadOnly = true;
+    providers.set(value,type);
     mark(value,type);
     return Object.freeze(value);
   }
@@ -101,10 +127,21 @@ export function globalization({tag,descriptorType} = {}) {
     const selected = name || 'en-US';
     const DateTimeFormat = provider(dateTimeFormat(name,selected),'DateTimeFormatInfo');
     const NumberFormat = provider(numberFormat(name,selected),'NumberFormatInfo');
+    const identity = new Intl.Locale(selected);
+    // Chinese regional cultures pass through their script-specific neutral
+    // parent even when the input didn't spell out Hans or Hant.
+    const script = identity.language === 'zh' && identity.region ? identity.maximize().script : identity.script;
+    const parent = identity.region ? [identity.language,script].filter(Boolean).join('-') :
+      script ? identity.language : '';
+    const display = language=>name ?
+      new Intl.DisplayNames([language],{type:'language',languageDisplay:'standard'}).of(identity.baseName) :
+      'Invariant Language (Invariant Country)';
     const result = Object.freeze({
-      Name:name, DateTimeFormat, NumberFormat,
-      DisplayName:name ? new Intl.DisplayNames([locale],{type:'language'}).of(new Intl.Locale(name).baseName) :
-        'Invariant Language (Invariant Country)',
+      Name:name, DateTimeFormat, NumberFormat, IetfLanguageTag:name, IsReadOnly:true,
+      DisplayName:display(locale), EnglishName:display('en'), NativeName:display(selected),
+      TwoLetterISOLanguageName:name ? identity.language : 'iv',
+      IsNeutralCulture:!!name && !identity.region,
+      get Parent() { return culture(name ? parent : ''); },
       Equals:other=>cultures.has(other) && other.Name === name,
       ToString:()=>name,
       GetFormat:descriptor=>DateTimeFormat.GetFormat(descriptor) ?? NumberFormat.GetFormat(descriptor),
@@ -116,18 +153,34 @@ export function globalization({tag,descriptorType} = {}) {
   }
   function createCulture(input) {
     // New instances have separate identities but share immutable locale data.
-    const result = Object.freeze({...culture(input)});
+    const result = Object.freeze(Object.defineProperties({},Object.getOwnPropertyDescriptors(culture(input))));
     mark(result,'CultureInfo');
     cultures.add(result);
     return result;
   }
   const InvariantCulture = culture(''), CurrentCulture = culture(locale);
-  const CultureInfo = Object.freeze({InvariantCulture,CurrentCulture,GetCultureInfo:culture});
-  const DateTimeFormatInfo = Object.freeze({
-    CurrentInfo:CurrentCulture.DateTimeFormat,InvariantInfo:InvariantCulture.DateTimeFormat,
+  function readOnly(value,type) {
+    if (value == null) throw new Thrown({Name:'ArgumentNullException',Message:'Missing '+type});
+    if (type === 'CultureInfo' ? cultures.has(value) : providers.get(value) === type) return value;
+    throw new TypeError('Expected '+type);
+  }
+  const CultureInfo = Object.freeze({
+    InvariantCulture,CurrentCulture,CurrentUICulture:CurrentCulture,GetCultureInfo:culture,
+    ReadOnly:value=>readOnly(value,'CultureInfo'),
   });
-  const NumberFormatInfo = Object.freeze({
-    CurrentInfo:CurrentCulture.NumberFormat,InvariantInfo:InvariantCulture.NumberFormat,
-  });
+  function formatInfo(key) {
+    const type = key+'Info';
+    return Object.freeze({
+      CurrentInfo:CurrentCulture[key],InvariantInfo:InvariantCulture[key],
+      ReadOnly:value=>readOnly(value,type),
+      GetInstance(value) {
+        // A provider supplied by the host must not dispatch arbitrary getters.
+        if (cultures.has(value)) return value[key];
+        return providers.get(value) === type ? value : CurrentCulture[key];
+      },
+    });
+  }
+  const DateTimeFormatInfo = formatInfo('DateTimeFormat');
+  const NumberFormatInfo = formatInfo('NumberFormat');
   return {globals:{CultureInfo,DateTimeFormatInfo,NumberFormatInfo,DateTimeStyles,TimeSpanStyles},classes:{CultureInfo:createCulture}};
 }

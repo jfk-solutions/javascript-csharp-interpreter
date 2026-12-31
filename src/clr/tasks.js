@@ -214,6 +214,7 @@ export function tasks(context) {
   const { tick, capture, tag, signal, onError, copyValue } = context;
   const timers = new Map(), states = new WeakMap(), pending = new Set();
   const sources = new WeakMap();
+  const taskSequences = new WeakSet();
   function notify(state,task) {
     if (!state.listeners) return;
     for (const listener of state.listeners) listener(task);
@@ -428,6 +429,99 @@ export function tasks(context) {
     for (const task of list) (states.get(task).listeners ??= new Set()).add(win);
     return outer.task;
   }
+  // Observe completions from the call onwards, including those before the
+  // first move. Only the first enumerator to move consumes the sequence.
+  function WhenEach(...args) {
+    const remaining = new Map(), queue = [];
+    for (const task of taskList(args)) {
+      if (states.get(task).status >= TaskStatus.RanToCompletion) queue.push(task);
+      else remaining.set(task,(remaining.get(task) ?? 0) + 1);
+    }
+    let claimed = false, index = 0, wake;
+    function release() {
+      pending.delete(release);
+      for (const task of remaining.keys()) states.get(task).listeners.delete(done);
+      remaining.clear();
+      queue.length = 0;
+    }
+    function done(task) {
+      const count = remaining.get(task);
+      remaining.delete(task);
+      if (!remaining.size) pending.delete(release);
+      for (let i=0; i<count; i++) queue.push(task);
+      wake?.();
+    }
+    if (remaining.size) {
+      if (pending.size >= 256) throw new RangeError('Pending task continuation limit');
+      pending.add(release);
+      for (const task of remaining.keys()) (states.get(task).listeners ??= new Set()).add(done);
+    }
+    function open(token) {
+      const source = control(token);
+      let active = false, closed = false, current;
+      function close() {
+        if (active) release();
+        active = false;
+        closed = true;
+        current = undefined;
+      }
+      function consume() {
+        current = queue[index];
+        queue[index++] = undefined;
+      }
+      function MoveNextAsync() {
+        if (signal.aborted) throw new Error('Instance disposed');
+        if (closed || !active && claimed) return FromResult(false);
+        if (wake) throw new Thrown({Name:'InvalidOperationException',Message:'A move is already pending.'});
+        claimed = active = true;
+        if (index >= queue.length && !remaining.size) {
+          close();
+          return FromResult(false);
+        }
+        if (source?.canceled) {
+          close();
+          return canceled(token);
+        }
+        if (index < queue.length) {
+          consume();
+          return FromResult(true);
+        }
+        const move = deferredTask(()=>{
+          source?.subscriptions?.delete(cancel);
+          wake = undefined;
+        });
+        function cancel() {
+          close();
+          move.finish(TaskStatus.Canceled,cancellation(tag,token));
+        }
+        source?.subscriptions?.add(cancel);
+        wake = ()=>{
+          consume();
+          move.finish(TaskStatus.RanToCompletion,true);
+        };
+        return move.task;
+      }
+      return Object.freeze({
+        get Current() { return current; },
+        MoveNextAsync,
+        DisposeAsync() {
+          if (active && wake) throw new Thrown({Name:'NotSupportedException',Message:'A move is still pending.'});
+          close();
+          return Task.CompletedTask;
+        }
+      });
+    }
+    function configured(token) {
+      const sequence = Object.freeze({
+        GetAsyncEnumerator: supplied=>open(token ?? supplied),
+        WithCancellation: configured,
+        ConfigureAwait: ()=>sequence
+      });
+      taskSequences.add(sequence);
+      return sequence;
+    }
+    return configured();
+  }
   function WhenAll(...args) {
     const values = taskList(args);
     // Register once per distinct pending task, but preserve duplicates and
@@ -498,7 +592,7 @@ export function tasks(context) {
   }
   const Task = Object.freeze({
     CompletedTask: FromResult(),
-    FromResult, FromException, FromCanceled, WhenAny, WhenAll,
+    FromResult, FromException, FromCanceled, WhenAny, WhenEach, WhenAll,
     Yield: () => Promise.resolve(),
     Delay(delay,token) {
       tick();
@@ -569,10 +663,13 @@ export function tasks(context) {
           if (item) return /^(?:System\.Threading\.Tasks\.)?Task</.test(item) ? item : 'Task<' + item + '>';
         }};
       }
-      if (value === Task && key === 'WhenAny') {
-        return {get:()=>WhenAny,result(hints,types) {
+      if (taskSequences.has(value) && (key === 'WithCancellation' || key === 'ConfigureAwait'))
+        return {get:()=>value[key],result:receiverType};
+      if (value === Task && (key === 'WhenAny' || key === 'WhenEach')) {
+        return {get:()=>Task[key],result(hints,types) {
           const item = taskItem(hints,types);
-          return item ? 'Task<Task<' + item + '>>' : 'Task<Task>';
+          const outer = key === 'WhenAny' ? 'Task' : 'IAsyncEnumerable';
+          return outer + (item ? '<Task<' + item + '>>' : '<Task>');
         }};
       }
       if (value === Task && key === 'WhenAll') {
