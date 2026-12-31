@@ -12,7 +12,7 @@ if (args is not ([] or ["--update"]))
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 var output = new JsonObject();
 const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
-foreach (object fixture in new object[] { new IntegerArithmetic(), new IntegerConversions(), new IntegerLiterals() })
+foreach (object fixture in new object[] { new IntegerArithmetic(), new IntegerConversions(), new IntegerLiterals(), new IntegerSources() })
 {
     var type = fixture.GetType();
     var methods = new JsonObject();

@@ -8,11 +8,11 @@ import { CSharpInterpreter, parse } from '../src/index.js';
 const read = file => readFileSync(new URL('./parity/' + file, import.meta.url), 'utf8');
 const expected = JSON.parse(read('expected.json'));
 
-for (const fixture of ['IntegerArithmetic', 'IntegerConversions', 'IntegerLiterals']) {
-  describe('.NET 11 parity for ' + fixture, () => {
+for (const fixture of ['IntegerArithmetic', 'IntegerConversions', 'IntegerLiterals', 'IntegerSources']) {
+  describe('.NET 11 parity for ' + fixture, async () => {
     const source = read(fixture + '.cs');
     const methods = parse(source).classes[0].methods.filter(m => m.modifiers.includes('public'));
-    const script = new CSharpInterpreter().create(source, fixture);
+    const script = await new CSharpInterpreter().createAsync(source, fixture);
     after(() => script.dispose());
 
     it('covers every public method', () => {

@@ -10,5 +10,6 @@
     <Compile Include="../../test/parity/IntegerArithmetic.cs" Link="IntegerArithmetic.cs" />
     <Compile Include="../../test/parity/IntegerConversions.cs" Link="IntegerConversions.cs" />
     <Compile Include="../../test/parity/IntegerLiterals.cs" Link="IntegerLiterals.cs" />
+    <Compile Include="../../test/parity/IntegerSources.cs" Link="IntegerSources.cs" />
   </ItemGroup>
 </Project>

@@ -338,7 +338,10 @@ export function expressions(p) {
         const expr = node.body.kind === 'return' ? node.body.expr : undefined;
         const result = node.result ?? (expr?.kind === 'cast' ? expr.name :
           expr?.kind === 'name' && expr.name === node.params[0] ? 'identity' : expr?.numericType);
-        if (result) Object.defineProperty(fn,Symbol.for('csharp.result'),{value:result});
+        if (result) {
+          context.selector = result;
+          Object.defineProperty(fn,Symbol.for('csharp.result'),{value:result});
+        }
         return Object.defineProperty(fn,'length',{value:node.params.length});
       }
       case 'cast': {
@@ -382,7 +385,17 @@ export function expressions(p) {
       }
 
       case 'range': return {[range]:true,left:node.left && run(node.left),right:node.right && run(node.right)};
-      case 'conditional': return run(node.test) ? run(node.yes,expectedType) : run(node.no,expectedType);
+      case 'conditional': {
+        const yes = run(node.test);
+        const result = evaluate(yes ? node.yes : node.no,locals,expectedType,context);
+        // The unselected arm can widen the result. Inspect only syntactic
+        // type information here, without reading a property or invoking code.
+        const other = yes ? node.no : node.yes;
+        const type = other.kind === 'cast' ? other.name : other.numericType;
+        if (integralType.test(context.type) && /^(?:u?long|(?:System\.)?U?Int64)$/.test(type))
+          context.type = simple(type);
+        return result;
+      }
       case 'assign': {
         if (node.left.kind === 'tuple') {
           const value = run(node.right);
@@ -478,7 +491,18 @@ export function expressions(p) {
           if (node.op === '&&' ? !a : a) return a;
           return p.operand(run(node.right),right,'bool');
         }
-        if (node.op === '??') return a ?? run(node.right,expectedType);
+        if (node.op === '??') {
+          const type = nullableType(left.type);
+          if (a != null) {
+            context.type = type ?? left.type;
+            context.boxedType = left.boxedType;
+            return a;
+          }
+          const value = evaluate(node.right,locals,expectedType,context);
+          if (type && integralType.test(type) && integralType.test(context.type))
+            context.type = commonType(type,context.type,node);
+          return value;
+        }
         let b = evaluate(node.right,locals,undefined,right);
         const overloaded = p.operator?.(node.op,locals.checked,false,a,b);
         if (overloaded) return overloaded.value;

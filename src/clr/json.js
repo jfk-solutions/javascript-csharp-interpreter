@@ -377,7 +377,9 @@ export function json({tick, scriptType, lookupType, construct, member}) {
     },
     member(target,key,{types,index} = {}) {
       if (target === JsonSerializer && key === 'Deserialize')
-        return {get: () => (text,options) => deserialize(text,types?.[0],options)};
+        return {get: () => (text,options) => deserialize(text,types?.[0],options),result:types?.[0]};
+      if (!index && rawElements.has(target) && (key === 'GetInt64' || key === 'GetUInt64'))
+        return {get:()=>target[key],result:key === 'GetInt64' ? 'long' : 'ulong'};
       if (index && rawElements.has(target)) return {get:()=>rawElements.get(target)(key)};
     }
   };

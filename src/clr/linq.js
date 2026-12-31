@@ -126,13 +126,29 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
     });
   }
   function member(value, key, context = {}) {
-    if (value === Enumerable && context.types?.length) {
-      if (key === 'Empty') return read(() => typed([],context.types[0]));
-      if (key === 'Repeat') return read((v,count) => typed(Enumerable.Repeat(v,count),context.types[0]));
-      if (extensions.has(key)) return read(staticMethod(key,context));
+    if (value === Enumerable) {
+      if (context.types?.length && key === 'Empty') return read(() => typed([],context.types[0]));
+      if (context.types?.length && key === 'Repeat') return read((v,count) => typed(Enumerable.Repeat(v,count),context.types[0]));
+      if (extensions.has(key)) return {...read(staticMethod(key,context)),
+        result:hints=>resultOf(key,context.types?.[0] ?? sequenceElement(null,hints[0]?.type),hints[1])};
+      return;
     }
     if (!isSequence(value)) return;
-    return generic.member(value, key, context) ?? method(methods(value,context),key);
+    const ref = generic.member(value,key,context) ?? method(methods(value,context),key);
+    if (ref && extensions.has(key))
+      ref.result = hints=>resultOf(key,context.types?.[0] ?? elementTypes.get(value) ??
+        sequenceElement(value,context.receiverType),hints[0]);
+    return ref;
+  }
+  function resultOf(key,element,hint) {
+    if (key === 'Count') return 'int';
+    if (key === 'Average') return 'double';
+    if (['First','FirstOrDefault','Last','LastOrDefault','Single','SingleOrDefault','ElementAt','ElementAtOrDefault'].includes(key))
+      return element;
+    if (['Sum','Min','Max'].includes(key)) {
+      if (!hint || hint.selector === 'identity') return element;
+      return hint.selector;
+    }
   }
 
   function methods(value,context) {

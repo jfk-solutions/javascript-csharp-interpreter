@@ -89,5 +89,22 @@
     "UnsignedMaximum": "18446744073709551615",
     "UnsignedSuffixAbove32": "ulong",
     "WholeDivisionTag": "ulong"
+  },
+  "IntegerSources": {
+    "Aggregate": "3298534883328",
+    "AggregateProjection": "3298534883328",
+    "AggregateStatic": "3298534883328",
+    "ArrayIndex": "1099511627776",
+    "CoalesceLeft": "1099511627776",
+    "CoalesceRight": "2199023255552",
+    "Conditional": "1099511627776",
+    "Duration": "1099511627776",
+    "First": "1099511627776",
+    "Json": "1099511627776",
+    "JsonElement": "1099511627776",
+    "SwitchArm": "2199023255552",
+    "Timestamp": "1099511627776",
+    "UnsignedElement": "1099511627776",
+    "WiderArm": "1099511627776"
   }
 }
