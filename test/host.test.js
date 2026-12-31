@@ -83,6 +83,32 @@ test('factory expression parameters bind by identity and compiled calls stop on 
   for (const fn of calls) assert.throws(()=>fn(4,2),/disposed/i);
 });
 
+test('DynamicInvoke distinguishes binding failures from exceptions inside the compiled delegate',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    using System.Reflection;
+    class Probe {
+      int calls;
+      int Fail(int n) { calls++; throw new InvalidOperationException("body"); }
+      int Run() {
+        Expression<Func<int,int>> expression = x => Fail(x);
+        var fn = expression.Compile();
+        try { fn.DynamicInvoke("bad"); }
+        catch (ArgumentException) {
+          if (calls != 0) return -1;
+          try { fn.DynamicInvoke(3); }
+          catch (TargetInvocationException e) {
+            return e.InnerException.Message == "body" ? calls : -2;
+          }
+        }
+        return -3;
+      }
+    }`);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),1);
+});
+
 test('compiled expressions reject accessor arguments to DynamicInvoke without reading them',async t=>{
   let read = false;
   const args = [];

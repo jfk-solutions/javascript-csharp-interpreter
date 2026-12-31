@@ -2,11 +2,13 @@ import {withCallContext} from '../runtime/host.js';
 import {boxedAt} from '../runtime/boxing.js';
 import {Thrown,makeException,isException} from '../runtime/errors.js';
 import {delegateSignature} from '../runtime/generics.js';
+import {candidate} from '../runtime/bindings.js';
 
 // Only delegates returned by this session's LambdaExpression.Compile enter
 // here. Expand params object[] without invoking host index getters.
 export function dynamicInvoker(runtime,fn,type) {
-  const signature = delegateSignature(type,runtime.lookupType);
+  const level = runtime.extraLevels.get(fn)?.[0];
+  const signature = delegateSignature(type,runtime.lookupType,level?.owner);
   function invoke(context,hints,...args) {
     const array = args[0];
     if (args.length===1 && array==null && hints[0]?.type!=='object') args = [];
@@ -29,6 +31,10 @@ export function dynamicInvoker(runtime,fn,type) {
       if (args[i]==null && runtime.describe(signature.args[i]).IsValueType)
         args[i] = runtime.defaultValue(signature.args[i]);
     Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints});
+    // Validate before entering the delegate. Errors raised by its body are
+    // invocation failures and have a different exception contract.
+    if (level && !candidate(level.methods[0],args,[],runtime.isType,runtime.scriptType,level.owner))
+      throw new Thrown(makeException('ArgumentException','Arguments do not match the delegate signature.'));
     let value;
     try { value = runtime.call(fn,args,[],inner); }
     catch (e) {
