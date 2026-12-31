@@ -4,6 +4,61 @@ import { CSharpInterpreter } from '../src/index.js';
 import { virtualFiles } from '../examples/virtual-files.js';
 import { virtualFiles as snapshot } from '../src/clr/virtual-files.js';
 
+test('virtual searches match leaf names recursively and never leave the supplied tree',async t=>{
+  const instance = await new CSharpInterpreter({virtualFiles:[
+    ['/fonts/a.ttf'],['/fonts/sub/b.ttf'],['/fonts/sub/cc.ttf'],['/fonts/sub/c.TTF'],['/fonts/empty/']
+  ]}).createAsync(`
+    using System.IO;
+    class App {
+      string[] Find() => Directory.GetFiles("/fonts","*.ttf",SearchOption.AllDirectories);
+      string[] Top() => Directory.GetFiles("/fonts","*.ttf");
+      int Count() => new DirectoryInfo("/fonts").GetFiles("?.ttf",SearchOption.AllDirectories).Length;
+      bool Missing() {
+        try { Directory.GetFiles("/system/fonts","*",SearchOption.AllDirectories); }
+        catch (DirectoryNotFoundException) { return true; }
+        return false;
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Find'),['/fonts/a.ttf','/fonts/sub/b.ttf','/fonts/sub/cc.ttf']);
+  assert.deepEqual(instance.invoke('Top'),['/fonts/a.ttf']);
+  assert.equal(instance.invoke('Count'),2);
+  assert.equal(instance.invoke('Missing'),true);
+});
+
+test('FileStream requires explicit content and read mode and has an independent cursor',async t=>{
+  const instance = await new CSharpInterpreter({virtualFiles:[['/readme','hé'],['/name']]}).createAsync(`
+    using System;
+    using System.IO;
+    class App {
+      string Open(string path, bool write) {
+        try {
+          using var a = new FileStream(path,FileMode.Open,write ? FileAccess.Write : FileAccess.Read);
+          using var b = new FileStream(path,FileMode.Open,FileAccess.Read);
+          if (a.CanWrite || a is MemoryStream || !(a is Stream)) return "unsafe";
+          a.ReadByte();
+          using var reader = new StreamReader(b);
+          return a.Name + ":" + a.Position + ":" + reader.ReadToEnd();
+        }
+        catch (FileNotFoundException) { return "missing"; }
+        catch (UnauthorizedAccessException) { return "denied"; }
+      }
+      FileStream OpenHandle() => new FileStream("readme",FileMode.Open,FileAccess.Read);
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Open','readme',false),'/readme:1:hé');
+  assert.equal(instance.invoke('Open','/name',false),'denied');
+  assert.equal(instance.invoke('Open','/readme',true),'denied');
+  assert.equal(instance.invoke('Open','/not-mounted',false),'missing');
+  const handle = instance.invoke('OpenHandle');
+  assert.equal(handle.ReadByte(),104);
+  assert.equal(handle.CanWrite,false);
+  assert.throws(()=>handle.WriteByte(9),/writing/);
+  instance.dispose();
+  assert.equal(handle.CanRead,false);
+  assert.throws(()=>handle.ReadByte(),/closed stream/);
+});
+
 test('CreateDirectory returns mounted directories but cannot change a read-only tree',async t=>{
   const instance = await new CSharpInterpreter({virtualFiles:[['/dir/'],['/file']]}).createAsync(`
     using System;

@@ -126,8 +126,9 @@ export function memoryStream(context = {}) {
       }
     }
 
+    function isOpen() { return open && !context.signal?.aborted; }
     function check() {
-      if (!open) fail('ObjectDisposedException','Cannot access a closed stream.');
+      if (!isOpen()) fail('ObjectDisposedException','Cannot access a closed stream.');
     }
     function checkWrite() {
       check();
@@ -201,9 +202,9 @@ export function memoryStream(context = {}) {
     const typed = fn => withArgumentTypes((...args) => fn(...args),
       ([type],buffer,offset,count) => fn(buffer,offset,count,type));
     const result = Object.freeze({
-      get CanRead() { return open; },
-      get CanWrite() { return open && writable; },
-      get CanSeek() { return open; },
+      get CanRead() { return isOpen(); },
+      get CanWrite() { return isOpen() && writable; },
+      get CanSeek() { return isOpen(); },
       get Capacity() { check(); return capacity; },
       set Capacity(size) { check(); resize(nonnegative(size)); },
       get Length() { check(); return length; },
@@ -258,8 +259,8 @@ export function memoryStream(context = {}) {
     });
     streams.set(result,Object.freeze({
       owner:context,read,write,dispose,
-      get canRead() { return open; },
-      get canWrite() { return open && writable; },
+      get canRead() { return isOpen(); },
+      get canWrite() { return isOpen() && writable; },
       get position() { check(); return position; },
       set position(n) { result.Position = n; },
       get length() { check(); return length; },
@@ -269,8 +270,22 @@ export function memoryStream(context = {}) {
     return result;
   }
 
+  // Reuse the read-only storage and cursor while exposing only Stream
+  // operations. The underlying buffer is never visible to a FileStream.
+  function readOnlyFile(name,bytes) {
+    const source = MemoryStream(bytes,false);
+    const result = {Name:name};
+    for (const key of Object.keys(source)) {
+      if (['Capacity','GetBuffer','ToArray','WriteTo'].includes(key)) continue;
+      Object.defineProperty(result,key,Object.getOwnPropertyDescriptor(source,key));
+    }
+    streams.set(result,streams.get(source));
+    tag?.(result,'FileStream','System.IO.FileStream','Stream','System.IO.Stream',
+      'IDisposable','System.IDisposable','IAsyncDisposable','System.IAsyncDisposable');
+    return Object.freeze(result);
+  }
   return {
-    classes:{MemoryStream}, globals:{SeekOrigin},
+    readOnlyFile, classes:{MemoryStream}, globals:{SeekOrigin},
     member(value,key) {
       if (value === SeekOrigin && Object.hasOwn(SeekOrigin,key)) return {type:'SeekOrigin',get:()=>SeekOrigin[key]};
       if (!streams.has(value)) return;

@@ -29,6 +29,8 @@ parents.set('TaskCanceledException','OperationCanceledException');
 parents.set('HttpRequestException','Exception');
 parents.set('IOException','SystemException');
 parents.set('EndOfStreamException','IOException');
+parents.set('FileNotFoundException','IOException');
+parents.set('DirectoryNotFoundException','IOException');
 parents.set('UnauthorizedAccessException','SystemException');
 parents.set('InvalidDataException','SystemException');
 parents.set('EncoderFallbackException','ArgumentException');
@@ -83,7 +85,7 @@ function describe(exception) {
     chain.push(e);
     const namespace = e.Name === 'InvalidEnumArgumentException' ? 'System.ComponentModel.'
       : e.Name === 'EncoderFallbackException' || e.Name === 'DecoderFallbackException' ? 'System.Text.'
-      : ['InvalidDataException','IOException','EndOfStreamException'].includes(e.Name) ? 'System.IO.'
+      : ['InvalidDataException','IOException','EndOfStreamException','FileNotFoundException','DirectoryNotFoundException'].includes(e.Name) ? 'System.IO.'
       : e.Name === 'HttpRequestException' ? 'System.Net.Http.' : 'System.';
     append(namespace + e.Name);
     if (e.Message) append(': ' + e.Message);

@@ -491,13 +491,13 @@ try {
 }
 ```
 
-Paths are case-sensitive. Both slash styles are accepted and output uses forward slashes. Host entries always start at the virtual root. Relative script paths start at `virtualWorkingDirectory`, an existing absolute virtual directory that defaults to `/`. The working directory is a starting point. Scripts can access every supplied entry, including siblings. Attempts to traverse above the virtual root fail. Listings include immediate children only. A file without text still passes `File.Exists`, but `ReadAllText` and `FileInfo.Length` fail. File lengths count UTF-8 bytes.
+Paths are case-sensitive. Both slash styles are accepted and output uses forward slashes. Host entries always start at the virtual root. Relative script paths start at `virtualWorkingDirectory`, an existing absolute virtual directory that defaults to `/`. The working directory is a starting point. Scripts can access every supplied entry, including siblings. Attempts to traverse above the virtual root fail. Listings include immediate children by default. Pass a file name pattern with `*` or `?` and `SearchOption.AllDirectories` for recursive searches. For example, `Directory.GetFiles("messages", "*.txt", SearchOption.AllDirectories)` searches the entire mounted messages directory. A file without text still passes `File.Exists`, but `ReadAllText` and `FileInfo.Length` fail. File lengths count UTF-8 bytes.
 
 `Directory.CreateDirectory` returns the metadata for an existing directory. Attempting to create a missing directory raises `UnauthorizedAccessException` and leaves the tree unchanged.
 
 ### Compatibility limits
 
-The stream readers and writers accept a `MemoryStream` created in the same interpreter session. Pass an encoding and `leaveOpen` set to true to reuse a stream after disposing its reader or writer. A stream holds up to 1 MiB and the normal execution budget still applies. A supplied byte array provides fixed-size backing storage. The text reader decodes the remaining buffer on first access, so the stream position can advance ahead of the characters returned.
+Stream readers and writers accept a `MemoryStream` created in the same interpreter session. Readers also accept `new FileStream(path, FileMode.Open, FileAccess.Read)` for a mounted file with supplied text. Each handle reads UTF-8 bytes from an independent cursor. Missing files raise `FileNotFoundException`. Missing permissions raise `UnauthorizedAccessException`. Pass an encoding and `leaveOpen` set to true to reuse a stream after disposing its reader or writer. A stream holds up to 1 MiB and the normal execution budget still applies. A supplied byte array provides fixed-size backing storage. The text reader decodes the remaining buffer on first access, so the stream position can advance ahead of the characters returned.
 
 `Task.WaitAsync` supports cancellation tokens, timeouts up to 2,147,483,647 milliseconds and combinations of both. Canceling a wait leaves the original task running. Custom time providers are unavailable.
 

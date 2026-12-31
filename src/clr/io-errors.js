@@ -18,8 +18,11 @@ function constructorFor(name, fallback) {
 export function ioErrors(context = {}) {
   const memory = memoryStream(context);
   if (context.virtualFiles !== undefined) {
-    const {DirectoryInfo,FileInfo,...globals} = virtualFiles(context.virtualFiles,context);
-    Object.assign(memory.classes,{DirectoryInfo,FileInfo});
+    const {DirectoryInfo,FileInfo,FileStream,...globals} = virtualFiles(context.virtualFiles,{
+      tick:context.tick,tag:context.tag,signal:context.signal,virtualWorkingDirectory:context.virtualWorkingDirectory,
+      openVirtualFile:memory.readOnlyFile
+    });
+    Object.assign(memory.classes,{DirectoryInfo,FileInfo,FileStream});
     Object.assign(memory.globals,globals);
   }
   return { ...memory, classes: {
@@ -28,6 +31,8 @@ export function ioErrors(context = {}) {
     BinaryReader:binaryReader(context),
     BinaryWriter:binaryWriter(context),
     EndOfStreamException: constructorFor('EndOfStreamException','Unable to read beyond the end of the stream.'),
+    FileNotFoundException: constructorFor('FileNotFoundException','Unable to find the specified file.'),
+    DirectoryNotFoundException: constructorFor('DirectoryNotFoundException','Could not find a part of the path.'),
     StringWriter: stringWriter(context),
     StringReader: stringReader(context),
     IOException: constructorFor('IOException','I/O error occurred.'),

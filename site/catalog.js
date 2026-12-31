@@ -346,6 +346,12 @@ export const catalog = [
     types:[
       type('MemoryStream','CanRead CanSeek CanWrite Capacity Length Position GetBuffer ToArray Seek SetLength Read ReadAsync ReadByte Write WriteAsync WriteByte WriteTo CopyTo CopyToAsync Flush FlushAsync Close Dispose DisposeAsync','Up to 1 MiB. Byte array constructors use fixed-size backing storage.'),
       type('File','Exists ReadAllText','Only supplied text can be read. A name alone grants no content access.'),
+      type('FileStream','Name CanRead CanSeek CanWrite Length Position Seek Read ReadByte ReadAsync CopyTo CopyToAsync Flush FlushAsync Close Dispose DisposeAsync','Only FileMode.Open with FileAccess.Read on mounted text. UTF-8 bytes with an independent cursor.'),
+      type('FileMode','CreateNew Create Open OpenOrCreate Truncate Append','Only Open is accepted.'),
+      type('FileAccess','Read Write ReadWrite','Only Read is accepted.'),
+      type('SearchOption','TopDirectoryOnly AllDirectories'),
+      type('FileNotFoundException','Message InnerException ToString'),
+      type('DirectoryNotFoundException','Message InnerException ToString'),
       type('Path','DirectorySeparatorChar AltDirectorySeparatorChar IsPathRooted GetPathRoot GetFullPath Exists Combine GetDirectoryName GetFileName GetFileNameWithoutExtension GetExtension'),
       type('Directory','Exists CreateDirectory GetCurrentDirectory GetParent GetFiles EnumerateFiles GetDirectories','CreateDirectory returns existing directories. Creating a new one throws UnauthorizedAccessException.'),
       type('FileSystemInfo','FullName Name Exists Extension Attributes ToString'),

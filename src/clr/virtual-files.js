@@ -1,4 +1,5 @@
 import { Thrown, makeException } from '../runtime/errors.js';
+import { SearchOption, searchFiles } from './file-search.js';
 
 // A virtual path never reaches an operating system API. Both slash styles
 // resolve against one case-sensitive root. Returned paths use forward slashes.
@@ -18,7 +19,7 @@ function dataAt(array,index) {
 
 export function virtualFiles(entries,context = {}) {
   const {tick = () => {},tag} = context;
-  const files = new Map(), directories = new Map(), byteLengths = new Map();
+  const files = new Map(), directories = new Map(), encoded = new Map();
   let pathSize = 0;
   function reserve(path) {
     pathSize += path.length;
@@ -51,7 +52,7 @@ export function virtualFiles(entries,context = {}) {
   }
   function directory(path) {
     const result = directories.get(path);
-    if (!result) throw new Error('Virtual directory not found');
+    if (!result) throw new Thrown(makeException('DirectoryNotFoundException','Virtual directory not found'));
     return result;
   }
   function createDirectory(path) {
@@ -91,7 +92,7 @@ export function virtualFiles(entries,context = {}) {
   context.signal?.addEventListener('abort',()=>{
     files.clear();
     directories.clear();
-    byteLengths.clear();
+    encoded.clear();
   },{once:true});
   function exists(store,path) {
     if (!path || typeof path !== 'string') return false;
@@ -99,12 +100,7 @@ export function virtualFiles(entries,context = {}) {
     catch { return false; }
   }
   function children(path,key,...extra) {
-    if (extra.length) throw new TypeError('Only immediate directory listings are supported');
-    const result = [];
-    for (const child of directory(resolve(path))[key]) {
-      tick();
-      result.push(child);
-    }
+    const result = searchFiles(directory,resolve(path),key,extra,child=>child,tick);
     return typed(result,'string');
   }
   function fileName(value) {
@@ -115,15 +111,15 @@ export function virtualFiles(entries,context = {}) {
     Exists: path => exists(files,path),
     ReadAllText(path) {
       const key = resolve(path);
-      if (!files.has(key)) throw new Error('Virtual file not found');
+      if (!files.has(key)) throw new Thrown(makeException('FileNotFoundException','Virtual file not found'));
       const text = files.get(key);
-      if (text === undefined) throw new Error('Virtual file content was not provided');
+      if (text === undefined) throw new Thrown(makeException('UnauthorizedAccessException','Virtual file content was not provided'));
       return text;
     }
   });
-  function byteLength(path) {
-    if (!byteLengths.has(path)) byteLengths.set(path,new TextEncoder().encode(File.ReadAllText(path)).length);
-    return byteLengths.get(path);
+  function fileBytes(path) {
+    if (!encoded.has(path)) encoded.set(path,new TextEncoder().encode(File.ReadAllText(path)));
+    return encoded.get(path);
   }
   const Directory = Object.freeze({
     GetCurrentDirectory:()=>cwd,
@@ -199,26 +195,26 @@ export function virtualFiles(entries,context = {}) {
       result.DirectoryName = Path.GetDirectoryName(FullName);
       Object.defineProperties(result,{
         Directory:{get:()=>Directory.GetParent(FullName)},
-        Length:{get:()=>byteLength(FullName)}
+        Length:{get:()=>fileBytes(FullName).length}
       });
     }
     tag?.(result,kind,'System.IO.' + kind,'FileSystemInfo','System.IO.FileSystemInfo');
     return Object.freeze(result);
   }
   function listInfo(path,filter,args) {
-    if (args.length) throw new TypeError('Only immediate directory listings are supported');
-    const dir = directory(path), items = [];
-    if (filter !== 'files') for (const child of dir.directories) {
-      tick();
-      items.push(DirectoryInfo(child));
-    }
-    if (filter !== 'directories') for (const child of dir.files) {
-      tick();
-      items.push(FileInfo(child));
-    }
+    const items = searchFiles(directory,path,filter,args,info,tick);
     return typed(items,filter === 'files' ? 'FileInfo' : filter === 'directories' ? 'DirectoryInfo' : 'FileSystemInfo');
   }
   const DirectoryInfo = path => info(path,true);
   const FileInfo = path => info(path,false);
-  return {File,Path,Directory,DirectoryInfo,FileInfo,FileAttributes};
+  const FileMode = Object.freeze({CreateNew:1,Create:2,Open:3,OpenOrCreate:4,Truncate:5,Append:6});
+  const FileAccess = Object.freeze({Read:1,Write:2,ReadWrite:3});
+  function FileStream(path,mode,access,...extra) {
+    if (mode!==FileMode.Open || access!==FileAccess.Read)
+      throw new Thrown(makeException('UnauthorizedAccessException','The virtual file tree is read-only.'));
+    if (extra.length) throw new TypeError('Expected path, FileMode.Open and FileAccess.Read');
+    const full = resolve(path);
+    return context.openVirtualFile(full,fileBytes(full));
+  }
+  return {File,Path,Directory,DirectoryInfo,FileInfo,FileAttributes,SearchOption,FileStream,FileAccess,FileMode};
 }
