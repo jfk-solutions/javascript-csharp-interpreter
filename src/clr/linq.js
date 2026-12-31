@@ -1,6 +1,6 @@
 import { collections, list } from './collections.js';
 import { deferred, isSequence, iterate, method, read } from './sequence.js';
-import { makeKeySelector } from './keys.js';
+import { makeKeySelector } from '../runtime/keys.js';
 import { stringComparerKey } from './system/strings.js';
 import { Thrown } from '../runtime/errors.js';
 import { compact, fit64 } from '../integer.js';
@@ -92,20 +92,6 @@ function* sorted(order, tick) {
   for (const row of rows) yield row.item;
 }
 
-function group(items, selector, canonical, project = identity) {
-  const groups = new Map();
-  for (const item of items) {
-    const key = canonical(normalized(selector(item)));
-    if (!groups.has(key)) {
-      const values = [];
-      Object.defineProperty(values, 'Key', { value: key });
-      groups.set(key, values);
-    }
-    groups.get(key).push(project(item));
-  }
-  return groups;
-}
-
 function* flatten(value, tick, rank) {
   for (const item of iterate(value, tick)) {
     if (rank > 1) yield* flatten(item, tick, rank - 1);
@@ -114,9 +100,34 @@ function* flatten(value, tick, rank) {
 }
 
 export function linq({ tick, isType, resume = fn => fn(), capture, running, member: resolve, scriptType,
-  defaultValue = () => null, lookupType }) {
-  const generic = collections({ tick });
+  defaultValue = () => null, lookupType, copyValue = identity, structKey }) {
+  const generic = collections({ tick, defaultValue, isType, copyValue, structKey });
   const elementTypes = new WeakMap();
+  // Reading T copies value types. Preserve the declared source type so boxed
+  // values in object and interface sequences can keep their reference identity.
+  function* values(source, element = elementTypes.get(source) ?? sequenceElement(source)) {
+    const rank = source[Symbol.for('csharp.dimensions')]?.length ?? 1;
+    for (const item of flatten(source,tick,rank)) {
+      if (source instanceof Map) yield {Key:copyValue(item.Key), Value:copyValue(item.Value)};
+      else yield copyValue(item,element);
+    }
+  }
+  function group(items, selector, canonical, element, project = identity) {
+    const groups = new Map();
+    const keyType = selectorType(selector,element);
+    const groupType = selectorType(project,element);
+    for (const item of items) {
+      const key = canonical(copyValue(normalized(selector(item)),keyType));
+      if (!groups.has(key)) {
+        const members = [];
+        Object.defineProperty(members,'Key',{get:()=>copyValue(key,keyType)});
+        if (groupType) elementTypes.set(members,groupType);
+        groups.set(key,members);
+      }
+      groups.get(key).push(project === identity ? item : copyValue(project(item),groupType));
+    }
+    return groups;
+  }
   function typed(sequence,type) {
     if (type) {
       elementTypes.set(sequence,type);
@@ -139,7 +150,13 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
   function member(value, key, context = {}) {
     if (value === Enumerable) {
       if (context.types?.length && key === 'Empty') return read(() => typed([],context.types[0]));
-      if (context.types?.length && key === 'Repeat') return read((v,count) => typed(Enumerable.Repeat(v,count),context.types[0]));
+      if (key === 'Repeat') {
+        let declared = context.types?.[0];
+        return {...read((v,count)=>repeat(v,count,declared)),result(hints) {
+          declared ??= hints[0]?.type;
+          if (declared) return 'IEnumerable<' + declared + '>';
+        }};
+      }
       if (extensions.has(key)) {
         // A qualified call receives its source as the first argument. Remember
         // its declared type even when the sequence contains no values.
@@ -169,9 +186,10 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
   }
 
   function methods(value,context) {
-    const items = () => flatten(value, tick, value[Symbol.for('csharp.dimensions')]?.length ?? 1);
     const type = context.types?.[0];
-    const element = type ?? elementTypes.get(value) ?? sequenceElement(value,context.receiverType);
+    const sourceType = elementTypes.get(value) ?? sequenceElement(value,context.receiverType);
+    const element = type ?? sourceType;
+    const items = () => values(value,sourceType ?? type);
     const fallbackValue = () => element ? defaultValue(element) : null;
 
     function order(selector, descending, comparer, previous) {
@@ -260,8 +278,8 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
 
     function except(other) {
       return typed(query(function* () {
-        const canonical = makeKeySelector(tick), seen = new Set();
-        for (const item of iterate(other,tick)) seen.add(canonical(normalized(item)));
+        const canonical = makeKeySelector(tick, structKey), seen = new Set();
+        for (const item of values(other,element)) seen.add(canonical(item));
         for (const item of items()) {
           const key = canonical(item);
           if (seen.has(key)) continue;
@@ -274,13 +292,14 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
     function join(inner, outerKey, innerKey, project, grouped) {
       return query(function* () {
         let groups;
-        const canonical = makeKeySelector(tick);
+        const canonical = makeKeySelector(tick, structKey);
+        const innerType = elementTypes.get(inner) ?? sequenceElement(inner);
         for (const item of items()) {
-          groups ??= group(iterate(inner, tick), innerKey,canonical);
+          groups ??= group(values(inner,innerType),innerKey,canonical,innerType);
           const key = canonical(normalized(outerKey(item)),false);
           const matches = key == null ? [] : groups.get(key) ?? [];
           if (grouped) yield project(item, matches);
-          else for (const match of iterate(matches, tick)) yield project(item, match);
+          else for (const match of values(matches,innerType)) yield project(item, match);
         }
       });
     }
@@ -300,7 +319,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
         return count;
       },
       Contains(other) {
-        const canonical = makeKeySelector(tick);
+        const canonical = makeKeySelector(tick, structKey);
         other = normalized(other);
         canonical(other);
         for (const item of items()) if (canonical(item,false) === other || Number.isNaN(item) && Number.isNaN(other)) return true;
@@ -311,13 +330,14 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
       ElementAt: index => elementAt(index,true),
       ElementAtOrDefault: index => elementAt(index,false),
       DefaultIfEmpty(fallback = fallbackValue()) {
+        const snapshot = copyValue(fallback,element);
         return typed(query(function* () {
           let empty = true;
           for (const item of items()) {
             empty = false;
             yield item;
           }
-          if (empty) yield fallback;
+          if (empty) yield copyValue(snapshot,element);
         }),element);
       },
       FirstOrDefault: (predicate, fallback = fallbackValue()) => typeof predicate === 'function' ?
@@ -331,7 +351,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
           let i = 0;
           for (const item of items()) {
             const inner = selector.length > 1 ? selector(item, i) : selector(item);
-            for (const child of iterate(inner, tick)) yield project(item, child);
+            for (const child of values(inner)) yield project(item, child);
             i++;
           }
         });
@@ -350,11 +370,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
         return item;
       }, false,type),
       GroupBy: (selector, project) => query(function* () {
-        const groupType = project ? selectorType(project,element) : element;
-        for (const members of group(items(), selector, makeKeySelector(tick), project).values()) {
-          if (groupType) elementTypes.set(members,groupType);
-          yield members;
-        }
+        yield* group(items(),selector,makeKeySelector(tick,structKey),element,project).values();
       }),
       Skip(count) {
         if (!Number.isSafeInteger(count)) throw new TypeError('Invalid count');
@@ -375,7 +391,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
       Except: except,
       Concat: other => typed(query(function* () {
         yield* items();
-        yield* iterate(other, tick);
+        yield* values(other,element);
       }),element),
       Sum: selector => aggregate('Sum', selector),
       Average: selector => aggregate('Average', selector),
@@ -415,6 +431,11 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
     });
   }
 
+  function repeat(value,count,type) {
+    const snapshot = copyValue(value,type);
+    return typed(generate(count,() => copyValue(snapshot,type)),type);
+  }
+
   const Enumerable = {
     Empty: () => [],
     Range(start, count) {
@@ -423,7 +444,7 @@ export function linq({ tick, isType, resume = fn => fn(), capture, running, memb
         throw error('ArgumentOutOfRangeException','Range exceeds Int32 bounds');
       return typed(generate(count, i => start + i),'int');
     },
-    Repeat: (value, count) => generate(count, () => value)
+    Repeat: (value,count) => repeat(value,count)
   };
   // Qualified calls and using static share the extension implementations.
   function staticMethod(key,context) {

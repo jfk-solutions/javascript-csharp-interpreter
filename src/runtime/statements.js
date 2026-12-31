@@ -13,7 +13,7 @@ export function statements(p) {
   function alias(node, ref, locals) {
     const type = node.type === 'var' ? ref.type : node.type;
     const binding = declare(locals,node.name,undefined,type,true);
-    binding.get = ref.get;
+    binding.get = node.modifier === 'ref' ? ref.get : ()=>p.copyValue(ref.get(),type);
     if (node.modifier === 'ref') {
       if (!ref.set) throw new Error('Expected writable reference');
       binding.set = ref.set;

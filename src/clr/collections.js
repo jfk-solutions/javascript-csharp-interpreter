@@ -1,9 +1,10 @@
 import { deferred, integer, isArray, iterate, method, read } from './sequence.js';
-import { makeKeySelector } from './keys.js';
+import { makeKeySelector } from '../runtime/keys.js';
 import { isReference } from '../runtime/references.js';
 import { stringComparerKey } from './system/strings.js';
 import { typeArguments } from '../runtime/types.js';
 import { decimalOp, isDecimal } from '../decimal.js';
+import { queueOperations } from './queue.js';
 
 const lists = new WeakSet();
 const setSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
@@ -11,10 +12,11 @@ const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
 const stacks = new WeakMap();
 const views = new WeakSet();
 const legacyLists = new WeakSet();
+const identity = value => value;
 
 // Keep original key spelling in enumeration, even when lookup ignores case.
-function keyIndex(comparer, tick) {
-  if (comparer == null) return makeKeySelector(tick);
+function keyIndex(comparer, tick, structKey) {
+  if (comparer == null) return makeKeySelector(tick, structKey);
   const normalize = stringComparerKey(comparer);
   if (!normalize) throw new TypeError('Unsupported collection comparer');
   const keys = new Map();
@@ -46,19 +48,22 @@ function compare(a, b) {
 class KeyedMap extends Map {
   #lookup;
   #compare;
-  constructor(comparer, tick, sorted) {
+  #copy;
+  constructor(comparer, tick, sorted, structKey, copy) {
     super();
-    this.#lookup = keyIndex(comparer, tick);
+    this.#lookup = keyIndex(comparer, tick, structKey);
+    this.#copy = copy;
     if (sorted) this.#compare = (a,b) => {
       tick();
       return comparer ? comparer.Compare(a,b) : compare(a,b);
     };
   }
-  get(key) { return super.get(this.#lookup(key, false)); }
+  get(key) { return this.#copy(super.get(this.#lookup(key, false))); }
   has(key) { return super.has(this.#lookup(key, false)); }
   set(key, item) {
     if (key == null) throw new TypeError('Null dictionary key');
-    const canonical = this.#lookup(key);
+    const canonical = this.#lookup(this.#copy(key));
+    item = this.#copy(item);
     if (!this.#compare || super.has(canonical)) return super.set(canonical, item);
     // Keep insertion order sorted so indexed lookup, Keys, Values and foreach
     // all see the same order, including after indexer writes.
@@ -83,11 +88,13 @@ class KeyedMap extends Map {
 
 class KeyedSet extends Set {
   #lookup;
-  constructor(comparer, tick) {
+  #copy;
+  constructor(comparer, tick, structKey, copy) {
     super();
-    this.#lookup = keyIndex(comparer, tick);
+    this.#lookup = keyIndex(comparer, tick, structKey);
+    this.#copy = copy;
   }
-  add(item) { return super.add(this.#lookup(item)); }
+  add(item) { return super.add(this.#lookup(this.#copy(item))); }
   canonical(item) { return this.#lookup(item, false); }
   has(item) { return super.has(this.#lookup(item, false)); }
   delete(item) {
@@ -98,14 +105,15 @@ class KeyedSet extends Set {
   clear() { this.#lookup.clear(); super.clear(); }
 }
 
-export function list(values, legacy = false) {
-  const result = Array.from(values);
+export function list(values, legacy = false, copy = identity) {
+  const result = Array.from(values, item => copy(item));
   lists.add(result);
   if (legacy) legacyLists.add(result);
   return result;
 }
 
-export function collections({ tick, defaultValue = () => null }) {
+export function collections({ tick, defaultValue = () => null, copyValue = identity, structKey, isType }) {
+  const queues = queueOperations({tick, defaultValue, copyValue});
   function contents(input) {
     if (typeof input === 'number') {
       integer(input); // Capacity is only a hint for JavaScript containers.
@@ -116,7 +124,7 @@ export function collections({ tick, defaultValue = () => null }) {
 
   function Dictionary(input, comparer, sorted = false) {
     if (stringComparerKey(input)) [input, comparer] = [undefined, input];
-    const result = new KeyedMap(comparer, tick, sorted);
+    const result = new KeyedMap(comparer, tick, sorted, structKey, copyValue);
     for (const pair of contents(input)) {
       if (!Object.hasOwn(pair, 'Key') || !Object.hasOwn(pair, 'Value'))
         throw new TypeError('Expected key-value pairs');
@@ -128,17 +136,17 @@ export function collections({ tick, defaultValue = () => null }) {
 
   function HashSet(input, comparer) {
     if (stringComparerKey(input)) [input, comparer] = [undefined, input];
-    const result = new KeyedSet(comparer, tick);
+    const result = new KeyedSet(comparer, tick, structKey, copyValue);
     for (const item of contents(input)) result.add(item);
     return result;
   }
 
   function Stack(input) {
-    const values = Array.from(contents(input));
+    const values = Array.from(contents(input), item => copyValue(item));
     const result = deferred(function* () {
       for (let i = values.length - 1; i >= 0; i--) {
         tick();
-        yield values[i];
+        yield copyValue(values[i]);
       }
     });
     stacks.set(result, values);
@@ -153,7 +161,7 @@ export function collections({ tick, defaultValue = () => null }) {
       if (!Object.hasOwn(target, index)) throw new RangeError('Missing array element');
       if (!Array.isArray(target) && typeof value !== 'number' && typeof value !== 'bigint')
         throw new TypeError('Expected numeric value');
-      target[index++] = value;
+      target[index++] = copyValue(value);
     }
   }
 
@@ -163,10 +171,10 @@ export function collections({ tick, defaultValue = () => null }) {
       if (key === 'Count' && !context.call) return read(values.length);
       function top(remove) {
         if (!values.length) throw new Error('Stack is empty');
-        return remove ? values.pop() : values.at(-1);
+        return copyValue(remove ? values.pop() : values.at(-1));
       }
       return method({
-        Push(item) { values.push(item); },
+        Push(item) { values.push(copyValue(item)); },
         Peek: () => top(false),
         Pop: () => top(true),
         Clear() { values.length = 0; },
@@ -206,7 +214,7 @@ export function collections({ tick, defaultValue = () => null }) {
         }, key);
       }
       if (key === 'Keys' || key === 'Values') {
-        const view = Array.from(iterate(value, tick), pair => key === 'Keys' ? pair.Key : pair.Value);
+        const view = Array.from(iterate(value, tick), pair => copyValue(key === 'Keys' ? pair.Key : pair.Value));
         views.add(view);
         return read(Object.freeze(view));
       }
@@ -228,18 +236,29 @@ export function collections({ tick, defaultValue = () => null }) {
         }
       }, key);
     }
-    if (!lists.has(value) && !views.has(value)) return;
+    if (!lists.has(value) && !views.has(value)) return queues.member(value, key, context);
     if (key === 'Count' && !context.call) return read(value.length);
+    const element = value[Symbol.for('csharp.elementType')] ??
+      typeArguments(isType?.hostTypes?.get(value)?.[0] ?? context.receiverType ?? '')[0];
+    const copy = item => copyValue(item, element);
+    if (context.index) {
+      integer(key, value.length - 1);
+      return {
+        type: element,
+        get: () => copy(value[key]),
+        set: views.has(value) ? undefined : item => { value[key] = copyValue(item); }
+      };
+    }
     function find(predicate) {
       let i = 0;
       for (const item of iterate(value, tick)) {
-        if (predicate(item)) return i;
+        if (predicate(copy(item))) return i;
         i++;
       }
       return -1;
     }
     function indexOf(item) {
-      const canonical = makeKeySelector(tick);
+      const canonical = makeKeySelector(tick, structKey);
       const expected = canonical(item);
       return find(v => canonical(v, false) === expected || (Number.isNaN(v) && Number.isNaN(expected)));
     }
@@ -252,16 +271,16 @@ export function collections({ tick, defaultValue = () => null }) {
     }
     return method({
       Add(item) {
-        const index = value.push(item) - 1;
+        const index = value.push(copyValue(item)) - 1;
         if (legacyLists.has(value)) return index;
       },
       AddRange(source) {
-        const items = source === value ? list(iterate(value, tick)) : iterate(source, tick);
+        const items = Array.from(iterate(source, tick), item => copyValue(item));
         for (const item of items) value.push(item);
       },
       Clear() { value.length = 0; },
       CopyTo: (target, index = 0) => copyTo(value, target, index),
-      ConvertAll: converter => list(Array.from(iterate(value, tick), item => converter(item))),
+      ConvertAll: converter => list(iterate(value, tick), false, item => copyValue(converter(copy(item)))),
       AsReadOnly() {
         const view = new Proxy(value, {set: () => false, deleteProperty: () => false});
         views.add(view);
@@ -274,14 +293,14 @@ export function collections({ tick, defaultValue = () => null }) {
       FindIndex: find,
       Find(predicate) {
         const index = find(predicate);
-        return index === -1 ? null : value[index];
+        return index === -1 ? defaultValue(element) : copy(value[index]);
       },
       FindAll(predicate) {
         const matches = list([]);
-        for (const item of iterate(value, tick)) if (predicate(item)) matches.push(item);
+        for (const item of iterate(value, tick)) if (predicate(copy(item))) matches.push(copy(item));
         return matches;
       },
-      Insert(index, item) { value.splice(integer(index, value.length), 0, item); },
+      Insert(index, item) { value.splice(integer(index, value.length), 0, copyValue(item)); },
       Remove(item) {
         const index = indexOf(item);
         if (index < 0) return false;
@@ -296,7 +315,7 @@ export function collections({ tick, defaultValue = () => null }) {
       },
       RemoveAll(predicate) {
         const kept = [];
-        for (const item of iterate(value, tick)) if (!predicate(item)) kept.push(item);
+        for (const item of iterate(value, tick)) if (!predicate(copy(item))) kept.push(item);
         const removed = value.length - kept.length;
         value.length = 0;
         for (const item of kept) value.push(item);
@@ -306,17 +325,16 @@ export function collections({ tick, defaultValue = () => null }) {
         if (stringComparerKey(comparison)) comparison = comparison.Compare;
         value.sort((a, b) => {
           tick();
-          const order = comparison(a, b);
+          const order = comparison(copy(a), copy(b));
           if (typeof order !== 'number') throw new TypeError('Expected numeric comparison');
           return order;
         });
       },
       ForEach(action) {
-        for (const item of iterate(value, tick)) action(item);
+        for (const item of iterate(value, tick)) action(copy(item));
       },
       ToArray() {
-        const result = Array.from(iterate(value, tick));
-        const element = value[Symbol.for('csharp.elementType')] ?? typeArguments(context.receiverType ?? '')[0];
+        const result = Array.from(iterate(value, tick), copy);
         if (element) Object.defineProperty(result, Symbol.for('csharp.arrayType'), {value: element + '[]'});
         return result;
       }
@@ -333,11 +351,12 @@ export function collections({ tick, defaultValue = () => null }) {
       })
     },
     classes: {
-      List: input => list(contents(input)),
+      List: input => list(contents(input), false, copyValue),
       Dictionary,
       HashSet,
-      KeyValuePair: (Key, Value) => Object.freeze({ Key, Value }),
+      KeyValuePair: (Key, Value) => Object.freeze({ Key: copyValue(Key), Value: copyValue(Value) }),
       SortedList: (input, comparer) => Dictionary(input, comparer, true),
+      Queue: input => queues.create(input),
       Stack
     },
     member

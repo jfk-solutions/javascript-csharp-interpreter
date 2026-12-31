@@ -9,7 +9,7 @@ export function scope(parent,receiver = parent?.receiver) {
   return {parent,receiver,bindings:new Map(),result:parent?.result,yields:parent?.yields,checked:parent?.checked};
 }
 export function cell(value,type,convertValue = convert) {
-  return {type,get:()=>value,set:v=>{ value = convertValue(v,type); }};
+  return {type,get:()=>value,set:(v,sourceType)=>{ value = convertValue(v,type,'implicit',false,sourceType); }};
 }
 export function declare(locals,name,value,type,constant = false,convertValue) {
   if (locals.bindings.has(name)) throw new Error('Duplicate local ' + name);
@@ -171,12 +171,15 @@ function candidate(method,args,names,isType,scriptType) {
       // conversions, so rejected or ambiguous calls cannot trigger user code.
       const sourceType = hint?.type ?? source;
       if (!isType.userConversion?.(value,target,'implicit',false,sourceType)) return;
+      rank = 2;
+    }
+    if (hint?.type || source) {
+      const sourceType = hint?.type ?? source;
       // Preserve source types across argument reordering and params packing.
       // A JS number alone cannot distinguish e.g. 1U from 1.
       sourceTypes ??= [];
       if (expanded) (sourceTypes[last] ??= [])[values[last].length] = sourceType;
       else sourceTypes[index] = sourceType;
-      rank = 2;
     }
     const type = bindingType(target);
     conversions.push({rank,type,nullable:target.endsWith('?') && widening.has(type),implicitIn:readOnly && !mode});
@@ -247,7 +250,13 @@ export function bind(locals,selection,evaluate,define = declare) {
     } else {
       const element = selection.expanded && modifier === 'params' && define !== declare ? elementType(type) : undefined;
       const ref = define(locals,name,value,type,false,element,selection.sourceTypes?.[i]);
-      if (readonly || modifier === 'in') delete ref.set;
+      if (readonly || modifier === 'in') {
+        delete ref.set;
+        if (define.copyValue) {
+          const get = ref.get;
+          ref.get = ()=>define.copyValue(get(),type);
+        }
+      }
     }
   });
 }

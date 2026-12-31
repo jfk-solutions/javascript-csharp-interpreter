@@ -436,3 +436,95 @@ test('decimal Sum and Average both check intermediate overflow', async () => {
     assert.equal(instance.invoke('Run',[max,decimal(1),decimal(-1)]),2);
   } finally { instance.dispose(); }
 });
+
+test('LINQ compares nested struct fields by value and class fields by identity', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Station { public int Id; }
+    struct Port { public int Number; }
+    struct Address {
+      public Station Station;
+      public Port Port;
+      public int Computed => throw new System.Exception("not a stored field");
+    }
+    class Report {
+      Address At(Station station, int n) =>
+        new Address { Station = station, Port = new Port { Number = n } };
+      int[] Run() {
+        var s = new Station { Id = 1 };
+        var t = new Station { Id = 1 };
+        var a = new[] { At(s,2), At(s,2), At(s,3), At(t,2) };
+        var b = new[] { At(s,2), At(t,2) };
+        var join = from x in a join y in b on x equals y select x;
+        var lookup = a.Distinct().ToDictionary(x => x, x => x.Port.Number);
+        return new[] { a.Distinct().Count(), a.Except(b).Count(), join.Count(),
+          a.GroupBy(x => new { Address = x }).Count(), a.Contains(At(s,3)) ? 1 : 0,
+          lookup[At(t,2)], a.Select(x => x.Station).Distinct().Count() };
+      }
+    }`,'Report');
+  try { assert.deepEqual(instance.invoke('Run'),[3,1,3,3,1,2,2]); }
+  finally { instance.dispose(); }
+});
+
+test('materialized query copies struct storage, preserving referenced class instances', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Shared { public int Value; }
+    struct Reading { public int Value; public Shared Owner; }
+    class Report {
+      int[] Run() {
+        var items = new[] { new Reading { Value = 2, Owner = new Shared { Value = 3 } } };
+        var snapshot = items.ToArray();
+        var stored = items.ToList();
+        var grouped = items.GroupBy(x => x).First();
+        var dictionary = items.ToDictionary(x => x.Value);
+        items[0].Value = 9;
+        snapshot[0].Owner.Value = 7;
+        return new[] { snapshot[0].Value, stored[0].Value, grouped.Key.Value,
+          grouped.First().Value, dictionary[2].Value, items[0].Owner.Value };
+      }
+    }`,'Report');
+  try { assert.deepEqual(instance.invoke('Run'),[2,2,2,2,2,7]); }
+  finally { instance.dispose(); }
+});
+
+test('Repeat and DefaultIfEmpty capture struct defaults before deferred execution', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    struct Cell { public int Value; }
+    class Report {
+      int[] Run() {
+        var c = new Cell { Value = 4 };
+        var repeated = Enumerable.Repeat(c,2);
+        var fallback = Enumerable.Empty<Cell>().DefaultIfEmpty(c);
+        c.Value = 10;
+        var copies = repeated.ToArray();
+        copies[0].Value = 20;
+        return new[] { c.Value, copies[1].Value, fallback.First().Value, repeated.First().Value };
+      }
+    }`,'Report');
+  try { assert.deepEqual(instance.invoke('Run'),[10,4,4,4]); }
+  finally { instance.dispose(); }
+});
+
+test('LINQ keeps boxed references in object sequences and copies mutable record structs', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    record struct Reading(int Value);
+    class Report {
+      bool Run() {
+        object boxed = new Reading(2);
+        object[] source = new object[] { boxed };
+        var copy = source.ToArray();
+        var repeated = Enumerable.Repeat<object>(boxed,1).ToArray();
+        var readings = new[] { new Reading(3), new Reading(3) };
+        var records = readings.Distinct().ToArray();
+        readings[0].Value = 8;
+        return object.ReferenceEquals(boxed, copy[0]) &&
+          object.ReferenceEquals(boxed, repeated[0]) &&
+          records.Length == 1 && records[0].Value == 3;
+      }
+    }`,'Report');
+  try { assert.equal(instance.invoke('Run'),true); }
+  finally { instance.dispose(); }
+});

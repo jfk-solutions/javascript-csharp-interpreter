@@ -10,6 +10,7 @@ import { format, composite, typedComposite, strings, StringComparison, StringSpl
   MemoryExtensions, stringMember, newString, StringComparer } from './system/strings.js';
 import { random } from './system/random.js';
 import { captureEnvironment, environmentMembers, PlatformID } from './system/environment.js';
+import {simple} from '../runtime/types.js';
 
 export { format, composite };
 
@@ -130,7 +131,7 @@ const types = {
 };
 for (const type of Object.values(types)) Object.freeze(type);
 
-export function system({ write, writeError, tick = () => {},
+export function system({ write, writeError, tick = () => {}, valueEquals = (a,b)=>a===b, copyValue = v=>v,
   environment = captureEnvironment() } = {}) {
   const Environment = environmentMembers(environment);
   function output(sink, suffix) {
@@ -148,9 +149,22 @@ export function system({ write, writeError, tick = () => {},
   const errorWriter = writer(writeError ?? write ?? (text => console.error(text.replace(/\r?\n$/, ''))));
   const Console = Object.freeze({ ...Out, Out, Error:errorWriter });
   const string = strings(tick);
+  function referenceEquals(a,b) {
+    return a===b && (a==null || ['object','string','function'].includes(typeof a));
+  }
+  const object = Object.freeze({
+    Equals:withArgumentTypes(valueEquals,([left,right],a,b)=>{
+      if (left && right && ['number','bigint','string'].includes(typeof a) && typeof a===typeof b &&
+          ![left,right].some(t=>['object','dynamic','var'].includes(simple(t))) && simple(left)!==simple(right))
+        return false;
+      return valueEquals(a,b);
+    }),
+    ReferenceEquals:withArgumentTypes(referenceEquals,([left,right],a,b)=>
+      referenceEquals(copyValue(a,left),copyValue(b,right))),
+  });
   const makeString = (...args) => newString(tick, ...args);
   return {
-    globals: { ...types, Convert: conversions(tick), Console, String: string, string, PlatformID, Environment },
+    globals: { ...types, Convert: conversions(tick), Console, String: string, string, Object:object, object, PlatformID, Environment },
     classes: { ...classes, String: makeString, string: makeString },
     member: (value, key, context) => numericConstant(value,key) ?? member(value, key, tick, context?.receiverType),
   };

@@ -85,7 +85,7 @@ function render() {
     }
     items.push(group);
   }
-  $('count').textContent = query ? count+' matches' : catalog.filter(n=>!n.unavailable).length+' namespaces available';
+  $('count').textContent = query ? count+(count===1?' match':' matches') : catalog.filter(n=>!n.unavailable).length+' namespaces available';
   $('catalog').replaceChildren(...(items.length?items:[element('p','No results. Try String, Where or DateTime.')]));
 }
 $('filter').oninput=render;

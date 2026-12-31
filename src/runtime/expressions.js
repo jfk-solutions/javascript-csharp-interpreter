@@ -1,4 +1,4 @@
-import { patterns } from './patterns.js';
+import { itemType, patterns } from './patterns.js';
 import { isReference, referenceArgument } from './references.js';
 import { composite } from './composites.js';
 import { Thrown } from './errors.js';
@@ -26,9 +26,9 @@ function commonType(left,right,node) {
   return promotion(node?.op,left,right,node?.left,node?.right);
 }
 
-function write(ref,value) {
+function write(ref,value,sourceType) {
   if (!ref.set) throw new Error('Invalid assignment');
-  ref.set(value);
+  ref.set(value,sourceType);
   return value;
 }
 
@@ -41,6 +41,12 @@ function offset(key,length) {
 
 export function expressions(p) {
   const {tick,reference,scope,invokeBody,construct,convert,isType,declare,member,format,defaultValue} = p;
+
+  function stored(node,locals,expectedType) {
+    const hint = {};
+    const value = evaluate(node,locals,expectedType,hint);
+    return p.copyValue(value,hint.type);
+  }
 
   // Nullable values cross the host boundary as T or null. Use the declared
   // type, so an ordinary host wrapper's Value remains its own property.
@@ -73,6 +79,7 @@ export function expressions(p) {
 
   function indexReference(node,locals,target) {
     if (arguments.length < 3) target = evaluate(node.target,locals);
+    const type = Array.isArray(target) ? target[arrayType] : undefined;
     let ref;
     for (const arg of node.args) {
       const key = evaluate(arg,locals);
@@ -82,19 +89,27 @@ export function expressions(p) {
         const start = offset(key.left ?? 0,target.length);
         const end = offset(key.right ?? target.length,target.length);
         if (end < start) throw new RangeError('Invalid range');
-        ref = {get:() => {
+        ref = {type,get:() => {
           if (typeof target === 'string') return target.slice(start,end);
           const items = [];
+          const element = itemType(type);
           for (let i=start; i<end; i++) {
             tick();
-            items.push(member(target,i,{index:true}).get());
+            items.push(p.copyValue(member(target,i,{index:true}).get(),element));
           }
+          if (type) Object.defineProperty(items,arrayType,{value:type});
           return items;
         }};
       } else {
         const pos = key?.[fromEnd] !== undefined ? offset(key,member(target,'Length').get()) : key;
         ref = member(target,pos,{index:true});
       }
+    }
+    // Keep the receiver live for a[i].Field and a[i].Mutate(). Only writes
+    // to the element itself (including ref writes) copy a struct.
+    if (Array.isArray(target) && ref?.set) {
+      const element = ref.type ?? itemType(type);
+      return {...ref,type:element,set:(v,sourceType)=>ref.set(p.copyValue(v,sourceType))};
     }
     return ref;
   }
@@ -132,7 +147,7 @@ export function expressions(p) {
         tick();
         if (level+1 < rank) result.push(build(level+1,items?.[i].items));
         else if (!items) result.push(defaultValue(type));
-        else if (type) result.push(evaluate(items[i],locals,type));
+        else if (type) result.push(stored(items[i],locals,type));
         else {
           const hint = {};
           const value = evaluate(items[i],locals,undefined,hint);
@@ -142,7 +157,7 @@ export function expressions(p) {
             inferred = commonType(inferred,itemType) ??
               ([inferred,itemType].every(t=>integralType.test(t) || t === 'double') ? 'double' : 'object');
           else inferred = itemType;
-          result.push(value);
+          result.push(p.copyValue(value,hint.type));
         }
       }
       return result;
@@ -192,15 +207,17 @@ export function expressions(p) {
 
   const match = patterns(p,evaluate);
 
-  function* elements(items,locals) {
+  function* elements(items,locals,elementType) {
     for (const item of items) {
       if (item.kind === 'unary' && item.op === '..') {
-        const src = evaluate(item.arg,locals);
+        const hint = {};
+        const src = evaluate(item.arg,locals,undefined,hint);
+        const type = itemType(hint.type) ?? (Array.isArray(src) ? itemType(src[arrayType]) : undefined);
         for (const value of p.iterable(src)) {
           tick();
-          yield src instanceof Map ? {Key:value[0],Value:value[1]} : value;
+          yield src instanceof Map ? {Key:value[0],Value:value[1]} : p.copyValue(value,type);
         }
-      } else yield evaluate(item,locals);
+      } else yield stored(item,locals,elementType);
     }
   }
 
@@ -286,10 +303,10 @@ export function expressions(p) {
           const args = argumentsList(node.constructorArgs,locals);
           const result = construct(expectedType,args,locals,node.constructorArgs.map(arg=>arg.argName));
           const add = member(result,'Add',{call:true}).get();
-          for (const value of elements(node.items,locals)) add(value);
+          for (const value of elements(node.items,locals,itemType(expectedType))) add(value);
           return result;
         }
-        const values = Array.from(elements(node.items,locals));
+        const values = Array.from(elements(node.items,locals,itemType(expectedType)));
         if (expectedType?.endsWith('[]'))
           Object.defineProperty(values,arrayType,{value:expectedType});
         if (/^(?:System\.Collections\.Generic\.)?(?:List|HashSet)</.test(expectedType))
@@ -300,8 +317,14 @@ export function expressions(p) {
         const tuple = [];
         node.items.forEach((item,i)=>{
           const key = 'Item'+(i+1);
-          tuple[i] = run(item);
-          const access = {get:()=>tuple[i],set:v=>{tuple[i]=v;}};
+          const hint = {};
+          const value = evaluate(item,locals,undefined,hint);
+          tuple[i] = p.copyValue(value,hint.type);
+          // Aliases must follow the new storage when a tuple itself is copied.
+          const access = {
+            get() { return this[i]; },
+            set(v) { this[i] = p.copyValue(v,hint.type); }
+          };
           Object.defineProperty(tuple,key,access);
           const label = item.argName ?? (['name','member'].includes(item.kind) ? item.name : null);
           if (label && !/^Item\d+$/.test(label) && !(label in tuple))
@@ -420,14 +443,19 @@ export function expressions(p) {
           const hint = {};
           const value = evaluate(node.right,locals,ref.type,hint);
           const apply = p.userConversion?.(value,ref.type,'implicit',false,hint.type);
-          const result = write(ref,apply ? apply() : value);
+          const result = write(ref,apply ? apply() : value,apply ? ref.type : hint.type);
           context.type = ref.type ?? hint.type;
           if (['object','dynamic'].includes(simple(ref.type)))
             context.boxedType = ref.boxedType = hint.boxedType ?? hint.type;
           return result;
         }
         const old = ref.get();
-        if (node.op === '??=') return old ?? write(ref,run(node.right,ref.type));
+        if (node.op === '??=') {
+          if (old != null) return old;
+          const source = {};
+          const value = evaluate(node.right,locals,ref.type,source);
+          return write(ref,value,source.type);
+        }
         const right = {};
         const rhs = evaluate(node.right,locals,ref.type,right);
         const op = node.op.slice(0,-1);
@@ -520,6 +548,9 @@ export function expressions(p) {
         let b = evaluate(node.right,locals,undefined,right);
         const overloaded = p.operator?.(node.op,locals.checked,false,a,b);
         if (overloaded) return overloaded.value;
+        if ((node.op==='==' || node.op==='!=') && simple(left.type)!=='object' && simple(right.type)!=='object' &&
+            (p.scriptType(a)?.kind==='record' || p.scriptType(b)?.kind==='record'))
+          return p.valueEquals(a,b)===(node.op==='==');
         a = p.paired(a,b,left,right);
         b = p.paired(b,a,right,left);
         if (arithmetic.has(node.op)) {

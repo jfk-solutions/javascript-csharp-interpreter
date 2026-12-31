@@ -473,3 +473,75 @@ test('boxed decimal patterns distinguish equal-looking integers and floating val
   assert.equal(run('object boxed = 1; return boxed is 1m;'),false);
   assert.equal(run('decimal? missing = null; return missing is null && missing is not 0m;'),true);
 });
+
+function counters(body) {
+  const instance = new CSharpInterpreter().create(`
+    class Label { public int Id; }
+    struct Counter {
+      public int N;
+      public Label Tag;
+      public void Increment() { N++; }
+    }
+    class Demo {
+      public string Run() {
+        var s = new Counter { N = 1, Tag = new Label { Id = 0 } };
+        ${body}
+      }
+    }
+  `,'Demo');
+  return instance.invoke('Run');
+}
+
+test('array stores copy structs while element receivers stay writable and reference fields stay shared',()=>{
+  assert.equal(counters(`
+    var cells = new Counter[] { s, s };
+    s.N = 7;
+    cells[0].Increment();
+    cells[1] = s;
+    s.N = 9;
+    cells[1].Increment();
+    cells[0].Tag.Id = 3;
+    return $"{s.N} {cells[0].N} {cells[1].N} {cells[1].Tag.Id}";
+  `),'9 2 8 3');
+});
+
+test('inferred arrays, slices, spreads and multidimensional arrays have independent struct storage',()=>{
+  assert.equal(counters(`
+    var a = new[] { s, s };
+    Counter[] b = [..a, s];
+    var c = a[..];
+    a[0].Increment();
+    c[1].N = 9;
+    var grid = new Counter[1,2];
+    grid[0,0] = s;
+    grid[0,1] = s;
+    grid[0,0].N++;
+    s.N = 4;
+    return $"{a[0].N} {a[1].N} {b[0].N} {b[2].N} {c[0].N} {c[1].N} {grid[0,0].N} {grid[0,1].N}";
+  `),'2 1 1 1 1 9 2 1');
+});
+
+test('array stores copy unboxed structs but preserve the identity of boxed values',()=>{
+  assert.equal(counters(`
+    object box = s;
+    object[] cells = new object[] { box, null, null };
+    cells[1] = box;
+    cells[2] ??= box;
+    var sliced = cells[..];
+    return $"{object.ReferenceEquals(box,cells[0])} {object.ReferenceEquals(box,sliced[1])} {object.ReferenceEquals(box,cells[2])}";
+  `),'True True True');
+});
+
+test('named tuple members and Item aliases refer to the current tuple copy',()=>{
+  assert.equal(counters(`
+    var pair = (Left:s, Right:s);
+    pair.Left.N++;
+    s.N = 5;
+    pair.Item2 = s;
+    var copy = pair;
+    copy.Left.N = 42;
+    copy.Right.Increment();
+    s.N = 7;
+    return $"{s.N} {pair.Item1.N} {pair.Right.N} {copy.Left.N} {copy.Item2.N}";
+  `),'7 2 5 42 6');
+});

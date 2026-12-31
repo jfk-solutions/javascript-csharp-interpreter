@@ -132,6 +132,35 @@ Console.WriteLine($"Exact cost: {exact:F3} USD");
 Console.WriteLine($"Round each part: {perPart:F2} USD");
 Console.WriteLine($"Round batch to even: {toEven:F2} USD");
 Console.WriteLine($"Round batch away from zero: {away:F2} USD");`
+  },
+  {
+    title: 'Struct snapshots',
+    file: 'Snapshots.cs',
+    source: `using System;
+using System.Collections.Generic;
+
+record struct Reading(string Name, int Value);
+
+class Program
+{
+    static void Save<T>(Queue<T> history, T item)
+        where T : struct => history.Enqueue(item);
+
+    static void Main()
+    {
+        var history = new Queue<Reading>();
+        var current = new Reading("Oven", 180);
+        Save(history, current);
+        current.Value += 15;
+        Save(history, current);
+
+        // Each queued reading keeps its own value.
+        current.Value = 210;
+        while (history.TryDequeue(out var saved))
+            Console.WriteLine($"{saved.Name} saved at {saved.Value} °C");
+        Console.WriteLine($"Live reading: {current.Value} °C");
+    }
+}`
   }
 ];
 

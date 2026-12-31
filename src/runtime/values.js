@@ -1,0 +1,57 @@
+import {cell} from './bindings.js';
+import {composite,compositeKinds} from './composites.js';
+import {simple} from './types.js';
+import {makeKeySelector} from './keys.js';
+
+// Script value semantics use storage cells. Copying must not invoke accessors,
+// constructors, conversions or arbitrary host properties.
+export function scriptValues(objects,lookupType,coerce,tick) {
+  const isStruct = type=>type.kind==='struct' || type.recordStruct;
+  function structKey(value) {
+    const info = objects.get(value);
+    if (!info || info.static || !isStruct(info.chain[0]) && info.chain[0].kind!=='record') return;
+    tick();
+    return [info.chain[0],...Array.from(info.fields.values(),field=>field.get())];
+  }
+  function copyStorage(source,depth) {
+    const receiver = Object.create(null);
+    const fields = new Map();
+    for (const [field,ref] of source.fields) {
+      tick();
+      fields.set(field,cell(copyValue(ref.get(),field.type,depth+1),field.type,coerce));
+    }
+    objects.set(receiver,{receiver,fields,chain:source.chain,methods:new Map(),static:false,initializing:false});
+    return receiver;
+  }
+  function copyValue(value,declared,depth=0) {
+    const info = objects.get(value);
+    const tuple = compositeKinds.get(value)==='tuple';
+    if (!tuple && (!info || info.static || !isStruct(info.chain[0]))) return value;
+    if (depth>=64) throw new RangeError('Value nesting limit');
+    // Assigning an already boxed value to a reference copies the reference.
+    if (declared && ['object','dynamic','ValueType'].includes(simple(declared))) return value;
+    if (declared && !tuple && lookupType(declared)?.kind==='interface') return value;
+    tick();
+    if (!tuple) return copyStorage(info,depth);
+    const result = [];
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (key==='length') continue;
+      const descriptor = Object.getOwnPropertyDescriptor(value,key);
+      if ('value' in descriptor) descriptor.value = copyValue(descriptor.value,undefined,depth+1);
+      Object.defineProperty(result,key,descriptor);
+    }
+    return composite(result,'tuple');
+  }
+  function clone(value) {
+    const source = objects.get(value);
+    if (!source || source.static) throw new TypeError('Expected script record');
+    return copyStorage(source,0);
+  }
+  function valueEquals(a,b) {
+    if (a===b || Number.isNaN(a) && Number.isNaN(b)) return true;
+    if (a==null || b==null || typeof a!=='object' || typeof b!=='object') return false;
+    const key = makeKeySelector(tick,structKey);
+    return key(a)===key(b,false);
+  }
+  return {copyValue,structKey,clone,valueEquals};
+}

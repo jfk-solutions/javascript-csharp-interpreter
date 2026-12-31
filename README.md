@@ -207,6 +207,8 @@ Script types can declare implicit and explicit conversion operators, including c
 
 Closed script types such as `Box<int>` and `Box<string>` have separate static storage. Generic methods support explicit arguments and inference from common primitive, array and constructed types.
 
+Structs and record structs copy their fields on assignment, by-value calls and returns. Nested structs are copied recursively. A class reference inside a struct still points to the same instance. Mutating an array element directly changes its stored value. Reading a struct from a `List<T>` or `Queue<T>` returns a copy. Collections and LINQ compare struct keys by their declared type and fields. Custom equality comparers and primitive boxing have partial support.
+
 The parser keeps `where` clauses on declarations. Method selection checks constraints such as `class`, `struct`, `unmanaged`, `new()`, base types and interfaces before running the selected body. This applies to local functions and generic extensions too. Interface matching follows inherited script declarations. Built-in interface matching covers common collections and scalar types. Nullable reference annotations are advisory.
 
 The same syntax command checks a separate [contextual keyword matrix](test/syntax/contextual.json) with both parsers. It places 49 identifiers in 14 positions, including pattern variables, method calls and local declarations. The matrix uses the `@` prefix where the surrounding grammar requires an escaped identifier.
@@ -227,7 +229,7 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | Namespace | Available examples |
 | --- | --- |
 | Core `System` | Strings, numeric parsing and conversions, `Math`, `Random`, `DateTime`, `TimeSpan`, `Guid`, `Console`, exceptions, `Array` and `BitConverter` |
-| `System.Collections.Generic`, `System.Linq` | `List<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, sequence operators and aggregates |
+| `System.Collections.Generic`, `System.Linq` | `List<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`, sequence operators and aggregates |
 | `System.Text`, `System.Globalization` | `StringBuilder`, UTF-8, ASCII and `CultureInfo.InvariantCulture` |
 | `System.Text.Json`, `System.Text.RegularExpressions`, `System.Xml.Linq` | Selected `JsonSerializer` operations, a subset of `Regex.IsMatch`, in-memory `XDocument.Parse` and attribute updates |
 | `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult` and `WhenAll` |
@@ -266,7 +268,7 @@ The parser limits input to 1,000,000 characters, 100,000 tokens and 128 tracked 
 
 ## Development
 
-Run `npm run test:parity` with the .NET 11 SDK to compare the [integer, decimal and user-defined conversion fixtures](test/parity) with the compiled C# reference results. The verifier only compiles this repository's test cases. The ordinary `npm test` suite checks the interpreter against the committed reference output without requiring an SDK.
+Run `npm run test:parity` with the .NET 11 SDK to compare the [C# fixtures](test/parity) with compiled reference results. The cases cover integer and decimal arithmetic, conversions, generic constraints and value semantics. The verifier only compiles this repository's test cases. The ordinary `npm test` suite checks the interpreter against the committed reference output without requiring an SDK.
 
 - Add grammar rules under [src/language](src/language) and connect them in [src/parser.js](src/parser.js). Test malformed input alongside valid syntax.
 - Implement evaluation under [src/runtime](src/runtime). Preserve access checks, budgets and disposal when adding execution paths.

@@ -9,7 +9,7 @@ export function legacy(context) {
       integer(source);
       source = undefined;
     }
-    const result = list(source == null ? [] : iterate(source, context.tick), true);
+    const result = list(source == null ? [] : iterate(source, context.tick), true, context.copyValue);
     instances.add(result);
     return result;
   }

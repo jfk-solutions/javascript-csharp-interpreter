@@ -16,6 +16,7 @@ import {scriptConversions} from './conversions.js';
 import {scriptAssignable} from './assignability.js';
 import {satisfiesConstraints} from './constraints.js';
 import {extensions} from './extensions.js';
+import {scriptValues} from './values.js';
 
 export function instantiate(unit,className,options,extra) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
@@ -108,7 +109,8 @@ export function instantiate(unit,className,options,extra) {
       Object.defineProperty(args,Symbol.for('csharp.hints'),{value:[{type:sourceType}]});
       return invoke(staticObject(owner),[method],args);
     });
-  const execution = {tick,run,resume,capture,running:()=>depth>0,signal:lifetime.signal};
+  const {copyValue,structKey,clone,valueEquals} = scriptValues(objects,lookupType,coerce,tick);
+  const execution = {tick,run,resume,capture,copyValue,structKey,valueEquals,running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,
     tag:(value,...types)=>runtimeTypes.set(value,types),
@@ -123,16 +125,19 @@ export function instantiate(unit,className,options,extra) {
       }
     }
     const apply = userConversion?.(value,type,mode,checked,sourceType);
-    return apply ? apply() : clr.convert(value,type) ?? convert(value,type);
+    if (apply) return apply();
+    const result = clr.convert(value,type) ?? convert(value,type);
+    return copyValue(result,mode==='explicit' && !['object','dynamic'].includes(simple(type)) ? type : sourceType);
   }
   function local(frame,key,value,type,constant,elementType,sourceType) {
-    if (elementType && userConversion) value = value.map((v,i)=>implicit(v,elementType,sourceType?.[i]));
+    if (elementType) value = value.map((v,i)=>implicit(v,elementType,sourceType?.[i]));
     return declare(frame,key,implicit(value,type,elementType ? undefined : sourceType),type,constant,coerce);
   }
+  local.copyValue = copyValue;
   function implicit(value,type,sourceType,local=true) {
     if (options.hostConversions.get(value) || simple(type) === 'decimal') return coerce(value,type,'implicit',false,sourceType);
     const apply = userConversion?.(value,type,'implicit',false,sourceType);
-    return apply ? apply() : local ? clr.convert(value,type) ?? value : value;
+    return apply ? apply() : copyValue(local ? clr.convert(value,type) ?? value : value,sourceType);
   }
   const p = {...execution,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,userConversion,callback,
     defaultValue,format:clr.format,clone,call,operator,statement:(...args)=>statement(...args)};
@@ -224,7 +229,7 @@ export function instantiate(unit,className,options,extra) {
       if (field) {
         const storage = info.fields.get(field);
         if (!field.property) return field.readonly && !info.initializing
-          ? {get:storage.get,type:field.type} : storage;
+          ? {get:()=>copyValue(storage.get(),field.type),type:field.type} : storage;
         function accessor(body,value) {
           const frame = scope(null,info.receiver);
           if (field.params) declare(frame,field.params[0],index);
@@ -239,7 +244,7 @@ export function instantiate(unit,className,options,extra) {
           event:(op,fn)=>accessor(op === '+=' ? field.add : field.remove,fn)
         };
         return {type:field.type,
-          get:field.get ? ()=>accessor(field.get) : storage.get,
+          get:field.get ? ()=>accessor(field.get) : ()=>copyValue(storage.get(),field.type),
           set:field.set ? v=>accessor(field.set,v) : field.readonly && !info.initializing ? undefined : storage.set};
       }
       const methods = type.methods.filter(m=>m.name === key && !!m.static === info.static && m.body);
@@ -271,6 +276,7 @@ export function instantiate(unit,className,options,extra) {
         if (child) return read(staticObject(generic.specialize(child,context.types,info.chain[0])));
       }
       if (key === 'GetType') return read(()=>clr.describe(info.chain[0]));
+      if (key === 'Equals' && !info.static) return read(other=>valueEquals(target,other));
     } else {
       if (key === 'GetType' && target != null && own(target,key)) return hostReference(target,key,host);
       const ref = clr.member(target,key,context) ?? hostReference(target,key,host);
@@ -365,7 +371,7 @@ export function instantiate(unit,className,options,extra) {
         const hint = {};
         const value = evaluate(f.init,frame,f.type,hint);
         const apply = userConversion?.(value,f.type,'implicit',false,hint.type);
-        info.fields.get(f).set(apply ? apply() : value);
+        info.fields.get(f).set(apply ? apply() : value,apply ? f.type : hint.type);
       }
     }
     const init = ctor?.initializer;
@@ -415,14 +421,6 @@ export function instantiate(unit,className,options,extra) {
       if (key==='object') return Object.create(null);
     }
     throw new Error('Unavailable class: ' + name);
-  }
-  function clone(value) {
-    const source = objects.get(value);
-    if (!source) throw new TypeError('Expected script record');
-    const info = allocate(source.chain[0],false);
-    for (const [field,ref] of source.fields) info.fields.get(field).set(ref.get());
-    info.initializing = false;
-    return info.receiver;
   }
   function dispose() {
     if (disposed) return;
