@@ -119,7 +119,7 @@ export function expressions(p) {
     if (arguments.length < 3) ({target,context} = receiver(node.target,locals));
     if (node.callerLocation) context.callerLocation = {...node.callerLocation,receiverText:node.target?.callerText};
     const inline = p.inlineAccess(target);
-    const span = inline ?? spanAccess(target,context.receiverType);
+    const span = inline ?? spanAccess(target,context.receiverType,p.tick);
     if (span) {
       if (node.args.length!==1) throw new TypeError('Expected one span index');
       const key = evaluate(node.args[0],locals);
@@ -143,13 +143,17 @@ export function expressions(p) {
       if (ref) target = ref.get();
       if (hint && arg.callerText !== undefined) hint.callerText = arg.callerText;
       const startBased = typeof key==='object' ? startIndex(key) : undefined;
-      if ((key?.[range] || key?.[fromEnd]!==undefined || startBased!==undefined) && p.scriptType(target)) {
+      const special = key?.[range] || key?.[fromEnd]!==undefined || startBased!==undefined;
+      if (special && hint) {
         // Prefer a real indexer, preserving writable storage and overloads.
-        // Implicit slicing only reads Length (or Count) when an end-relative
-        // bound requires it, and both endpoints share that one read.
+        // A CLR dictionary or lookup can use the entire Index or Range as a key.
         const indexHint = {...hint,type:key[range] ? 'System.Range' : 'System.Index'};
         const explicit = member(target,key,{...context,index:true,indexOnly:true,indexHint,indexName:arg.argName});
         if (explicit) return explicit;
+      }
+      if (special && p.scriptType(target)) {
+        // Implicit slicing only reads Length (or Count) when an end-relative
+        // bound requires it, and both endpoints share that one read.
         let length;
         const position = index=>{
           if (index[fromEnd]===undefined) return index;
@@ -417,7 +421,7 @@ export function expressions(p) {
           context.type = type;
           return finish(target);
         }
-        const spanMember = spanAccess(target,access.receiverType)?.member(node.name);
+        const spanMember = spanAccess(target,access.receiverType,p.tick)?.member(node.name);
         if (spanMember) return finish(read(spanMember));
         const value = read(member(target,node.name,{...access,call:context.call,types:node.typeArgs ?? []}));
         const field = projectionTypes.get(target)?.[node.name];

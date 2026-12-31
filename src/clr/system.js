@@ -98,6 +98,7 @@ function member(value, key, tick, receiverType, newLine) {
   switch (typeof value) {
     case 'string':
       if (receiverType && guidType(receiverType)) return guidMember(value,key);
+      if (key === 'AsSpan') return {result:'ReadOnlySpan<char>',get:()=>stringMember(value,key,tick,newLine)};
       return readMember(key === 'ToString' ? scalarMember(value,key,receiverType)
         : stringMember(value,key,tick,newLine));
     case 'number': case 'bigint': case 'boolean':

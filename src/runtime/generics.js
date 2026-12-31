@@ -102,6 +102,22 @@ export function projection(target,source) {
 
 const collectionKinds = new Set(['IEnumerable','Span','ReadOnlySpan','ImmutableArray','SortedSet',
   'LinkedList','ConcurrentStack']);
+
+// Span inference applies to a method argument, not to an arbitrary nested
+// generic conversion. A string converts to ReadOnlySpan<char> but cannot
+// by itself infer T for ReadOnlySpan<T>.
+const spanType = /^(?:global::)?(?:System\.)?(ReadOnlySpan|Span)<(.+)>$/;
+function spanInput(formal,actual) {
+  const target = spanType.exec(formal);
+  if (!target || !actual) return;
+  const source = actual.replace(/\?$/,'');
+  if (source.endsWith('[]')) return source.slice(0,-2);
+  if (target[1] === 'ReadOnlySpan') {
+    const span = spanType.exec(source);
+    if (span?.[1] === 'Span') return span[2];
+  }
+}
+
 function collectionElement(type) {
   if (!type) return;
   type = type.replace(/\?$/,'');
@@ -512,6 +528,14 @@ export function generics(tick,declaring) {
       let formal = param.type;
       const collection = hints?.[i]?.collectionElementTypes;
       const hint = hints?.[i]?.type ?? (isReference(arg) ? arg.type : undefined);
+      if (!collection && !isReference(arg) && formal.includes('Span<') &&
+          (param.modifier !== 'params' || values.length <= template.parameters.length)) {
+        const element = spanInput(formal,hint ?? (Array.isArray(arg) ? arg[Symbol.for('csharp.arrayType')] : undefined));
+        if (element && !lookupType?.(formal,template.lexical ?? owner)) {
+          infer(typeArguments(formal)[0],canonical(element));
+          continue;
+        }
+      }
       if (param.modifier === 'params') {
         formal = formal.replace(/\?$/,'');
         // A typed null array still contributes its declared element type.

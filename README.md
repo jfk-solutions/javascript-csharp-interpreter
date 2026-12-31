@@ -159,6 +159,8 @@ The managed implementation accepts one instance field and lengths from 1 to 100,
 
 Generic methods can infer element types from [collection expressions](test/parity/GenericCollections.cs), including nested collections and spreads. For example, `First<T>(T[] data)` can infer `int` from `First([1, 2, 3])`. When choosing between [array and span overloads](test/parity/SpanOverloads.cs), the runtime distinguishes an existing array from a collection expression. A span slice shares storage with its source. Use `ToArray()` to take a snapshot.
 
+Both span types support [overlapping copies](test/parity/SpanRanges.cs). If the destination is too short, `TryCopyTo` returns `false` and leaves the destination unchanged. `CopyTo` throws `ArgumentException`. A `ReadOnlySpan<char>` can slice text by UTF-16 code unit and convert the result back to a string.
+
 When a method group is assigned to a delegate, omitted arguments use the [delegate's defaults](test/parity/DelegateDefaults.cs). Calling the original method directly uses its own defaults.
 
 `CollectionBuilderAttribute` can route a collection expression or expanded `params` arguments to a static script factory taking a `ReadOnlySpan<T>`. The [builder examples](test/parity/CollectionBuilders.cs) include generic factories, spreads and nested collections.

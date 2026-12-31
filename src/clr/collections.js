@@ -1,5 +1,6 @@
 import { deferred, integer, isArray, iterate, method, read, listStates as lists, typedEnumerables } from './sequence.js';
 import { makeKeySelector } from '../runtime/keys.js';
+import { makeIndex } from '../runtime/range.js';
 import { inferOutType, isReference } from '../runtime/references.js';
 import { Thrown } from '../runtime/errors.js';
 import { stringComparerKey } from './system/strings.js';
@@ -287,11 +288,19 @@ export function collections(runtime) {
   const defaultEquality = runtime.defaultSetEquality ??= Object.freeze({Equals:equality(null,runtime).equals});
   const isComparer = value => value === defaultEquality || stringComparerKey(value) ||
     (runtime.scriptType?.(value) && isType(value, 'IEqualityComparer'));
-  function keyIndex(comparer, sorted = false) {
+  function keyIndex(comparer, sorted = false, type) {
     if (comparer === defaultEquality && !sorted) comparer = undefined;
     if (comparer != null && !(sorted ? stringComparerKey(comparer) : isComparer(comparer)))
       throw new TypeError('Unsupported collection comparer');
-    return equality(comparer, runtime).keys();
+    const keys = equality(comparer, runtime).keys();
+    // Generic Index collections apply the implicit int conversion on both
+    // writes and lookups. A boxed int in an object collection stays distinct.
+    if ((type !== 'Index' && type !== 'System.Index') || runtime.lookupType?.(type)) return keys;
+    const convert = key => typeof key === 'number' ? makeIndex(key) : key;
+    const select = (key,insert) => keys(convert(key),insert);
+    select.delete = key => keys.delete(convert(key));
+    select.clear = keys.clear;
+    return select;
   }
   function contents(input) {
     if (typeof input === 'number') {
@@ -301,9 +310,9 @@ export function collections(runtime) {
     return input == null ? [] : iterate(input, tick);
   }
 
-  function Dictionary(input, comparer, sorted = false) {
+  function Dictionary(input, comparer, sorted = false, keyType) {
     if (isComparer(input)) [input, comparer] = [undefined, input];
-    const result = new KeyedMap(comparer, tick, sorted, keyIndex(comparer, sorted), copyValue);
+    const result = new KeyedMap(comparer, tick, sorted, keyIndex(comparer, sorted, keyType), copyValue);
     if (typeof input === 'number') result.ensureCapacity(input);
     for (const pair of contents(input)) {
       if (!Object.hasOwn(pair, 'Key') || !Object.hasOwn(pair, 'Value'))
@@ -355,7 +364,7 @@ export function collections(runtime) {
     // Other CLR modules use the ordinary JS factory without generic arguments.
     if (this !== undefined || !Array.isArray(types) || !Object.isFrozen(types))
       return Dictionary(...arguments);
-    if (!objectSlot(types[0])) return Dictionary(...args);
+    if (!objectSlot(types[0])) return Dictionary(args[0],args[1],false,types[0]);
     const comparer = isComparer(args[0]) ? args.shift() : args[1];
     if (stringComparerKey(comparer)) return Dictionary(args[0],comparer);
     const source = args[0];
@@ -480,10 +489,10 @@ export function collections(runtime) {
     return result;
   }
 
-  function HashSet(input, comparer) {
+  function HashSet(input, comparer, type) {
     if (isComparer(input)) [input, comparer] = [undefined, input];
     if (comparer === defaultEquality) comparer = undefined;
-    const result = new KeyedSet(()=>keyIndex(comparer), copyValue, comparer);
+    const result = new KeyedSet(()=>keyIndex(comparer,false,type), copyValue, comparer);
     if (typeof input === 'number') result.ensureCapacity(input);
     for (const item of contents(input)) result.add(item);
     return result;
@@ -561,7 +570,7 @@ export function collections(runtime) {
   const hashSetFactory = genericMethod(function(types,...args) {
     if (this !== undefined || !Array.isArray(types) || !Object.isFrozen(types))
       return HashSet(...arguments);
-    return objectSlot(types[0]) ? objectSetFactory(...args) : HashSet(...args);
+    return objectSlot(types[0]) ? objectSetFactory(...args) : HashSet(args[0],args[1],types[0]);
   });
 
   function Stack(input) {

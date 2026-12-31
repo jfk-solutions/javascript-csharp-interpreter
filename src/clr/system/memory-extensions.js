@@ -121,8 +121,10 @@ export function memoryExtensions(runtime) {
   function invoke(name,context,hints,value,...args) {
     const declared = hints[0]?.type;
     const expected = context.types?.[0];
-    if (name==='AsSpan' && (typeof value === 'string' || value == null && !expected && !declared?.endsWith('[]')))
+    if (name==='AsSpan' && (typeof value === 'string' || value == null && !expected && !declared?.endsWith('[]'))) {
+      context.type = 'ReadOnlySpan<char>';
       return text.AsSpan(value,...args);
+    }
     const input = source(value,declared,expected);
     if (name==='AsSpan') {
       if (spanAccess(value)) throw new TypeError('Expected an array');

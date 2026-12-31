@@ -1,4 +1,5 @@
 import { formatDate, isTimeSpan, formatTimeSpan } from './dates.js';
+import {isIndex,isRange} from '../../runtime/range.js';
 import { formatCalendar } from './calendar.js';
 import { formatGuid, guidType, isGuidString } from './guid.js';
 import { Thrown, isException } from '../../runtime/errors.js';
@@ -249,6 +250,7 @@ export function format(value, spec, receiverType) {
       return formatInteger(BigInt(value),spec,width ?? (value < -2147483648 ? 64 : 32));
   }
   if (typeof value === 'number') return formatNumber(value, spec);
+  if (isIndex(value) || isRange(value)) return value.ToString();
   const formatter = formatters.get(value);
   if (formatter) return checked(formatter(value));
   if (isException(value)) return checked(value.ToString());

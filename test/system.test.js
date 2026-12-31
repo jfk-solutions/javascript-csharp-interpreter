@@ -6,6 +6,23 @@ import { CSharpInterpreter } from '../src/index.js';
 const { globals, classes, member } = system();
 const method = (value, name) => member(value, name).get();
 
+test('Index and Range render in interpolation and composite formats without trusting lookalikes', t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class App {
+      string Run() {
+        Range window = 1..^2;
+        Index last = ^3;
+        return $"{window} {last} " + string.Format("{0}", Range.All);
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'1..^2 ^3 0..^0');
+  let called = false;
+  assert.throws(()=>format({Value:2,IsFromEnd:true,ToString(){called=true;}}),/scalar/);
+  assert.equal(called,false);
+});
+
 test('Conditional supports aliases, const strings, nameof and alternative symbols',t=>{
   const instance = new CSharpInterpreter().create(`
     #define ONE

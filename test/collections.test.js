@@ -5,6 +5,30 @@ import { CSharpInterpreter, createReference } from '../src/index.js';
 
 const tick = () => {};
 
+test('Index and Range keys use value equality before any positional indexing', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    using System.Linq;
+    class Probe {
+      public bool Run() {
+        Dictionary<Index,int> d = new() { [^2] = 3, [2] = 5 };
+        d[Index.FromEnd(2)]++;
+        if (!d.ContainsKey(^2) || d.Count != 2 || d[^2] != 4 || d[new Index(2)] != 5) return false;
+        if (!d.Remove(2) || d.ContainsKey(Index.FromStart(2))) return false;
+        Dictionary<Range,int> ranges = new() { [1..^2] = 8, [1..2] = 4 };
+        ranges[new Range(Index.FromStart(1),Index.FromEnd(2))]++;
+        if (ranges.Count != 2 || ranges[1..^2] != 9 || ranges[1..2] != 4) return false;
+        Dictionary<object,int> boxes = new() { [2] = 1, [Index.FromStart(2)] = 2, [^2] = 3 };
+        if (boxes.Count != 3 || boxes[new Index(2)] != 2 || boxes[Index.FromEnd(2)] != 3) return false;
+        HashSet<Index> keys = new() { ^2, ^2, 2, Index.FromStart(2) };
+        var lookup = new Index[] { ^2, ^2 }.ToLookup(i => i);
+        return keys.Count == 2 && keys.Contains(2) && lookup[^2].Count() == 2;
+      }
+    }`,'Probe');
+  assert.equal(instance.invoke('Run'),true);
+});
+
 test('HashSet capacity, iterator invalidation and SortedSet views match .NET 11', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

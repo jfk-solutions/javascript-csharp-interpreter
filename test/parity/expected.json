@@ -988,6 +988,21 @@
     "ThisInitializer": ".ctor/2 * 3",
     "UnaryOperatorName": "op_UnaryNegation"
   },
+  "SpanRanges": {
+    "ArrayLoop": "3",
+    "GenericMethod": "3",
+    "GenericSpan": "6",
+    "IndexEquality": "True",
+    "LinqIndex": "18",
+    "LinqRange": "189",
+    "ParamsSpan": "3",
+    "RangeText": "1..^2 ^3",
+    "ShortTarget": "True",
+    "SpanCh": "5",
+    "SpanCopy": "1,1,2",
+    "SpanRef": "6",
+    "SpanText": "orl"
+  },
   "DelegateDefaults": {
     "AnonymousMethod": "69",
     "ArrayIdentity": "7",

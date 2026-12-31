@@ -1,14 +1,24 @@
 import { compositeKinds } from './composites.js';
 import { decimalKey, isDecimal } from '../decimal.js';
+import { isIndex, isRange } from './range.js';
 
 const tuple = Symbol('tuple'), anonymous = Symbol('anonymous'), end = Symbol('end');
 const decimal = Symbol('decimal');
 const struct = Symbol('struct');
+const index = Symbol('Index'), range = Symbol('Range');
 
 // Only interpreter-created composite values participate. Ordinary reference
 // objects remain Map keys by identity, without reading their fields or invoking
 // host conversion hooks. Tuple labels are aliases, anonymous field names matter.
 function parts(value, path, tick, structKey, depth = 0) {
+  if (isIndex(value)) {
+    path.push(index,value.IsFromEnd,value.Value);
+    return;
+  }
+  if (isRange(value)) {
+    path.push(range,value.Start.IsFromEnd,value.Start.Value,value.End.IsFromEnd,value.End.Value);
+    return;
+  }
   if (isDecimal(value)) {
     // Keep a decimal distinct from the same digits in an ordinary string.
     path.push(decimal, decimalKey(value));

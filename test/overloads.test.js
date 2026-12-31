@@ -993,6 +993,28 @@ test('span preferences preserve better numeric element conversions and untyped d
   assert.throws(()=>script.invoke('Ambiguous'),/Ambiguous/);
 });
 
+test('generic spans infer from arrays and preserve the original writable storage',t=>{
+  const script = create(`
+    T Last<T>(System.ReadOnlySpan<T> span) => span[^1];
+    T Edit<T>(Span<T> span) { T saved = span[0]; span[0] = span[^1]; return saved; }
+    string Pack<T>(params ReadOnlySpan<T> span) => typeof(T).Name + ":" + span.Length;
+    int Direct() => Last(new[]{2,3,6});
+    string Run() {
+      var ns = new[]{2,3,6};
+      Span<int> view = ns;
+      var x = Last(ns);
+      var y = Last(view);
+      var z = Edit(ns);
+      return $"{x}/{y}/{z}/{ns[0]}/{Pack(ns)}/{Pack(view)}";
+    }
+    char MissingType() => Last("abc");
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Direct'),6);
+  assert.equal(script.invoke('Run'),'6/6/2/6/Int32:3/Int32:3');
+  assert.throws(()=>script.invoke('MissingType'),/Unknown method|argument count/);
+});
+
 test('generic span and array overloads infer from item types without reevaluating them',t=>{
   const script = create(`
     int calls;

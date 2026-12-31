@@ -623,8 +623,8 @@ export function createSession(unit,options,extra,perEntry=true) {
       if (context.indexName) context.indexNames = [context.indexName];
       const ref = scriptMember(info,'this',indices,context);
       if (ref) return ref;
-      if (context.indexOnly) return;
     }
+    if (context.indexOnly) return;
     if (!['string','number'].includes(typeof key) || blocked.has(key))
       throw new Error('Unavailable member');
     if (isTuple(target) && typeof key === 'string') {

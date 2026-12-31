@@ -517,6 +517,71 @@ test('default spans are empty and reference spans preserve array storage',async 
   assert.equal(script.invoke('Run'),'green!');
 });
 
+test('span CopyTo and TryCopyTo handle overlapping slices in either direction',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    class Demo {
+      string Right() {
+        Span<int> x = [1,2,3];
+        x[..2].CopyTo(x[1..]);
+        return string.Join(",",x.ToArray());
+      }
+      string Left() {
+        int[] data = [1,2,3,4];
+        ReadOnlySpan<int> source = data;
+        if (!source[1..].TryCopyTo(data)) return "failed";
+        return string.Join(",",data);
+      }
+      string Short() {
+        Span<int> source = stackalloc[] { 1,2,3 };
+        Span<int> target = stackalloc[] { 7,8 };
+        if (source.TryCopyTo(target) || !source[..0].TryCopyTo(target[..0])) return "failed";
+        try { source.CopyTo(target); }
+        catch (ArgumentException) { return $"{target[0]} {target[1]}"; }
+        return "missing exception";
+      }
+      void ReadOnly() {
+        Span<int> x = stackalloc int[2];
+        ReadOnlySpan<int> read = x;
+        x.CopyTo(read);
+      }
+      bool Boxes() {
+        object[] data = [1L,1,1.0];
+        Span<object> items = data;
+        items[..2].CopyTo(items[1..]);
+        var result = items.ToArray();
+        return result[1] is long && result[2] is int && data[1] is long && data[2] is int;
+      }
+      string Characters() {
+        ReadOnlySpan<char> x = "hi";
+        Span<char> y = stackalloc char[2];
+        x.CopyTo(y);
+        return y.ToString();
+      }
+    }`,'Demo');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Right'),'1,1,2');
+  assert.equal(instance.invoke('Left'),'2,3,4,4');
+  assert.equal(instance.invoke('Short'),'7 8');
+  assert.throws(()=>instance.invoke('ReadOnly'),/Read-only span/);
+  assert.equal(instance.invoke('Boxes'),true);
+  assert.equal(instance.invoke('Characters'),'hi');
+  assert.throws(()=>run('Span<int> x = stackalloc int[100]; x.CopyTo(x);',{maxSteps:150}),/Step limit/);
+});
+
+test('span copies ignore host length overrides and reject destination accessors',()=>{
+  const output = new Uint8Array(2);
+  let calls = 0;
+  Object.defineProperty(output,'length',{get(){ calls++; return 0; }});
+  const slots = [0,0];
+  Object.defineProperty(slots,0,{set(){ calls++; }});
+  const options = {globals:{output,slots}};
+  run('Span<byte> x=stackalloc byte[]{5,6}; x.CopyTo(output);',options);
+  assert.deepEqual([...output],[5,6]);
+  assert.throws(()=>run('Span<int> x=stackalloc[] {1,2}; x.CopyTo(slots);',options),/writable array data/);
+  assert.equal(calls,0);
+});
+
 test('managed stackalloc views share storage, while ToArray detaches the copy',()=>{
   assert.equal(run(`
     int calls = 0;

@@ -6,6 +6,45 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('string-backed ReadOnlySpan<char> supports ranges, Slice, ToArray and chained AsSpan calls',()=>{
+  const instance = script(`
+    string Slice() { ReadOnlySpan<char> x="world"; return x.Slice(1,3).ToString(); }
+    int Count() { ReadOnlySpan<char> x="world"; return x.ToArray().Length; }
+    string Unicode() { ReadOnlySpan<char> x="a🌟b"; return x[1..^1].ToString(); }
+    string Infer() => "world".AsSpan().Slice(1,3).ToString();
+    string Static() => System.MemoryExtensions.AsSpan("world").Slice(1,3).ToString();
+    bool Empty() { ReadOnlySpan<char> x="abc"; return x.Slice(3).IsEmpty; }
+    bool Bounds() {
+      ReadOnlySpan<char> x="abc";
+      try { x.Slice(2,2); }
+      catch(System.ArgumentOutOfRangeException) { return true; }
+      return false;
+    }
+    string Legacy() { ReadOnlySpan<char> x="world"; return x.StartsWith("wor") ? "  ok  ".Trim() : ""; }
+  `);
+  assert.equal(instance.invoke('Slice'),'orl');
+  assert.equal(instance.invoke('Count'),5);
+  assert.equal(instance.invoke('Unicode'),'🌟');
+  assert.equal(instance.invoke('Infer'),'orl');
+  assert.equal(instance.invoke('Static'),'orl');
+  assert.equal(instance.invoke('Empty'),true);
+  assert.equal(instance.invoke('Bounds'),true);
+  assert.equal(instance.invoke('Legacy'),'ok');
+});
+
+test('character span ToString reads the current slice contents and ToArray detaches the copy',()=>{
+  const instance = script(`
+    string Run() {
+      Span<char> text = stackalloc char[]{'w','o','r','l','d'};
+      ReadOnlySpan<char> view = text.Slice(1,3);
+      char[] snapshot = view.ToArray();
+      text[1] = 'O';
+      return view.ToString()+":"+text.ToString()+":"+snapshot[0];
+    }
+  `);
+  assert.equal(instance.invoke('Run'),'Orl:wOrld:o');
+});
+
 test('target-typed arguments follow reduced extensions, local functions and delegate signatures', t=>{
   const instance = new CSharpInterpreter().create(`
     using System;

@@ -3,7 +3,7 @@ import { deconstruction } from './deconstruction.js';
 import { simple, typeArguments } from './types.js';
 import { scalarType } from './generics.js';
 import { decimalOp, isDecimal } from '../decimal.js';
-import { arraySpan,spanAccess } from './spans.js';
+import { spanAccess } from './spans.js';
 import { isTuple } from './tuples.js';
 import { markBox } from './boxing.js';
 import { constantString } from './conditional-attributes.js';
@@ -14,7 +14,6 @@ const sequences = new Set([
   'ConcurrentQueue','ConcurrentStack','BlockingCollection'
 ]);
 const arrayType = Symbol.for('csharp.arrayType');
-const readOnlyChars = /^(?:System\.)?ReadOnlySpan<(?:char|(?:System\.)?Char)>$/;
 const charSpan = /^(?:System\.)?(?:ReadOnly)?Span<(?:char|(?:System\.)?Char)>$/;
 
 // Each successive and-pattern inherits the most recent explicit type test.
@@ -75,17 +74,6 @@ export function patterns(p,evaluate) {
 
   function sliceOf(value,index,count,type,span) {
     if (span) return {value:span.slice(index,count),type:span.type};
-    // String-backed ReadOnlySpan<char> values share the CLR's string
-    // representation. Captured slices still expose span members, including
-    // ToArray and IsEmpty. Copy UTF-16 code units, not Unicode code points.
-    if (typeof value === 'string' && readOnlyChars.test(type)) {
-      const chars = [];
-      for (let j=0;j<count;j++) {
-        tick();
-        chars.push(value[index+j]);
-      }
-      return {value:arraySpan(p,chars,'char',type),type};
-    }
     if (typeof value === 'string') return {value:value.slice(index,index+count),type:'string'};
     if (!Array.isArray(value)) {
       const slice = member(value,'Slice',{call:true,optional:true,receiverType:type});
@@ -189,7 +177,7 @@ export function patterns(p,evaluate) {
       case 'not': return !matches(pattern.pattern,value,scope(locals),sourceType,declaredType,cache);
       case 'list': {
         if (value == null) return false;
-        const span = spanAccess(value,sourceType);
+        const span = spanAccess(value,sourceType,tick);
         const length = span?.length ?? cached(cache,'#length',()=>
           (member(value,'Length',{optional:true}) ?? member(value,'Count',{optional:true}))?.get());
         if (!Number.isSafeInteger(length) || length < 0) return false;
@@ -247,9 +235,7 @@ export function patterns(p,evaluate) {
             if (current == null) return false;
             if (i===parts.length-1 && sub.kind==='discard') break;
             entry = cached(entry,part,()=>{
-              if (part==='IsEmpty' && typeof current==='string' && readOnlyChars.test(currentType))
-                return {value:current.length===0,type:'bool',declared:'bool'};
-              return readField(spanAccess(current,currentType)?.member(part) ??
+              return readField(spanAccess(current,currentType,tick)?.member(part) ??
                 member(current,part,{receiverType:currentType}));
             });
             current = entry.value;
