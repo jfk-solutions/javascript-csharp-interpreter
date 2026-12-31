@@ -24,6 +24,53 @@ test('DateTime standard patterns round-trip German and invariant calendar dates'
   assert.equal(instance.invoke('Parse','29.02.2024'),true);
 });
 
+test('DateTime.Parse reads year-first message timestamps and culture-specific clock text',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Globalization;
+    class Probe {
+      string Parse(string text, string culture) =>
+        DateTime.Parse(text,new CultureInfo(culture)).ToString("s");
+      bool RoundTrip(long ticks) {
+        var stamp = new DateTime(ticks);
+        var message = stamp.ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture);
+        return DateTime.TryParse(message,out var parsed) && stamp == parsed;
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('RoundTrip',0),true);
+  assert.equal(instance.invoke('RoundTrip',621355968000000000n),true);
+  assert.equal(instance.invoke('Parse','2024/2/29 2:05 PM',''),'2024-02-29T14:05:00');
+  assert.equal(instance.invoke('Parse','2024/02/29 12:05 AM','en-US'),'2024-02-29T00:05:00');
+  assert.equal(instance.invoke('Parse','2/29/2024 2:05 PM','en-US'),'2024-02-29T14:05:00');
+  assert.equal(instance.invoke('Parse','29.02.2024 14:05','de-DE'),'2024-02-29T14:05:00');
+});
+
+test('DateTime.TryParse rounds ISO fractions to ticks and preserves explicit offsets',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Globalization;
+    class Probe {
+      string Parse(string text) {
+        if (!DateTime.TryParse(text,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out var stamp))
+          return stamp == DateTime.MinValue ? "bad" : "not reset";
+        return stamp.ToUniversalTime().ToString("O");
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  for (const [input,expected] of [
+    ['2024-02-29T11:00:00.12345675Z','2024-02-29T11:00:00.1234568Z'],
+    ['2024-02-29T11:00:00.12345685Z','2024-02-29T11:00:00.1234568Z'],
+    ['2024-02-29T11:00:00.1234567497Z','2024-02-29T11:00:00.1234567Z'],
+    ['2024-02-29T23:59:59.99999996Z','2024-03-01T00:00:00.0000000Z'],
+    ['2024-02-29T11:00:00.12345675+0130','2024-02-29T09:30:00.1234568Z'],
+    ['2024-01-02t03:04:05,123z','2024-01-02T03:04:05.1230000Z'],
+    ['9999-12-31T23:59:59.99999999Z','bad'],
+    ['2024-02-29T11:00:00+1460','bad'],
+    ['2024/02/30 02:05:06','bad']
+  ]) assert.equal(instance.invoke('Parse',input),expected,input);
+});
+
 test('DateTime exact parsing respects literal separators, alternatives, weekday and leap years',t=>{
   const app = new CSharpInterpreter().create(`
     using System;

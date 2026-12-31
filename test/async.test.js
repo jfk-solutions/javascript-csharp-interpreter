@@ -1114,6 +1114,58 @@ test('canceling a source interrupts a delay and prevents queued work', async () 
   finally { script.dispose(); }
 });
 
+test('Task.Delay accepts infinite waits, preserves cancellation tokens and recycles registrations',async t=>{
+  const instance = await threaded(`
+    async Task<int> Run() {
+      for (int i=0; i<100; i++) {
+        using var source = new CancellationTokenSource();
+        var a = Task.Delay(Timeout.Infinite, source.Token);
+        var b = Task.Delay(Timeout.InfiniteTimeSpan, source.Token);
+        if (a.IsCompleted || b.IsCompleted) return -1;
+        source.Cancel();
+        if (!a.IsCanceled || !b.IsCanceled) return -2;
+        try { await b; return -3; }
+        catch (TaskCanceledException e) { if (e.CancellationToken != source.Token) return -4; }
+      }
+      return Task.Delay(-1,new CancellationToken(true)).IsCanceled ? 1 : 0;
+    }
+    Task Wait() => Task.Delay(-1);
+    void Fill() { for (int i=0; i<64; i++) Task.Delay(Timeout.Infinite); }
+  `);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run'),1);
+  const wait = instance.invoke('Wait');
+  assert.throws(()=>instance.invoke('Fill'),/Outstanding timer limit/);
+  instance.dispose();
+  await assert.rejects(wait,/disposed/i);
+});
+
+test('Task.Delay validates each overload and splits long TimeSpan waits without browser timer overflow',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const instance = await threaded(`
+    Task timer;
+    void Start() { timer = Task.Delay(TimeSpan.FromMilliseconds(4294967294L)); }
+    bool Done() => timer.IsCompletedSuccessfully;
+    int Validate() {
+      int n = 0;
+      try { Task.Delay(-2,new CancellationToken(true)); }
+      catch (ArgumentOutOfRangeException e) { if (e.ParamName == "millisecondsDelay") n++; }
+      try { Task.Delay(TimeSpan.FromMilliseconds(4294967295L)); }
+      catch (ArgumentOutOfRangeException e) { if (e.ParamName == "delay") n++; }
+      return n;
+    }
+  `);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Validate'),2);
+  instance.invoke('Start');
+  t.mock.timers.tick(2147483647);
+  assert.equal(instance.invoke('Done'),false);
+  t.mock.timers.tick(2147483646);
+  assert.equal(instance.invoke('Done'),false);
+  t.mock.timers.tick(1);
+  assert.equal(instance.invoke('Done'),true);
+});
+
 test('a timed cancellation can be rescheduled or disabled before disposal', async t => {
   t.mock.timers.enable({apis:['setTimeout']});
   const script = await threaded(`

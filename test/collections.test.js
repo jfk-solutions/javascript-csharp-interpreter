@@ -5,6 +5,37 @@ import { CSharpInterpreter, createReference } from '../src/index.js';
 
 const tick = () => {};
 
+test('Dictionary pair imports, explicit enumerators and read-only copies retain boxed CLR values',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Probe {
+      string Copy() {
+        var source = new[]{KeyValuePair.Create<string,object>("X",1L),KeyValuePair.Create<string,object>("Y",1U)};
+        var d = new Dictionary<string,object>(source,StringComparer.OrdinalIgnoreCase);
+        var e = d.GetEnumerator();
+        e.MoveNext();
+        var copy = new Dictionary<string,object>(d.AsReadOnly(),StringComparer.OrdinalIgnoreCase);
+        return d["x"].GetType().Name + "/" + e.Current.Value.GetType().Name + "/" + copy["y"].GetType().Name;
+      }
+      bool Comparer() {
+        var d = new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase) {{"A",1}};
+        var b = new Dictionary<string,int>(d,d.Comparer);
+        return b.ContainsKey("a") && b.Comparer.Equals("key","KEY") && !new Dictionary<string,int>(b).ContainsKey("a");
+      }
+      bool Duplicates() {
+        var d = new Dictionary<string,int> {{"A",1},{"a",2}};
+        try { var b = new Dictionary<string,int>(d,StringComparer.OrdinalIgnoreCase); }
+        catch (ArgumentException) { return d.Count == 2; }
+        return false;
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Copy'),'Int64/Int64/UInt32');
+  assert.equal(instance.invoke('Comparer'),true);
+  assert.equal(instance.invoke('Duplicates'),true);
+});
+
 test('collection builders select the inherited generic iteration type before spreading values',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

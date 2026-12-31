@@ -105,10 +105,12 @@ function compare(a, b) {
 class KeyedMap extends Map {
   #lookup;
   #compare;
+  #comparer;
   #copy;
   #boxes;
   #version = 0;
   #capacity = 0;
+  get comparer() { return this.#comparer; }
   get version() { return this.#version; }
   get capacity() { return this.#capacity; }
   ensureCapacity(size, trim = false) {
@@ -125,6 +127,7 @@ class KeyedMap extends Map {
     super();
     this.#lookup = lookup;
     this.#copy = copy;
+    this.#comparer = comparer ?? (sorted ? Object.freeze({Compare:compare}) : undefined);
     if (sorted) this.#compare = (a,b) => {
       tick();
       return comparer ? comparer.Compare(a,b) : compare(a,b);
@@ -318,15 +321,20 @@ export function collections(runtime) {
     return input == null ? [] : iterate(input, tick);
   }
 
-  function Dictionary(input, comparer, sorted = false, keyType) {
+  function Dictionary(input, comparer, sorted = false, keyType, valueType) {
     if (isComparer(input)) [input, comparer] = [undefined, input];
     const result = new KeyedMap(comparer, tick, sorted, keyIndex(comparer, sorted, keyType), copyValue);
     if (typeof input === 'number') result.ensureCapacity(input);
     for (const pair of contents(input)) {
       if (!Object.hasOwn(pair, 'Key') || !Object.hasOwn(pair, 'Value'))
         throw new TypeError('Expected key-value pairs');
-      if (result.has(pair.Key)) throw new Error('Duplicate dictionary key');
-      result.set(pair.Key, pair.Value, input instanceof KeyedMap ? input.storedBox(pair.Key) : undefined);
+      const key = pair.Key;
+      if (key == null) fail('ArgumentNullException','Null dictionary key');
+      if (result.has(key)) fail('ArgumentException','Duplicate dictionary key');
+      // Direct map copies and IEnumerable<KeyValuePair<...>> carry boxed
+      // primitive metadata in different places. Resolve it before insertion.
+      const box = input instanceof KeyedMap ? input.storedBox(key) : entryBoxes.get(pair)?.Value;
+      result.set(key,pair.Value,box,valueType);
     }
     return result;
   }
@@ -372,9 +380,9 @@ export function collections(runtime) {
     // Other CLR modules use the ordinary JS factory without generic arguments.
     if (this !== undefined || !Array.isArray(types) || !Object.isFrozen(types))
       return Dictionary(...arguments);
-    if (!objectSlot(types[0])) return Dictionary(args[0],args[1],false,types[0]);
+    if (!objectSlot(types[0])) return Dictionary(args[0],args[1],false,types[0],types[1]);
     const comparer = isComparer(args[0]) ? args.shift() : args[1];
-    if (stringComparerKey(comparer)) return Dictionary(args[0],comparer);
+    if (stringComparerKey(comparer)) return Dictionary(args[0],comparer,false,types[0],types[1]);
     const source = args[0];
     const table = Dictionary(typeof source === 'number' ? source : undefined);
     const keys = objectKeys(comparer);
@@ -393,7 +401,7 @@ export function collections(runtime) {
         if (table.version !== version) fail('InvalidOperationException','Dictionary changed during enumeration');
       }
     });
-    objectMaps.set(result,{table,types,entry,...keys});
+    objectMaps.set(result,{table,types,entry,comparer,...keys});
     if (typeof source !== 'number') for (const pair of contents(source)) {
       if (!Object.hasOwn(pair,'Key') || !Object.hasOwn(pair,'Value')) throw new TypeError('Expected key-value pairs');
       const meta = entryBoxes.get(pair);
@@ -479,6 +487,15 @@ export function collections(runtime) {
     });
   }
 
+  function dictionaryEntry(source,types,key,value) {
+    const pair = pairs.construct([types[0] ?? 'object',types[1] ?? 'object'],key,value);
+    if (source instanceof KeyedMap) {
+      const box = source.storedBox(key);
+      if (box) entryBoxes.set(pair,{Value:box});
+    }
+    return pair;
+  }
+
   function asReadOnly(source,types) {
     if (source == null) fail('ArgumentNullException','Missing collection');
     if (lists.has(source) && !views.has(source)) return member(source,'AsReadOnly',{call:true}).get()();
@@ -486,7 +503,7 @@ export function collections(runtime) {
     const result = deferred(function* () {
       for (const pair of iterate(source,tick)) {
         if (objectMaps.has(source)) yield pair;
-        else yield pairs.construct(types.length === 2 ? types : ['object','object'],pair.Key,pair.Value);
+        else yield dictionaryEntry(source,types,pair.Key,pair.Value);
       }
     });
     readOnlyMaps.set(result,{dictionary:source,types,live:true});
@@ -790,6 +807,7 @@ export function collections(runtime) {
       if (key === 'AsReadOnly') return read(() => asReadOnly(receiver,args));
       const boxed = managed && objectSlot(args[1]);
       if (managed) {
+        if (key === 'Comparer') return read(objectMap?.comparer ?? value.comparer ?? defaultEquality);
         if (key === 'Capacity') return read(value.capacity);
         if (key === 'EnsureCapacity') return read(size => value.ensureCapacity(size));
         if (key === 'TrimExcess') return read((size = value.size) => { value.ensureCapacity(size,true); });
@@ -805,8 +823,7 @@ export function collections(runtime) {
               const next = iterator.next();
               if (next.done) { current = null; return false; }
               const [k,v] = next.value;
-              current = objectMap ? objectMap.entry(k,v) :
-                pairs.construct([args[0] ?? 'object',args[1] ?? 'object'], k, v);
+              current = objectMap ? objectMap.entry(k,v) : dictionaryEntry(value,args,k,v);
               return true;
             },
             Dispose() {}

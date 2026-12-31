@@ -367,6 +367,29 @@ function readExact(value,spec,provider) {
   return [null,y,m??1,d??1,h,min,sec,digits,zone,weekday];
 }
 
+function readGeneral(value, provider) {
+  const {locale} = datePattern('',provider);
+  // Four leading digits always identify the year. For year-last dates
+  // the provider determines which of the other components is the month.
+  const text = value.trim().replace(/^(\d{1,2})([/.\-])(\d{1,2})\2(\d{4})/,
+    /^(de|en-GB)(-|$)/i.test(locale)?'$4-$3-$1':'$4-$1-$3');
+  const match = /^(\d{4})[/.\-](\d\d?)[/.\-](\d\d?)(?:[ T](\d\d?):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?(?: ?([AP]M))?(?: ?(Z|[+-]\d\d:?\d\d))?)?$/i.exec(text);
+  if (!match) invalid();
+  const [,y,m,d,h,min,sec,digits,marker,zone] = match;
+  if (marker && +h > 12) invalid();
+  const hour = marker ? +h%12 + (marker.toUpperCase()==='PM'?12:0) : h;
+  const offset = zone?.toUpperCase().replace(/^([+-]\d\d)(\d\d)$/, '$1:$2');
+  return [null,y,m,d,hour,min,sec,digits,offset];
+}
+
+function fractionalTicks(digits) {
+  const ticks = Number(digits.slice(0,7).padEnd(7,'0'));
+  if (digits.length<=7) return ticks;
+  // Round higher-precision timestamps to the nearest 100 ns, ties to even.
+  const roundUp = digits[7]>'5' || (digits[7]==='5' && (ticks%2 || /[1-9]/.test(digits.slice(8))));
+  return roundUp ? ticks+1 : ticks;
+}
+
 function parseDate(value, spec, styles = 0, provider) {
   if (typeof value !== 'string' || value.length > 256) invalid();
   if (!Number.isInteger(styles)) invalid();
@@ -381,22 +404,13 @@ function parseDate(value, spec, styles = 0, provider) {
     invalid();
   }
   if (spec != null && (typeof spec !== 'string' || !spec)) invalid();
-  let match;
-  if (spec) match = readExact(value,spec,provider);
-  else {
-    const locale = datePattern('',provider).locale;
-    if (/^en-US$/i.test(locale) && / [ap]m$/i.test(value.trim()))
-      return parseDate(value.trim(),['G','g'],styles,provider);
-    const s = value.trim().replace(/^(\d{1,2})([/.])(\d{1,2})\2(\d{4})/,
-      /^(de|en-GB)(-|$)/i.test(locale)?'$4-$3-$1':'$4-$1-$3');
-    match = /^(\d{4})-(\d\d?)-(\d\d?)(?:[ T](\d\d?):(\d\d)(?::(\d\d)(?:\.(\d{1,7}))?)?(Z|[+-]\d\d:\d\d)?)?$/.exec(s);
-  }
-  if (!match) invalid();
+  const match = spec ? readExact(value,spec,provider) : readGeneral(value,provider);
   const [,y,m,d,h='0',min='0',sec='0',digits='',zone,weekday] = match;
-  const ticks = Number(digits.padEnd(7, '0'));
+  const ticks = fractionalTicks(digits);
   let date;
   try {
-    date = newDate(+y,+m,+d,+h,+min,+sec,Math.floor(ticks / 10000),zone ? DateTimeKind.Utc : DateTimeKind.Unspecified);
+    date = newDate(+y,+m,+d,+h,+min,+sec,Math.floor(ticks / 10000)%1000,zone ? DateTimeKind.Utc : DateTimeKind.Unspecified);
+    if (ticks===10000000) date = shift(date,10000000);
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
     invalid();

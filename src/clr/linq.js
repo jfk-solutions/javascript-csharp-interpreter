@@ -374,6 +374,7 @@ export function linq(runtime) {
           call.innerType = hints[1]?.type;
           if (key === 'Contains' || key === 'Append' || key === 'Prepend') call.argument = hints[1];
           call.seedType = hints[2]?.type;
+          if (key === 'GroupBy' || key === 'ToLookup') call.lastType = hints.at(-1)?.type;
           if (key === 'AggregateBy') call.seedBox = hints[2]?.boxedType;
           return resultOf(key,call.types?.[0] ?? sequenceElement(null,call.receiverType),hints[1]);
         }};
@@ -410,6 +411,7 @@ export function linq(runtime) {
       call.innerType = hints[0]?.type;
       if (key === 'Contains' || key === 'Append' || key === 'Prepend') call.argument = hints[0];
       call.seedType = hints[1]?.type;
+      if (key === 'GroupBy' || key === 'ToLookup') call.lastType = hints.at(-1)?.type;
       if (key === 'AggregateBy') call.seedBox = hints[1]?.boxedType;
       return resultOf(key,builtin ? call.types?.[0] ?? elementTypes.get(value) ??
         sequenceElement(value,call.receiverType) : call.element,hints[0]);
@@ -445,10 +447,23 @@ export function linq(runtime) {
       return declared ? defaultValue(declared) : null;
     }
 
+    function groupingOutput(fn,first,second) {
+      const methods = first && isType?.methodGroups?.get(fn);
+      if (methods) return isType.groupOutput(methods,second ? [first,second] : [first],isType);
+      return selectorType(fn,first,second);
+    }
+
     function grouping(eager,selector,args) {
       if (selector == null) throw error('ArgumentNullException','Missing key selector');
       if (typeof selector !== 'function') throw new TypeError('Expected key selector');
+      // Only a comparer can be null. A typed null Func still selects the
+      // projection overload and must fail before the source is enumerated.
+      if (args.length && args.at(-1) == null && (simple(context.lastType) === 'Func' ||
+          eager && context.types?.length === 3 && args.length === 1 ||
+          !eager && context.types?.length === 4 && args.length === 2))
+        throw error('ArgumentNullException','Missing grouping selector');
       const comparer = typeof args.at(-1) !== 'function' ? args.pop() : undefined;
+      if (args.includes(null)) throw error('ArgumentNullException','Missing grouping selector');
       const compare = equality(comparer,runtime);
       // Only the result selector receives two arguments (key, elements).
       const result = !eager && (args.length === 2 || typeof args[0] === 'function' && args[0].length === 2)
@@ -457,8 +472,8 @@ export function linq(runtime) {
           result !== undefined && typeof result !== 'function')
         throw new TypeError('Invalid grouping selectors');
       const project = args[0] ?? identity;
-      const keyType = context.types?.[1] ?? selectorType(selector,element);
-      const groupType = args.length ? context.types?.[2] ?? selectorType(project,element) : element;
+      const keyType = context.types?.[1] ?? groupingOutput(selector,element);
+      const groupType = args.length ? context.types?.[2] ?? groupingOutput(project,element) : element;
       const groupingType = keyType && groupType && 'IGrouping<' + keyType + ',' + groupType + '>';
       const build = canonical => group(items,selector,canonical,element,project,false,keyType,groupType);
       if (eager) {
@@ -480,11 +495,12 @@ export function linq(runtime) {
         lookups.set(lookup,{groups,find,contains,empty:Object.freeze(typed([],elementTypes.get(groups)))});
         return lookup;
       }
-      const output = result ? context.types?.[2+args.length] ?? selectorType(result,keyType) : groupingType;
+      const sequenceType = groupType && 'IEnumerable<' + groupType + '>';
+      const output = result ? context.types?.[2+args.length] ??
+        groupingOutput(result,keyType,sequenceType) : groupingType;
       return typed(query(function* (box) {
         const key = {};
-        const combine = result && typedLambda(result,{declared:keyType,box:key,output:box},
-          groupType && 'IEnumerable<' + groupType + '>');
+        const combine = result && typedLambda(result,{declared:keyType,box:key,output:box},sequenceType);
         for (const members of build(groupingKeys(compare,comparer)).values()) {
           if (combine) Object.assign(key,groupKeys.get(members));
           yield combine ? copyValue(combine(members.Key,members),output) : members;

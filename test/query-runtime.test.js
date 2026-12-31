@@ -430,6 +430,45 @@ test('GroupBy selects element and result overloads with optional comparer',async
   `),[2,'a',2,'a2','b1',3]);
 });
 
+test('null grouping selectors fail at construction, while null comparers select default equality',async ()=>{
+  assert.deepEqual(await report(`
+    int calls;
+    int Key(int n) { calls++; return n; }
+    int[] Run() {
+      var source = new[] {2,2,3};
+      int errors = 0;
+      Func<int,int> missing = null;
+      try { var q = source.GroupBy(Key, missing); }
+      catch (ArgumentNullException) { errors++; }
+      try { var q = source.ToLookup(Key, (Func<int,int>)null); }
+      catch (ArgumentNullException) { errors++; }
+      try { var q = Enumerable.GroupBy(source, Key, x => x, (Func<int,IEnumerable<int>,int>)null); }
+      catch (ArgumentNullException) { errors++; }
+      try { var q = Enumerable.ToLookup<int,int,int>(source, Key, null); }
+      catch (ArgumentNullException) { errors++; }
+      IEqualityComparer<int> comparer = null;
+      var groups = source.GroupBy(Key, x => x, comparer);
+      int before = calls;
+      var lookup = source.ToLookup(Key, comparer);
+      return new[] {errors, before, calls, lookup[2].Count(), groups.Count(), calls};
+    }
+  `),[4,0,3,2,2,6]);
+});
+
+test('empty groups retain method group element and result types without executing selectors',async ()=>{
+  assert.deepEqual(await report(`
+    int Key(int n) => n;
+    long Project(int n) => n;
+    long Result(int key, IEnumerable<int> group) => key * 100 + group.Count();
+    string[] Run() {
+      var source = new int[0];
+      var groups = source.GroupBy(Key, Result);
+      var lookup = source.ToLookup(Key, Project);
+      return new[] {groups.ToArray().GetType().Name, lookup[1].ToArray().GetType().Name};
+    }
+  `),['Int64[]','Int64[]']);
+});
+
 test('ToLookup snapshots eagerly, keeps first keys and returns typed empty groups',async ()=>{
   assert.deepEqual(await report(`
     int calls;

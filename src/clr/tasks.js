@@ -1,10 +1,10 @@
-import { Thrown,makeCancellationException,isException } from '../runtime/errors.js';
+import { Thrown,makeCancellationException,makeException,isException } from '../runtime/errors.js';
 import { preserveTask, resultBoxes, taskValue } from '../runtime/tasks.js';
 import { genericMethod, withCallContext } from '../runtime/host.js';
 import { markBox } from '../runtime/boxing.js';
 import { simple, typeArguments } from '../runtime/types.js';
 import { isReference } from '../runtime/references.js';
-import { isTimeSpan } from './system/dates.js';
+import { duration,isTimeSpan } from './system/dates.js';
 import { isDeferred, iterate } from './sequence.js';
 
 const TaskStatus = Object.freeze({
@@ -13,6 +13,7 @@ const TaskStatus = Object.freeze({
 });
 const TaskCreationOptions = Object.freeze({None:0, RunContinuationsAsynchronously:64});
 const boxes = type => ['object','dynamic'].includes(simple(type));
+const maxTimer = 2147483647;
 
 function taskItem(hints,types) {
   if (types?.[0]) return types[0];
@@ -23,7 +24,7 @@ function taskItem(hints,types) {
 
 function milliseconds(value, allowDisabled = false) {
   const ms = isTimeSpan(value) ? Math.trunc(value.TotalMilliseconds) : value;
-  if (!Number.isInteger(ms) || ms < (allowDisabled ? -1 : 0) || ms > 2147483647)
+  if (!Number.isInteger(ms) || ms < (allowDisabled ? -1 : 0) || ms > maxTimer)
     throw new RangeError('Invalid delay');
   return ms;
 }
@@ -196,7 +197,8 @@ export function threading(context) {
     });
   });
   return {
-    globals:{CancellationToken:Object.freeze({None}),Interlocked,Thread},
+    globals:{CancellationToken:Object.freeze({None}),Interlocked,Thread,
+      Timeout:Object.freeze({Infinite:-1,InfiniteTimeSpan:duration(-1)})},
     defaults:{CancellationToken:()=>None},
     classes:{CancellationTokenSource,AutoResetEvent,CancellationToken:(canceled = false) =>
       canceled ? token({canCancel:true,canceled:true}) : None},
@@ -600,15 +602,20 @@ export function tasks(context) {
     Yield: () => Promise.resolve(),
     Delay(delay,token) {
       tick();
-      const ms = milliseconds(delay);
+      const span = isTimeSpan(delay);
+      const ms = span ? Math.trunc(delay.TotalMilliseconds) : delay;
+      if (!Number.isInteger(ms) || ms < -1 || ms > (span ? 4294967294 : maxTimer))
+        throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid delay',null,
+          span ? 'delay' : 'millisecondsDelay'));
       const source = control(token);
       if (source?.canceled) return canceled(token);
       if (ms === 0) return Task.CompletedTask;
       if (timers.size >= 64) throw new RangeError('Outstanding timer limit');
       const task = new Promise((resolve,reject) => {
+        let handle;
         function release() {
-          clearTimeout(handle);
-          timers.delete(handle);
+          if (handle !== undefined) clearTimeout(handle);
+          timers.delete(release);
           source?.subscriptions?.delete(cancel);
         }
         function cancel() {
@@ -619,12 +626,19 @@ export function tasks(context) {
           reject(state.error);
           notify(state,task);
         }
-        const handle = setTimeout(() => {
-          release();
-          states.get(task).status = TaskStatus.RanToCompletion;
-          resolve();
-        },ms);
-        timers.set(handle,() => { release(); reject(new Error('Instance disposed')); });
+        // A TimeSpan delay can exceed a browser timer's signed 32-bit range.
+        // Keep one registration for all slices, or none on the host for -1.
+        function schedule(remaining) {
+          const slice = Math.min(remaining,maxTimer);
+          handle = setTimeout(() => {
+            if (remaining > slice) return schedule(remaining-slice);
+            release();
+            states.get(task).status = TaskStatus.RanToCompletion;
+            resolve();
+          },slice);
+        }
+        if (ms !== -1) schedule(ms);
+        timers.set(release,() => { release(); reject(new Error('Instance disposed')); });
         source?.subscriptions?.add(cancel);
       });
       track(task);
