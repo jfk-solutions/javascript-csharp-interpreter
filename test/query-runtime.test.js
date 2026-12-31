@@ -618,3 +618,43 @@ test('set operators charge both inputs to the step limit and stream the first un
       assert.throws(()=>instance.invoke(name),/Step limit/);
   } finally { instance.dispose(); }
 });
+
+test('group joins retain projected element defaults and enumerate the inner query only once per pass',async ()=>{
+  assert.deepEqual(await report(`
+    int calls;
+    int Visit(int value) { calls++; return value+1; }
+    object Run() {
+      var source = new[] {1,2,4};
+      var inner = from v in source let d=Visit(v) select d;
+      var q = from x in source let key=x
+              join y in inner on key equals y into g
+              from y in g.DefaultIfEmpty()
+              orderby y select y;
+      int before = calls;
+      var first = q.ToArray();
+      int after = calls;
+      source[1] = 3;
+      var second = q.ToArray();
+      return new object[] { before,first,after,second,calls };
+    }
+  `),[0,[0,0,2],3,[0,0,4],6]);
+});
+
+test('grouped projections and continuations retain declared defaults after filtering all values',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      var rows = new[] {1,2,4};
+      var filtered = from x in rows let y=x*3 select y into z where z>90 select z;
+      var groups = from n in rows let z=n+1 group z by 1 into g
+                   select g.Where(n => n>99).DefaultIfEmpty().Single();
+      var projected = new[]{new { V=1 }}.Select(n=>n.V);
+      var outer = from x in rows join y in projected on x equals y into g
+                  from y in g.DefaultIfEmpty() select y;
+      var nullable = from x in rows join y in new int?[]{ 1,null,4 }
+                     on x equals y into g from y in g.DefaultIfEmpty() select y ?? -1;
+      return new object[] { filtered.DefaultIfEmpty().Single(),filtered.FirstOrDefault(),
+        filtered.LastOrDefault(),filtered.SingleOrDefault(),filtered.ElementAtOrDefault(8),
+        filtered.DefaultIfEmpty(9).Single(),groups.Single(),outer.ToArray(),nullable.ToArray() };
+    }
+  `),[0,0,0,0,0,9,0,[1,0,0],[1,-1,4]]);
+});

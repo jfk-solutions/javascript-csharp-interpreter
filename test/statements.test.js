@@ -6,6 +6,67 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('using accepts overloaded multiplication and a query returning a disposable resource', () => {
+  const released = [];
+  const instance = new CSharpInterpreter({globals:{Log:n=>released.push(n)}}).create(`
+    using System;
+    class Sample {
+      void Run() {
+        var maker = new Maker();
+        int n = 2;
+        using (maker * n) Log(0);
+        using (maker * n + 4) {}
+        using (from x in maker select x + 1) {}
+      }
+    }
+    class Maker {
+      public static Lease operator *(Maker x, int n) => new Lease(n);
+      public Lease Select(Func<int,int> selector) => new Lease(selector(6));
+    }
+    class Lease : IDisposable {
+      int id;
+      public Lease(int x) { id = x; }
+      public static Lease operator +(Lease x, int n) => new Lease(x.id + n);
+      public void Dispose() => Log(id);
+    }`, 'Sample');
+  instance.invoke('Run');
+  assert.deepEqual(released,[0,2,6,7]);
+});
+
+test('collection expression statements and adjacent attributed local functions are distinct', () => {
+  const unit = new CSharpInterpreter().parse(`
+    class Sample {
+      void Run(int x, int[] items) {
+        [x + 1, ..items].Apply();
+        [1,2][0]++;
+        [x switch { _ => 1 }].Apply();
+        [A(new int[] {1,2})][B] static (int, int) Pair() => (1,2);
+      }
+    }`);
+  const [spread, index, mapped, pair] = unit.classes[0].methods[0].body.items;
+  assert.equal(spread.expr.callee.target.items[1].op,'..');
+  assert.equal(index.expr.arg.target.kind,'array');
+  assert.equal(mapped.expr.callee.target.items[0].kind,'switch');
+  assert.equal(pair.kind,'function');
+  assert.deepEqual(pair.attributes.map(a=>a.name),['A','B']);
+});
+
+test('using keeps pointer declarations distinct from multiplication and dereference expressions', () => {
+  const unit = new CSharpInterpreter().parse(`
+    class Sample {
+      unsafe void Run() {
+        using (int* ptr = source) {}
+        using (enabled ? *ptr : other) {}
+        using (from int x in items select x + 1) {}
+      }
+    }`);
+  const [declaration, conditional, query] = unit.classes[0].methods[0].body.items;
+  assert.equal(declaration.resource.type,'int*');
+  assert.equal(conditional.resource.expr.yes.op,'*');
+  assert.equal(query.resource.expr.callee.name,'Select');
+  assert.equal(query.resource.expr.callee.target.callee.name,'Cast');
+});
+
 test('switch guards distinguish a constant named var from a designation named @when', () => {
   const instance = script(`
     int Guard(int x, bool enabled) {

@@ -465,9 +465,11 @@ Lambda calls evaluate arguments in source order. The declared delegate supplies 
 
 The parser keeps the ordered parameter names in `generic`. When a type or method declares variance or generic parameter attributes, `genericParameters` also provides each parameter's name, attributes and variance. Lambda nodes distinguish `delegate { }` from `delegate() { }` with `omittedParameters`.
 
+Generic calls can infer delegate results from script method groups and calls inside lambdas. For example, given `string Label(int n)` and `R Map<T,R>(T value, Func<T,R> f)`, both `Map(3, Label)` and `Map(3, n => Label(n))` infer `string`. The interpreter inspects signatures without invoking the projection during inference. The [inference fixtures](test/parity/LambdaInference.cs) include overloaded methods, chained projections and common string and math operations. Calls with `ref` or `out` arguments inside a lambda may still require explicit type arguments.
+
 ### XML data
 
-`XmlSerializer.Deserialize` uses the declared script type and its public writable members. It supports nested data objects, scalar fields and repeated `[XmlElement]` entries in arrays or `List<T>`. Load `System.Collections.Generic` to use lists. The serializer invokes script constructors and setters under the execution budget. It rejects DTDs, dynamic `xsi:type` selection, paths and foreign readers.
+`XmlSerializer.Deserialize` uses the declared script type and its public writable members. It supports nested data objects, scalar fields and repeated `[XmlElement]` entries in arrays or `List<T>`. Use `[XmlArray("Items"), XmlArrayItem("Item")]` for a wrapper containing repeated elements of the declared item type. Load `System.Collections.Generic` to use lists. The serializer invokes script constructors and setters under the execution budget. It rejects DTDs, dynamic `xsi:type` selection, paths and foreign readers.
 
 ```js
 import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
@@ -497,6 +499,8 @@ try {
 ### Read-only virtual files
 
 Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs. The interpreter captures the iterable once. Each session gets its own index, released on disposal. There is no operating system fallback.
+
+Use `File.ReadLines` to enumerate lines lazily or `File.ReadAllLines` for a string array. `File.ReadAllBytes` returns a fresh UTF-8 byte array. `File.OpenRead` and `FileInfo.OpenRead` open independent read-only streams. All five operations require mounted text content.
 
 ```js
 import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';

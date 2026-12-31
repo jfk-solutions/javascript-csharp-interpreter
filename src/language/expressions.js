@@ -16,7 +16,7 @@ const literal = value => ({kind:'literal', value});
 // method group or generic name from a sequence of relational operators.
 const genericFollowers = new Set([
   '', '(', ')', '[', ']', '}', ':', ';', ',', '.', '?.', '?', '==', '!=', '|', '^',
-  '&', '&&', '||', '??', '..', '=>', 'is', 'as', 'switch', 'with',
+  '&', '&&', '||', '??', '..', '=>', 'is', 'as', 'switch', '<', '<=', '>=',
 ]);
 
 export function expressions(p) {
@@ -257,7 +257,10 @@ export function expressions(p) {
       values.push(name);
     } while (take(','));
     expect('>');
-    return definite || genericFollowers.has(peek()) || queryKeyword(p) ? values : null;
+    // In Compare(a < b, c > with), "with" names a value. Only a
+    // following initializer makes it the start of a with-expression.
+    const withInitializer = peek() === 'with' && peek(1) === '{';
+    return definite || genericFollowers.has(peek()) || withInitializer || queryKeyword(p) ? values : null;
   }
   function castType(inPattern = false) {
     const first = peek();

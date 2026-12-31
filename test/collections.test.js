@@ -4,6 +4,23 @@ import { library, loadNamespaces } from '../src/clr/index.js';
 import { CSharpInterpreter, createReference } from '../src/index.js';
 
 const tick = () => {};
+
+test('boxed DayOfWeek keys from constants and calendars stay distinct from int', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Probe {
+      public string Run() {
+        var days = new Dictionary<object,string>();
+        days.Add(0, "zero");
+        days.Add(DayOfWeek.Sunday, "sun");
+        return days[0] + days[new DateTime(2023,1,1).DayOfWeek] +
+          days[new DateOnly(2023,1,1).DayOfWeek];
+      }
+    }`, 'Probe');
+  try { assert.equal(instance.invoke('Run'), 'zerosunsun'); }
+  finally { instance.dispose(); }
+});
 const imports = ['System.Collections.Generic', 'System.Linq', 'System.Text'];
 const modules = await loadNamespaces({usings: imports.map(name => ({ name }))}, '');
 const runtime = library({ tick, isType: (value, type) => typeof value === type }, modules);
@@ -704,6 +721,50 @@ test('boxed set equality honors custom comparers and iteration is bounded', asyn
   assert.equal(instance.invoke('Custom'), true);
   assert.equal(instance.invoke('Changed'), true);
   assert.throws(() => instance.invoke('Scan',Array(400).fill(1)), /Step limit/);
+});
+
+test('Dictionary TryGetValue and Remove infer the declared out type on hits and misses', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Example {
+      string Pick(int n) => "I";
+      string Pick(long n) => "L";
+      string Pick(object n) => "O";
+      string Run() {
+        var typed = new Dictionary<object,long> { {1L,42L} };
+        if (!typed.TryGetValue(1L,out var x) || !typed.Remove(1L,out var y)) return "missing";
+        if (typed.TryGetValue(1L,out var a) || typed.Remove(1L,out var b)) return "stale";
+        var boxes = new Dictionary<object,object> { {1,42L} };
+        if (!boxes.TryGetValue(1,out var z) || !boxes.Remove(1,out var w)) return "boxed";
+        if (boxes.Remove(1,out var absent) || absent != null) return "default";
+        return Pick(x) + Pick(y) + Pick(a) + Pick(b) + Pick(z) + Pick(w) + Pick(absent)
+          + "/" + z.GetType().Name + "/" + w.GetType().Name + "/" + (a + b);
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 'LLLLOOO/Int64/Int64/0');
+});
+
+test('Dictionary preserves boxed keys supplied by pair constructors and rejects null keys', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Example {
+      string Run() {
+        object two = 2L;
+        var d = new Dictionary<object,object>(new[] {
+          KeyValuePair.Create<object,object>(two, 3U),
+          new KeyValuePair<object,object>(2, 3L)
+        });
+        if (d[2L] is not uint || d[2] is not long) return "types";
+        int failures = 0;
+        try { d.ContainsKey(null); } catch (ArgumentNullException) { failures++; }
+        try { d.Remove(null); } catch (ArgumentNullException) { failures++; }
+        try { d.Remove(null, out var unused); } catch (ArgumentNullException) { failures++; }
+        try { d.TryGetValue(null, out var other); } catch (ArgumentNullException) { failures++; }
+        return $"{failures}/{d.Count}";
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), '4/2');
 });
 
 test('Dictionary<object,T> distinguishes equal-valued boxed keys in indexers and methods', async () => {

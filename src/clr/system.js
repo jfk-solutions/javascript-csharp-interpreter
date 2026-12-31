@@ -1,4 +1,4 @@
-import { DateOnly, TimeOnly, newDateOnly, newTimeOnly, isTimeOnly } from './system/calendar.js';
+import { DateOnly, TimeOnly, newDateOnly, newTimeOnly, isTimeOnly, isDateOnly } from './system/calendar.js';
 import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
   dateMember, newDate, temporalBinary, formatDate, isTimeSpan } from './system/dates.js';
 import { numbers, numericConstant, numericResult, math, bitConverter, conversions,
@@ -110,6 +110,10 @@ function member(value, key, tick, receiverType, newLine) {
 }
 
 function objectMember(value,key,receiverType) {
+  if (value === types.DayOfWeek && Object.hasOwn(value,key))
+    return {type:'DayOfWeek',get:()=>value[key]};
+  if (key === 'DayOfWeek' && (value instanceof Date || isDateOnly(value)))
+    return {type:'DayOfWeek',get:()=>value instanceof Date ? dateMember(value,key) : value[key]};
   if (value === Guid || receiverType && guidType(receiverType)) return guidMember(value,key);
   if (isDecimal(value)) return decimalMember(value,key);
   if (value === MidpointRounding && Object.hasOwn(value,key))

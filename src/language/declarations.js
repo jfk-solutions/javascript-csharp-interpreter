@@ -297,11 +297,15 @@ export function declarations(p) {
       // Properties are declared on the extended type. Registering them as
       // fields on the helper class would conflate same-named static properties.
       const indices = field.parameters ?? [];
-      const accessor = {static:field.static,generic:[],modifiers:field.modifiers,attributes:field.attributes};
-      if (hasGet) addMethod({...accessor,name:'get_' + field.name,result:field.type,body:field.get ?? null,
+      const accessor = key => ({static:field.static,generic:[],modifiers:field.modifiers,
+        attributes:[...field.attributes,...(field.accessors?.[key]?.attributes ?? [])]});
+      if (hasGet) addMethod({...accessor('get'),name:'get_' + field.name,result:field.type,body:field.get ?? null,
         refReturn:field.refReturn,readonlyReturn:field.readonlyReturn,parameters:indices});
-      if (hasSet) addMethod({...accessor,name:'set_' + field.name,result:'void',body:field.set ?? null,
-        parameters:[...indices,{name:'value',type:field.type}]});
+      if (hasSet) {
+        const attrs = field.accessors?.set?.attributes.filter(a=>a.target === 'param') ?? [];
+        addMethod({...accessor('set'),name:'set_' + field.name,result:'void',body:field.set ?? null,
+          parameters:[...indices,{name:'value',type:field.type,attributes:attrs}]});
+      }
     }
     leave();
   }
@@ -611,14 +615,35 @@ function uniqueConstraints(clauses) {
   return Array.from(grouped,([parameter,types])=>({parameter,types:[...types]}));
 }
 
-function combineMembers(members, implemented) {
+function mergeAttributes(target,source) {
+  if (source.attributes?.length)
+    target.attributes = [...source.attributes,...(target.attributes ?? [])];
+}
+
+function combineMembers(members, hasBody) {
   if (!members.some(m => m.partial)) return members;
+  // An extern declaration is the implementing part even without a body.
+  const implemented = m => hasBody(m) || m.modifiers?.includes('extern');
   const signature = m => JSON.stringify([m.name,m.generic?.length,m.parameters?.map(p => [p.type,p.modifier])]);
-  const definitions = new Map(members.filter(m => m.partial && implemented(m)).map(m=>[signature(m),m]));
+  const implementations = new Map(members.filter(m => m.partial && implemented(m)).map(m=>[signature(m),m]));
   return members.filter(member=>{
     if (!member.partial || implemented(member)) return true;
-    const implementation = definitions.get(signature(member));
+    const implementation = implementations.get(signature(member));
     if (!implementation) return true;
+    mergeAttributes(implementation,member);
+    for (const [key,accessor] of Object.entries(member.accessors ?? {})) {
+      // An expression-bodied property has a getter without an accessor list.
+      if (!accessor.attributes.length) continue;
+      const accessors = implementation.accessors ??= {};
+      mergeAttributes(accessors[key] ??= {modifiers:[]},accessor);
+    }
+    // The defining declaration controls optional arguments. Keep the
+    // implementing parameter names for references inside its body.
+    member.parameters?.forEach((parameter,i)=>{
+      const target = implementation.parameters[i];
+      target.init = parameter.init;
+      mergeAttributes(target,parameter);
+    });
     mergeParameterDetails(implementation,member,true);
     if (member.constraints?.length)
       implementation.constraints = uniqueConstraints([...member.constraints,...implementation.constraints]);

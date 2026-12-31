@@ -18,7 +18,7 @@ object[] fixtures = [
     new GenericConstraints(), new StructValues(), new ExtensionMembers(), new ConditionalOperators(),
     new NullableOperators(), new QueryExpressions(), new Tuples(), new References(), new Deconstruction(),
     new Dispatch(), new Patterns(), new Boxing(), new HotLoops(), new OverloadSelection(), new IndexersAndKeys(),
-    new NaturalLambdas()
+    new NaturalLambdas(), new LambdaInference()
 ];
 foreach (object fixture in fixtures)
 {

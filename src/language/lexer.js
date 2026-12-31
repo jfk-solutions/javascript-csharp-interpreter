@@ -7,7 +7,8 @@ const number = /(?:0[xX](?:_*[\da-fA-F])+|0[bB](?:_*[01])+)(?:[uU][lL]?|[lL][uU]
 // Leave right-angle brackets separate so that nested generic arguments work.
 // In flag?.5:0 and flag?..end:other, the dot begins the next operand.
 const operator = />>>=|>>=|<<=|\?\?=|=>|->|::|\.\.|\?\?|\?\.(?![.\d])|&&|\|\||\+\+|--|[+*/%!=<>&|^-]=|[{}()[\].;,?:+*/%!=<>&|^~-]/y;
-const directive = /#[\p{Zs}\t\v\f\u001a\ufeff]*([a-z]+)(?![_\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]|\\[uU])([^\r\n\u0085\u2028\u2029]*)/uy;
+const directive = /#[\p{Zs}\t\v\f\u001a\ufeff]*([a-z]+)([^\r\n\u0085\u2028\u2029]*)/uy;
+const identifierPart = /[_\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]/u;
 // In directive arguments Roslyn gives these words their own tokens. Check
 // the source spelling before decoding escapes or dropping format characters.
 const directiveKeywords = new Set([
@@ -122,7 +123,10 @@ export function tokenize(source, predefined = []) {
       }
       directive.lastIndex = index;
       const line = directive.exec(source);
-      if (!line) invalid('Invalid directive', index);
+      // Check one UTF-16 code unit as Roslyn does. A supplementary letter
+      // after #region starts its title, whereas a BMP letter extends the name.
+      if (!line || identifierPart.test(line[2].charAt(0)) || /^\\[uU]/.test(line[2]))
+        invalid('Invalid directive', index);
       const command = line[1], rest = line[2].replaceAll('\u001a', ' ');
       const arg = trimCodeEnd(rest.split('//', 1)[0].trimStart());
       const end = index + line[0].length;

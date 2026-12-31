@@ -2,7 +2,7 @@ import {convert, simple, typeArguments, typePath} from './types.js';
 import {canonical,delegateSignature,lambdaOutput,nullableSyntax,projection,scalarType,widening} from './generics.js';
 import {scriptAssignable} from './assignability.js';
 import {markBox} from './boxing.js';
-import {isReference} from './references.js';
+import {inferOutType,isReference} from './references.js';
 import {Thrown,makeException} from './errors.js';
 
 export const blocked = new Set(['constructor','prototype','__proto__','caller','callee','arguments']);
@@ -13,7 +13,8 @@ export function scope(parent,receiver = parent?.receiver) {
     referenceResult:parent?.referenceResult,yields:parent?.yields,checked:parent?.checked};
 }
 export function cell(value,type,convertValue = convert) {
-  return {type,get:()=>value,set:(v,sourceType)=>{ value = convertValue(v,type,'implicit',false,sourceType); }};
+  const ref = {type,get:()=>value,set:(v,sourceType)=>{ value = convertValue(v,ref.type,'implicit',false,sourceType); }};
+  return ref;
 }
 
 // Each alias captures a location, even when its source is itself a ref
@@ -180,7 +181,7 @@ function argumentType(value,declared,scriptType,isType) {
 
 // Explicit lambda parameters and explicit return types require identity,
 // unlike the implicit conversions permitted for values returned by the body.
-function lambdaRank(lambda,signature,isType) {
+function lambdaRank(lambda,signature,isType,owner) {
   const {args,result,modifiers} = signature;
   if (lambda.omittedParameters) {
     if (modifiers?.includes('out')) return;
@@ -191,7 +192,7 @@ function lambdaRank(lambda,signature,isType) {
     const mode = lambda.modifiers?.[i] ?? null;
     if (!lambda.omittedParameters && mode !== (modifiers?.[i] ?? null) && mode !== 'params') return;
   }
-  const output = lambdaOutput(lambda,args,isType.tick);
+  const output = lambdaOutput(lambda,args,isType.tick,owner,isType);
   if (!output) return 1;
   const source = bindingType(output), target = bindingType(result);
   if (source === target) return 0;
@@ -345,7 +346,7 @@ export function candidate(method,args,names,isType,scriptType) {
     if (byRef && source && (source !== type || nullableSource !== nullableTarget)) return;
     const definition = byRef ? undefined : referenceDeclaration(target,isType,method.lexical);
     const signature = !byRef && hint?.lambda && delegateSignature(target,isType.lookupType,method.lexical);
-    let rank = byRef ? 0 : signature ? lambdaRank(hint.lambda,signature,isType)
+    let rank = byRef ? 0 : signature ? lambdaRank(hint.lambda,signature,isType,hint.lambdaOwner)
       : conversion(value,source,target,type,isType,hint,nullableSource,nullableTarget,definition);
     if (rank == null) {
       if (signature) return;
@@ -481,6 +482,7 @@ export function bind(locals,selection,evaluate,define = declare) {
     const {name,type,init,modifier,readonly} = method.parameters[i];
     const value = supplied.has(i) ? values[i] : evaluate(init,locals,type);
     if (isReference(value)) {
+      if (modifier === 'out') inferOutType(value,type);
       locals.bindings.set(name,aliasCell(type,value,readonly || modifier === 'in',define.copyValue));
     } else {
       const element = selection.expanded && modifier === 'params' && define !== declare ? elementType(type) : undefined;

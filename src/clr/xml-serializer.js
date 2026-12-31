@@ -3,6 +3,12 @@ import { decimalText, isDecimal } from '../decimal.js';
 import { xml } from './xml.js';
 import { isStringWriter } from './string-writer.js';
 import { deserializeXml } from './xml-deserialize.js';
+import { simple } from '../runtime/types.js';
+
+const itemNames = new Map(Object.entries({
+  bool:'boolean', byte:'unsignedByte', sbyte:'byte', ushort:'unsignedShort',
+  uint:'unsignedInt', ulong:'unsignedLong', DateTime:'dateTime', Guid:'guid'
+}));
 
 function invalid(Message) {
   throw new Thrown({Name:'InvalidOperationException',Message});
@@ -23,21 +29,57 @@ export function xmlSerializer(context) {
 
   // Read only literal names from the declaration, never execute attribute arguments.
   function attribute(node,key) {
-    return node.attributes?.find(a=>{
+    let result;
+    for (const a of node.attributes ?? []) {
       tick();
       const name = a.name.split('.').at(-1);
-      return name === key || name === key+'Attribute';
-    });
+      if (name !== key && name !== key+'Attribute') continue;
+      if (result) invalid('Multiple XML mappings for '+key+' are unsupported');
+      result = a;
+    }
+    return result;
   }
-  function xmlName(annotation,fallback) {
+  function xmlName(annotation,fallback,itemType) {
     if (!annotation?.args.length) return fallback;
-    let [arg] = annotation.args;
+    let args = annotation.args;
+    // A literal typeof(T) may repeat the declared item type, but cannot
+    // select a different constructor or enable polymorphic binding.
+    if (itemType) {
+      let specified = false;
+      args = args.filter(arg=>{
+        const type = arg.kind === 'assign' && arg.op === '=' && arg.left.kind === 'name' && arg.left.name === 'Type'
+          ? arg.right : arg;
+        if (type.kind !== 'typeof') return true;
+        if (specified || type.name !== itemType.replace(/\?$/,'')) invalid('Unsupported XML item type');
+        specified = true;
+        return false;
+      });
+      if (!args.length) return fallback;
+    }
+    let [arg] = args;
     const nameKey = /XmlAttribute(?:Attribute)?$/.test(annotation.name) ? 'AttributeName' : 'ElementName';
     if (arg.kind === 'assign' && arg.op === '=' && arg.left.kind === 'name' && arg.left.name === nameKey)
       arg = arg.right;
-    if (annotation.args.length !== 1 || arg.kind !== 'literal' || typeof arg.value !== 'string')
+    if (args.length !== 1 || arg.kind !== 'literal' || typeof arg.value !== 'string')
       invalid('Expected one literal XML name');
     return arg.value || fallback;
+  }
+  function collectionShape(field,wrapper,item,element) {
+    const type = field.type.replace(/\?$/,'');
+    const array = type.endsWith('[]');
+    const itemType = array ? type.slice(0,-2) : /^(?:System\.Collections\.Generic\.)?List<(.+)>$/.exec(type)?.[1];
+    if (!itemType) {
+      if (wrapper || item) invalid('XML array annotations require an array or List<T>');
+      return;
+    }
+    if (/[<>\[\]]/.test(itemType)) invalid('Nested XML collection types are unsupported');
+    // Plain byte[] uses a base64 encoding in .NET. It cannot be treated as
+    // a sequence of numeric elements without explicit collection annotations.
+    const short = simple(itemType);
+    if (array && short === 'byte' && !wrapper && !item && !element)
+      invalid('An XML byte array requires a collection annotation');
+    return {type,array,itemType,wrapped:!element,
+      itemName:xmlName(item,itemNames.get(short) ?? short,itemType)};
   }
   function schema(cls) {
     if (schemas.has(cls)) return schemas.get(cls);
@@ -56,10 +98,12 @@ export function xmlSerializer(context) {
         if (attribute(field,'XmlIgnore')) continue;
         const attr = attribute(field,'XmlAttribute'), text = attribute(field,'XmlText');
         const element = attribute(field,'XmlElement');
-        if (Number(!!attr)+Number(!!text)+Number(!!element) > 1) invalid('Conflicting XML annotations');
+        const wrapper = attribute(field,'XmlArray'), item = attribute(field,'XmlArrayItem');
+        if ([attr,text,element,wrapper || item].filter(Boolean).length > 1) invalid('Conflicting XML annotations');
+        const collection = collectionShape(field,wrapper,item,element);
         const setter = field.accessors?.set;
         const writable = !field.accessors || setter && !setter.modifiers.some(m=>['private','protected','internal'].includes(m));
-        fields.set(field.name,{key:field.name,name:xmlName(attr ?? element,field.name),attr,text,element,
+        fields.set(field.name,{key:field.name,name:xmlName(attr ?? element ?? wrapper,field.name),attr,text,collection,
           type:field.type,owner,writable});
       }
     }
@@ -92,13 +136,17 @@ export function xmlSerializer(context) {
         if (data == null) continue;
         if (field.attr) node.Add(XAttribute(charge(field.name),charge(scalar(data))));
         else if (field.text) node.Add(charge(scalar(data)));
-        else if (Array.isArray(data)) {
-          if (!field.element) invalid('XML collections require XmlElement');
+        else if (field.collection) {
+          if (!Array.isArray(data)) invalid('Expected XML array data');
+          const {wrapped,itemName} = field.collection;
+          if (wrapped && --nodes < 0) throw new RangeError('XML object graph limit exceeded');
+          const parent = wrapped ? XElement(charge(field.name)) : node;
+          if (wrapped) node.Add(parent);
           for (let i=0;i<data.length;i++) {
             tick();
             const entry = Object.getOwnPropertyDescriptor(data,i);
             if (!entry || !Object.hasOwn(entry,'value')) invalid('Expected XML array data');
-            if (entry.value != null) node.Add(visit(field.name,entry.value));
+            if (entry.value != null) parent.Add(visit(wrapped ? itemName : field.name,entry.value));
           }
         } else node.Add(visit(field.name,data));
       }

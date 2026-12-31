@@ -46,7 +46,7 @@ export function linqOperator(key,{
     if (found) return result;
     if (!allowDefault) invalid(filtered ? 'Sequence contains no matching element' : 'Sequence contains no elements');
     const fallbackIndex = filtered ? 1 : 0;
-    return args.length > fallbackIndex ? copyValue(args[fallbackIndex], element) : fallbackValue();
+    return args.length > fallbackIndex ? copyValue(args[fallbackIndex], element) : fallbackValue(box);
   }
 
   function Aggregate(...args) {

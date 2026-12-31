@@ -1,6 +1,14 @@
 // Only interpreter-created cells have this brand. A host value with a matching
 // shape, global symbol or throwing accessor must never be treated as a cell.
 const references = new WeakSet();
+const inferredOutputs = new WeakMap();
+
+// The formal out parameter determines the local's type. A value assigned
+// inside a method can have a narrower type, or be null on a lookup miss.
+export function inferOutType(reference, type) {
+  const location = inferredOutputs.get(reference);
+  if (location?.type === 'var' && type && type !== 'var') location.type = type;
+}
 
 export function isReference(value) {
   return references.has(value);
@@ -28,12 +36,14 @@ export function referenceArgument(type, modifier, read, write, signal, location)
     set(value,sourceType,boxedType) {
       check();
       write(value,sourceType,boxedType);
-      if (location && (type === 'object' || type === 'dynamic' || type === 'System.Object'))
+      const declared = type === 'var' ? location?.type : type;
+      if (location && (declared === 'object' || declared === 'dynamic' || declared === 'System.Object'))
         location.boxedType = boxedType ?? sourceType;
       assigned = true;
     }
   });
   const reference = Object.freeze(Object.create(methods));
   references.add(reference);
+  if (modifier === 'out' && type === 'var' && location) inferredOutputs.set(reference,location);
   return reference;
 }

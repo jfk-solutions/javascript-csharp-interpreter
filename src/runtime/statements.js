@@ -443,5 +443,5 @@ export function statements(p) {
     return step.value;
   }
 
-  return {statement, execute, bind, localFunction, acquire, dispose, iterable, iterationScopes,prepareDeconstruction:prepare};
+  return {statement, execute, bind, localFunction, acquire, dispose, iterable, iterationScopes,selectCatch,prepareDeconstruction:prepare};
 }

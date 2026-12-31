@@ -11,6 +11,8 @@ import { asyncBody } from './async.js';
 import { iteratorBody } from './iterator.js';
 import { expressions } from './expressions.js';
 import { typedLambda } from './lambdas.js';
+import { lambdaCall,groupOutput } from './lambda-calls.js';
+import { lambdaClr } from '../clr/lambda-clr.js';
 import { statements } from './statements.js';
 import { simple, defaultValue as primitiveDefault, convert, primitiveMatch, typeArguments } from './types.js';
 import { blocked, own, read, scope, cell, aliasCell, declare, hostReference, select, bind } from './bindings.js';
@@ -249,10 +251,15 @@ export function createSession(unit,options,extra,perEntry=true) {
   }
   function resolveMethod(method,args,names,types,owner,receiverArgs) {
     if (types?.length && method.generic?.length!==types.length) return;
-    const closed = generic.method(method,types,args,names,p.scriptType,lookupType,receiverArgs,owner);
+    const closed = generic.method(method,types,args,names,p.scriptType,lookupType,receiverArgs,owner,isType);
     if (closed && satisfiesConstraints(closed,owner,lookupType,tick)) return closed;
   }
   p.resolveMethod = resolveMethod;
+  isType.resolveMethod = resolveMethod;
+  isType.lambdaCall = lambdaCall;
+  isType.groupOutput = groupOutput;
+  isType.methodGroups = new WeakMap();
+  isType.lambdaClr = lambdaClr;
   const dispatch = dispatchTable(p,lookupType);
   const extension = extensions(unit.classes,p,callback,(selection,result)=>
     run(()=>execute(staticObject(selection.owner),selection,result)),fullName,imports);
@@ -356,6 +363,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       });
       const arity = methods[0].params.length;
       cache.set(key,callback(callGroup,methods.every(m=>m.params.length === arity) ? arity : undefined));
+      isType.methodGroups.set(cache.get(key),levels);
     }
     return read(cache.get(key));
   }
@@ -685,7 +693,8 @@ export function createSession(unit,options,extra,perEntry=true) {
     const key = simple(expand(name,owner));
     if (own(factories,key)) return hostCall(host.bind(factories[key],factories),args,typeArguments(name));
     if (own(clr.classes,key)) {
-      const value = hostCall(clr.classes[key],args,typeArguments(name));
+      const types = typeArguments(name);
+      const value = hostCall(clr.classes[key],args,types,{types});
       if (value && typeof value === 'object' && !runtimeTypes.has(value))
         runtimeTypes.set(value,[name,key]);
       return value;

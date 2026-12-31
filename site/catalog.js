@@ -345,7 +345,7 @@ export const catalog = [
     description:'Read and write memory buffers. File and directory queries use a read-only tree supplied by the host through virtualFiles. No operating system access.',
     types:[
       type('MemoryStream','CanRead CanSeek CanWrite Capacity Length Position GetBuffer ToArray Seek SetLength Read ReadAsync ReadByte Write WriteAsync WriteByte WriteTo CopyTo CopyToAsync Flush FlushAsync Close Dispose DisposeAsync','Up to 1 MiB. Byte array constructors use fixed-size backing storage.'),
-      type('File','Exists ReadAllText','Only supplied text can be read. A name alone grants no content access.'),
+      type('File','Exists ReadAllText ReadAllBytes ReadAllLines ReadLines OpenRead','Only supplied text can be read. A name alone grants no content access.'),
       type('FileStream','Name CanRead CanSeek CanWrite Length Position Seek Read ReadByte ReadAsync CopyTo CopyToAsync Flush FlushAsync Close Dispose DisposeAsync','Only FileMode.Open with FileAccess.Read on mounted text. UTF-8 bytes with an independent cursor.'),
       type('FileMode','CreateNew Create Open OpenOrCreate Truncate Append','Only Open is accepted.'),
       type('FileAccess','Read Write ReadWrite','Only Read is accepted.'),
@@ -356,7 +356,7 @@ export const catalog = [
       type('Directory','Exists CreateDirectory GetCurrentDirectory GetParent GetFiles EnumerateFiles GetDirectories','CreateDirectory returns existing directories. Creating a new one throws UnauthorizedAccessException.'),
       type('FileSystemInfo','FullName Name Exists Extension Attributes ToString'),
       type('DirectoryInfo','FullName Name Exists Extension Attributes Parent GetFileSystemInfos GetFiles GetDirectories ToString'),
-      type('FileInfo','FullName Name Exists Extension Attributes Directory DirectoryName Length ToString'),
+      type('FileInfo','FullName Name Exists Extension Attributes Directory DirectoryName Length OpenRead ToString'),
       type('FileAttributes','ReadOnly Hidden System Directory Archive Normal ReparsePoint HasFlag'),
       type('SeekOrigin','Begin Current End'),
       type('BinaryReader','BaseStream PeekChar Read ReadByte ReadSByte ReadBytes ReadBoolean ReadInt16 ReadUInt16 ReadInt32 ReadUInt32 ReadInt64 ReadUInt64 ReadSingle ReadDouble ReadDecimal ReadChar ReadString Read7BitEncodedInt Read7BitEncodedInt64 Close Dispose'),
@@ -372,7 +372,7 @@ export const catalog = [
   },
   {
     name:'System.Xml.Serialization',
-    description:'Read script objects from local text readers and write XML to a StringWriter. Supports nested objects, attributes and repeated elements.',
+    description:'Read script objects from local text readers and write XML to a StringWriter. Supports nested objects, attributes, repeated elements and arrays with custom wrapper and item names.',
     types:[type('XmlSerializer','Serialize Deserialize','Requires a declared script type. Dynamic XML type selection and DTDs are disabled.')],
   },
   {

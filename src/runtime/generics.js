@@ -121,10 +121,10 @@ export function delegateSignature(type,lookupType,owner) {
 
 // Infer only from syntax and parameter types. Never execute a lambda, a host
 // getter or an arbitrary conversion to decide which overload to invoke.
-function expressionType(node,params,tick) {
+function expressionType(node,params,tick,scope,isType) {
   if (!node) return;
   tick();
-  const read = child=>expressionType(child,params,tick);
+  const read = child=>expressionType(child,params,tick,scope,isType);
   switch (node.kind) {
     case 'literal': return node.numericType ?? scalarType(node.value);
     case 'interpolate': return 'string';
@@ -158,9 +158,12 @@ function expressionType(node,params,tick) {
           dictionaries.has(simple(owner)))) return 'int';
       break;
     }
-    case 'call':
+    case 'call': {
+      const result = isType?.lambdaCall?.(node,read,scope,isType);
+      if (result) return result;
       if (node.callee?.kind === 'member' && node.callee.name === 'ToString') return 'string';
       break;
+    }
     case 'binary': {
       if (['==','!=','<','>','<=','>=','&&','||'].includes(node.op)) return 'bool';
       const left = read(node.left), right = read(node.right);
@@ -173,7 +176,7 @@ function expressionType(node,params,tick) {
   }
 }
 
-export function lambdaOutput(lambda,args,tick) {
+export function lambdaOutput(lambda,args,tick,owner,isType) {
   if (lambda.result) return canonical(lambda.result);
   const inputs = new Map(lambda.params.map((name,i)=>[name,lambda.types?.[i] ?? args[i]]));
   const results = new Set();
@@ -188,10 +191,10 @@ export function lambdaOutput(lambda,args,tick) {
       }
       case 'if': visit(node.yes,scope); visit(node.no,scope); break;
       case 'var':
-        scope.set(node.name,node.type === 'var' ? expressionType(node.init,scope,tick) : node.type);
+        scope.set(node.name,node.type === 'var' ? expressionType(node.init,scope,tick,owner,isType) : node.type);
         break;
       case 'return': {
-        const result = node.expr ? expressionType(node.expr,scope,tick) : 'void';
+        const result = node.expr ? expressionType(node.expr,scope,tick,owner,isType) : 'void';
         if (result) results.add(canonical(result));
         break;
       }
@@ -293,7 +296,7 @@ export function generics(tick,declaring) {
     return bind(cls,parts.length-1);
   }
 
-  function method(template,types,values,names,scriptType,lookupType,receiverArgs,owner) {
+  function method(template,types,values,names,scriptType,lookupType,receiverArgs,owner,isType) {
     if (!template.generic?.length) return template;
     if (types?.length) return specialize(template,types);
     const bounds = new Map(), lambdas = [];
@@ -391,15 +394,22 @@ export function generics(tick,declaring) {
           formal = formal.endsWith('[]') ? formal.slice(0,-2) : typeArguments(formal)[0];
       }
       if (!formal) continue;
+      const group = typeof arg === 'function' && !hint && isType?.methodGroups?.get(arg);
+      if (group) {
+        const signature = delegateSignature(formal,lookupType,template.lexical ?? owner);
+        if (signature && signature.result !== 'void') lambdas.push({...signature,group});
+        continue;
+      }
       const lambda = hints?.[i]?.lambda;
       if (lambda) {
+        const scope = hints[i].lambdaOwner ?? owner;
         const signature = delegateSignature(formal,lookupType,template.lexical ?? owner);
         if (!signature) {
           // A fully typed lambda can itself be the bound for a bare T.
           if (!lambda.omittedParameters && template.generic.includes(formal) && lambda.params.every((_,j)=>lambda.types?.[j]) &&
               !lambda.modifiers?.some(Boolean)) {
             const inputs = lambda.types ?? [];
-            const output = lambdaOutput(lambda,inputs,tick);
+            const output = lambdaOutput(lambda,inputs,tick,scope,isType);
             if (output && output !== 'void') infer(formal,'Func<'+[...inputs,output].join(',')+'>');
           }
           continue;
@@ -407,7 +417,7 @@ export function generics(tick,declaring) {
         const {args,result} = signature;
         lambda.types?.forEach((type,index)=>{ if (type) infer(args[index],canonical(type)); });
         if (lambda.result) infer(result,canonical(lambda.result));
-        else if (result !== 'void') lambdas.push({lambda,args,result});
+        else if (result !== 'void') lambdas.push({lambda,args,result,scope});
         continue;
       }
       const cls = scriptType(arg);
@@ -434,7 +444,8 @@ export function generics(tick,declaring) {
           return fixed ?? name;
         }));
         if (unresolved) { deferred.push(item); continue; }
-        const output = lambdaOutput(lambda,inputs,tick);
+        const output = item.group ? isType.groupOutput(item.group,inputs,isType)
+          : lambdaOutput(lambda,inputs,tick,item.scope,isType);
         if (output) infer(result,output);
       }
       if (deferred.length === pending.length) break;

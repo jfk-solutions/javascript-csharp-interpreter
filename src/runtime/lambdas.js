@@ -35,6 +35,7 @@ function signature(node,target,p,owner) {
 
 export function lambda(node,locals,expectedType,context,p) {
   context.lambda = node;
+  context.lambdaOwner = locals.owner ?? p.scriptType(locals.receiver);
   const original = signature(node,expectedType,p,locals.owner);
   let lastType, lastContract;
   const body = p.bindEntry((args,types,names,call) => {

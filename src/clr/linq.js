@@ -230,14 +230,20 @@ export function linq(runtime) {
         const members = [];
         Object.defineProperty(members,'Key',{get:()=>copyValue(snapshot,declared)});
         groupKeys.set(members,{declared,type:keyHint.type});
-        if (groupType) elementTypes.set(members,groupType);
         groups.set(key,members);
       }
       const members = groups.get(key);
-      members.push(project === identity ? item : copyValue(project(item),groupType));
+      const projected = project === identity ? item : project(item);
+      groupType ??= output.declared;
+      members.push(project === identity ? item : copyValue(projected,groupType));
       if (output.type !== groupType) markBox(members,members.length-1,output.type);
     }
+    // A prior select or let may only supply its declared type while the
+    // source runs. Carry it to empty matches too, without probing the source.
+    groupType ??= output.declared;
+    if (groupType) elementTypes.set(groups,groupType);
     for (const members of groups.values()) {
+      if (groupType) elementTypes.set(members,groupType);
       if (!skipNullKeys && keyType && groupType) {
         const type = 'IGrouping<' + keyType + ',' + groupType + '>';
         runtime.tag?.(members,type,'System.Linq.' + type,'IEnumerable<' + groupType + '>');
@@ -343,7 +349,11 @@ export function linq(runtime) {
     const element = type ?? sourceType;
     context.element = element;
     const items = box => values(value,sourceType ?? type,box);
-    const fallbackValue = () => element ? defaultValue(element) : null;
+    function fallbackValue(box) {
+      const declared = element ?? box?.declared;
+      if (context.result && declared) context.result.type = declared;
+      return declared ? defaultValue(declared) : null;
+    }
 
     function grouping(eager,selector,args) {
       if (selector == null) throw error('ArgumentNullException','Missing key selector');
@@ -376,7 +386,7 @@ export function linq(runtime) {
           {declared,type:hint?.boxedType ?? hint?.type}));
         const contains = withCallContext(key => find(key) !== undefined,
           (_,hints,key) => find(key,hints[0]) !== undefined);
-        lookups.set(lookup,{groups,find,contains,empty:Object.freeze(typed([],groupType))});
+        lookups.set(lookup,{groups,find,contains,empty:Object.freeze(typed([],elementTypes.get(groups)))});
         return lookup;
       }
       const output = result ? context.types?.[2+args.length] ?? selectorType(result,keyType) : groupingType;
@@ -462,7 +472,7 @@ export function linq(runtime) {
         found = true;
       }
       if (!found && strict) throw error('InvalidOperationException','Sequence contains no matching element');
-      return fallback;
+      return !found && fallback === undefined ? fallbackValue(box) : fallback;
     }
 
     function elementAt(index, strict) {
@@ -473,7 +483,7 @@ export function linq(runtime) {
         return item;
       }
       if (strict) throw error('ArgumentOutOfRangeException','Index out of range');
-      return fallbackValue();
+      return fallbackValue(box);
     }
 
     function aggregate(operation, selector = identity) {
@@ -540,21 +550,24 @@ export function linq(runtime) {
         const select = typedLambda(key,{declared:driveType,box:driving,output:keyHint});
         const combine = typedLambda(project,{declared:element,box:left,output:box},
           grouped ? innerType && 'IEnumerable<'+innerType+'>' : {declared:innerType,box:right});
-        let groups;
+        let groups,empty,matchType;
         const canonical = groupingKeys(comparison,comparer);
-        const empty = Object.freeze(typed([],bufferType));
         for (const item of drive(driving)) {
           // Don't start the inner iterator until an outer item exists. An
           // ordinary join can stop immediately when there are no usable keys.
-          groups ??= group(buffer,bufferKey,canonical,bufferType,identity,true,context.types?.[2]);
+          if (!groups) {
+            groups = group(buffer,bufferKey,canonical,bufferType,identity,true,context.types?.[2]);
+            matchType = elementTypes.get(groups);
+            empty = Object.freeze(typed([],matchType));
+          }
           if (mode === 'inner' && !groups.size) return;
           const matches = groups.get(canonical(normalized(select(item)),false,keyHint)) ?? empty;
           if (grouped) yield combine(item, matches);
           else if (!matches.length && mode !== 'inner') {
-            const missing = bufferType ? defaultValue(bufferType) : null;
-            buffered.type = buffered.declared = bufferType;
+            const missing = matchType ? defaultValue(matchType) : null;
+            buffered.type = buffered.declared = matchType;
             yield reversed ? combine(missing,item) : combine(item,missing);
-          } else for (const match of values(matches,bufferType,buffered))
+          } else for (const match of values(matches,matchType,buffered))
             yield reversed ? combine(match,item) : combine(item,match);
         }
       }),output);
@@ -594,20 +607,23 @@ export function linq(runtime) {
       case 'Last': return predicate => find(predicate, undefined, true, true);
       case 'ElementAt': return index => elementAt(index,true);
       case 'ElementAtOrDefault': return index => elementAt(index,false);
-      case 'DefaultIfEmpty': return (fallback = fallbackValue()) => {
-        const snapshot = copyValue(fallback,element);
+      case 'DefaultIfEmpty': return fallback => {
+        const snapshot = fallback === undefined ? undefined : copyValue(fallback,element);
         return typed(query(function* (box) {
           let empty = true;
           for (const item of items(box)) {
             empty = false;
             yield item;
           }
-          if (empty) yield copyValue(snapshot,element);
+          if (empty) {
+            box.type = element ?? box.declared;
+            yield snapshot === undefined ? fallbackValue(box) : copyValue(snapshot,element);
+          }
         }),element);
       };
-      case 'FirstOrDefault': return (predicate, fallback = fallbackValue()) => typeof predicate === 'function' ?
+      case 'FirstOrDefault': return (predicate, fallback) => typeof predicate === 'function' ?
         find(predicate, fallback) : find(undefined, predicate ?? fallback);
-      case 'LastOrDefault': return (predicate, fallback = fallbackValue()) => typeof predicate === 'function' ?
+      case 'LastOrDefault': return (predicate, fallback) => typeof predicate === 'function' ?
         find(predicate, fallback, false, true) : find(undefined, predicate ?? fallback, false, true);
       case 'Where': return predicate => transform(predicate, true);
       case 'Select': return selector => transform(selector, false,context.types?.[1] ?? selectorType(selector,element));

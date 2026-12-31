@@ -143,6 +143,21 @@ test('directive fragments preserve a trailing U+FEFF inside an identifier', () =
   errorAt('#line default\ufeff', 'default');
 });
 
+test('supplementary letters may start directive text without becoming identifier characters', () => {
+  const source = [
+    '#region𝒜', '#warning𝔓',
+    'class C { string M(int @async, int @if) => $$"""𝒜 {{@\\u0061sync + \\u0069f}}"""; }',
+    '#endregion𝒜',
+  ].join('\r\n');
+  const [label, hole] = parse(source).classes[0].methods[0].body.expr.parts;
+  assert.equal(label, '𝒜 ');
+  assert.equal(hole.expr.left.name, 'async');
+  assert.equal(hole.expr.right.name, 'if');
+  assert.equal(tokenize(source)[0].index, source.indexOf('class C'));
+  for (const bad of ['#regionα\n#endregion', '#region1\n#endregion', '#region\\U0001D49C\n#endregion'])
+    assert.throws(() => tokenize(bad), SyntaxError);
+});
+
 test('directive argument keywords can name symbols only with distinct source spellings', () => {
   const keywords = ['default', 'hidden', 'checksum', 'enable', 'disable', 'restore', 'annotations', 'warnings'];
   for (const word of keywords) {

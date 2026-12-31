@@ -4,6 +4,7 @@ import {tupleField} from './tuples.js';
 import {scalarType} from './generics.js';
 import {arithmeticResult,promotion} from './integral.js';
 import {Thrown} from './errors.js';
+import {stringResult} from '../clr/lambda-clr.js';
 
 const integers = new Set(['int','uint','long','ulong','short','ushort','sbyte','byte','nint','nuint']);
 const comparisons = new Set(['==','!=','<','>','<=','>=']);
@@ -58,11 +59,7 @@ export function liftedOperators(p,nullableType) {
       if (key==='Invoke' && name==='Func') return typeArguments(type).at(-1);
       if (key==='ToString') return 'string';
       if (key==='Equals') return 'bool';
-      if (name==='string') {
-        if (['Trim','TrimStart','TrimEnd','ToUpper','ToLower','ToUpperInvariant','ToLowerInvariant','Substring','Replace'].includes(key)) return 'string';
-        if (['Contains','StartsWith','EndsWith'].includes(key)) return 'bool';
-        if (['IndexOf','LastIndexOf','CompareTo'].includes(key)) return 'int';
-      }
+      if (name==='string') return stringResult(key);
     }
     if (key==='Length' && (name==='string' || /\]\??$/.test(type))) return 'int';
     if (key==='Count' && (itemType(type) || name==='Dictionary')) return 'int';

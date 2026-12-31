@@ -1,5 +1,8 @@
 import { Thrown, makeException } from '../runtime/errors.js';
 import { SearchOption, searchFiles } from './file-search.js';
+import { memoryStream } from './memory-stream.js';
+import { stringReader } from './string-reader.js';
+import { deferred } from './sequence.js';
 
 // A virtual path never reaches an operating system API. Both slash styles
 // resolve against one case-sensitive root. Returned paths use forward slashes.
@@ -19,6 +22,8 @@ function dataAt(array,index) {
 
 export function virtualFiles(entries,context = {}) {
   const {tick = () => {},tag} = context;
+  const openVirtualFile = context.openVirtualFile ?? memoryStream(context).readOnlyFile;
+  const reader = stringReader(context);
   const files = new Map(), directories = new Map(), encoded = new Map();
   let pathSize = 0;
   function reserve(path) {
@@ -107,20 +112,50 @@ export function virtualFiles(entries,context = {}) {
     const path = pathText(value);
     return path.slice(path.lastIndexOf('/') + 1);
   }
-  const File = Object.freeze({
-    Exists: path => exists(files,path),
-    ReadAllText(path) {
-      const key = resolve(path);
-      if (!files.has(key)) throw new Thrown(makeException('FileNotFoundException','Virtual file not found'));
-      const text = files.get(key);
-      if (text === undefined) throw new Thrown(makeException('UnauthorizedAccessException','Virtual file content was not provided'));
-      return text;
-    }
-  });
+  function content(path) {
+    if (!files.has(path)) throw new Thrown(makeException('FileNotFoundException','Virtual file not found'));
+    const text = files.get(path);
+    if (text === undefined) throw new Thrown(makeException('UnauthorizedAccessException','Virtual file content was not provided'));
+    return text;
+  }
   function fileBytes(path) {
-    if (!encoded.has(path)) encoded.set(path,new TextEncoder().encode(File.ReadAllText(path)));
+    if (!encoded.has(path)) encoded.set(path,new TextEncoder().encode(content(path)));
     return encoded.get(path);
   }
+  function openRead(path) {
+    const full = resolve(path);
+    return openVirtualFile(full,fileBytes(full));
+  }
+  function* lines(path) {
+    const source = reader(content(path));
+    try {
+      for (let line; (line = source.ReadLine()) !== null;) yield line;
+    } finally { source.Dispose(); }
+  }
+  const File = Object.freeze({
+    Exists: path => exists(files,path),
+    ReadAllText:path=>content(resolve(path)),
+    OpenRead:openRead,
+    ReadAllBytes(path) {
+      // Streams may share the private UTF-8 storage. Script arrays never do.
+      const source = fileBytes(resolve(path));
+      if (source.length > limit) throw new RangeError('Virtual file byte limit');
+      const bytes = [];
+      for (let i=0;i<source.length;i++) {
+        tick();
+        bytes.push(source[i]);
+      }
+      return typed(bytes,'byte');
+    },
+    ReadAllLines(path) {
+      return typed(Array.from(lines(resolve(path))),'string');
+    },
+    ReadLines(path) {
+      const full = resolve(path);
+      content(full); // Reject inaccessible files before returning an enumerable.
+      return deferred(()=>lines(full));
+    }
+  });
   const Directory = Object.freeze({
     GetCurrentDirectory:()=>cwd,
     CreateDirectory(path) {
@@ -193,6 +228,7 @@ export function virtualFiles(entries,context = {}) {
       result.GetDirectories = (...args) => listInfo(FullName,'directories',args);
     } else {
       result.DirectoryName = Path.GetDirectoryName(FullName);
+      result.OpenRead = ()=>openRead(FullName);
       Object.defineProperties(result,{
         Directory:{get:()=>Directory.GetParent(FullName)},
         Length:{get:()=>fileBytes(FullName).length}
@@ -213,8 +249,7 @@ export function virtualFiles(entries,context = {}) {
     if (mode!==FileMode.Open || access!==FileAccess.Read)
       throw new Thrown(makeException('UnauthorizedAccessException','The virtual file tree is read-only.'));
     if (extra.length) throw new TypeError('Expected path, FileMode.Open and FileAccess.Read');
-    const full = resolve(path);
-    return context.openVirtualFile(full,fileBytes(full));
+    return openRead(path);
   }
   return {File,Path,Directory,DirectoryInfo,FileInfo,FileAttributes,SearchOption,FileStream,FileAccess,FileMode};
 }

@@ -59,6 +59,92 @@ test('FileStream requires explicit content and read mode and has an independent 
   assert.throws(()=>handle.ReadByte(),/closed stream/);
 });
 
+test('OpenRead and ReadAllBytes expose independent UTF-8 views of mounted content',async t=>{
+  const instance = await new CSharpInterpreter({
+    virtualFiles:[['work/item','ä🚀'],['work/empty',''],['work/hidden']],
+    virtualWorkingDirectory:'/work'
+  }).createAsync(`
+    using System;
+    using System.IO;
+    class Probe {
+      string Run() {
+        using Stream first = File.OpenRead("item");
+        using var second = new FileInfo("./item").OpenRead();
+        var copy = File.ReadAllBytes("/work/item");
+        if (copy.GetType() != typeof(byte[]) || first.CanWrite || !(first is FileStream)) return "unsafe";
+        copy[0] = 0;
+        if (first.ReadByte() != 195 || second.Position != 0) return "shared state";
+        using var reader = new StreamReader(second);
+        return reader.ReadToEnd() + ":" + Convert.ToHexString(File.ReadAllBytes("item"));
+      }
+      byte[] Bytes(string path) => File.ReadAllBytes(path);
+      Stream Open(string path) => File.OpenRead(path);
+      Stream Info(string path) => new FileInfo(path).OpenRead();
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'ä🚀:C3A4F09F9A80');
+  assert.deepEqual(instance.invoke('Bytes','empty'),[]);
+  const handle = instance.invoke('Open','empty');
+  assert.equal(handle.ReadByte(),-1);
+  assert.equal(handle.Name,'/work/empty');
+  assert.equal(handle.GetBuffer,undefined);
+  assert.equal(handle.CanWrite,false);
+  assert.throws(()=>handle.WriteByte(1),/writing/);
+  for (const method of ['Bytes','Open','Info']) {
+    assert.throws(()=>instance.invoke(method,'hidden'),/content was not provided/);
+    assert.throws(()=>instance.invoke(method,'missing'),/not found/);
+    assert.throws(()=>instance.invoke(method,'../../item'),/virtual root/);
+  }
+  instance.dispose();
+  assert.equal(handle.CanRead,false);
+});
+
+test('virtual lines handle CRLF, LF, CR and empty content and enumerate independently',async t=>{
+  const app = await new CSharpInterpreter({virtualFiles:[
+    ['data','one\r\n\ntwo\rthree\n'],['empty',''],['unknown']
+  ]}).createAsync(`
+    using System.IO;
+    using System.Linq;
+    class Probe {
+      string[] All(string path) => File.ReadAllLines(path);
+      int Count(string path) {
+        var lines = File.ReadLines(path);
+        return lines.Count() + lines.Count();
+      }
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  assert.deepEqual(app.invoke('All','data'),['one','','two','three']);
+  assert.equal(app.invoke('Count','data'),8);
+  assert.deepEqual(app.invoke('All','empty'),[]);
+  assert.equal(app.invoke('Count','empty'),0);
+  for (const method of ['All','Count'])
+    assert.throws(()=>app.invoke(method,'unknown'),/content was not provided/);
+});
+
+test('virtual reads enforce byte and step limits and reject host coercion and unmounted paths',async t=>{
+  let touched = false;
+  const {File} = snapshot([['large','ä'.repeat(524289)],['small','abc']]);
+  const fake = {toString(){touched=true; return 'small';}};
+  for (const method of ['OpenRead','ReadAllBytes','ReadLines','ReadAllLines']) {
+    assert.throws(()=>File[method](fake),/virtual path/);
+    assert.throws(()=>File[method]('unmounted.txt'),/not found/);
+  }
+  assert.equal(touched,false);
+  assert.throws(()=>File.ReadAllBytes('large'),/limit/i);
+  assert.throws(()=>File.OpenRead('large'),/limit/i);
+  const stream = File.OpenRead('small');
+  assert.equal(stream.ReadByte(),97);
+  stream.Dispose();
+  const app = await new CSharpInterpreter({maxSteps:50,virtualFiles:[['data','a'.repeat(100)]]}).createAsync(`
+    using System.IO;
+    class Probe {
+      byte[] Bytes() => File.ReadAllBytes("data");
+      string[] Lines() => File.ReadAllLines("data");
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  for (const method of ['Bytes','Lines']) assert.throws(()=>app.invoke(method),/limit/i);
+});
+
 test('CreateDirectory returns mounted directories but cannot change a read-only tree',async t=>{
   const instance = await new CSharpInterpreter({virtualFiles:[['/dir/'],['/file']]}).createAsync(`
     using System;

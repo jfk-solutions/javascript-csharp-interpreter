@@ -7,6 +7,59 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('lambda inference resolves overloads in the caller without running the receiver or method',t=>{
+  const script = new CSharpInterpreter().create(`
+    static class Inspector {
+      public static string Kind<T,R>(T value, Func<T,R> selector) => typeof(R).Name;
+      static byte Label(int number) => 0;
+    }
+    class Base {
+      protected bool Flag(int number) => true;
+    }
+    class Sample : Base {
+      int calls;
+      string Label(int number) { calls++; return "x"; }
+      long Label(long number) { calls++; return 0; }
+      string Run() {
+        var a = Inspector.Kind(2, n => Label(n));
+        var b = Inspector.Kind(2L, n => this.Label(n));
+        var c = Inspector.Kind(2, n => Flag(n));
+        return $"{a} {b} {c} {calls}";
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'String Int64 Boolean 0');
+});
+
+test('nested generic calls infer lambda result types from metadata without initialization',t=>{
+  const script = create(`
+    static class Utility {
+      static Utility() { Missing(); }
+      public static T Identity<T>(T value) => value;
+      public static TResult Convert<TResult>(int count = 0) => default;
+      public static T[] Wrap<T>(T item) => new T[] {item};
+    }
+    string Kind<T,R>(T value, Func<T,R> selector) => typeof(R).Name;
+    string Item<T,R>(T value, Func<T,R[]> selector) => typeof(R).Name;
+    string Run() => Item(2U, x => Utility.Wrap(Utility.Identity(x)))
+                  + Kind(2, x => Utility.Convert<bool>(count:x));
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'UInt32Boolean');
+});
+
+test('overload ranking uses the result of a call on an inferred lambda parameter',t=>{
+  const script = create(`
+    class Box<T> { public T Read() => throw new Exception(); }
+    string Pick(Func<Box<int>,int> selector) => "int";
+    string Pick(Func<Box<int>,long> selector) => "long";
+    string Run() => Pick(box => box.Read());
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'int');
+});
+
 test('lambda overloads compare arity, explicit inputs and explicit or inferred results',t=>{
   const script = create(`
     string Source(Func<int,string> f) => "I";

@@ -89,18 +89,33 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
       }
       qualified.add(name);
     }
-    let i = 0, depth = initialDepth;
-    const peek = (n = 0) => tokens[i + n]?.text ?? '';
+    let i = 0, depth = initialDepth, suffix;
+    const peek = (n = 0) => !n && suffix?.index === i ? suffix.text : tokens[i + n]?.text ?? '';
     const take = t => !!t && peek() === t && !!tokens[i++];
-    const mark = () => ({i,depth});
-    function reset(point) { ({i,depth} = point); }
+    const mark = () => ({i,depth,suffix});
+    function reset(point) { ({i,depth,suffix} = point); }
     function fail(reason) {
       mismatch ??= new SyntaxError();
       mismatch.message = reason + ' at offset ' + tokens[i].index;
       throw mismatch;
     }
-    function expect(t) { if (!take(t)) fail('Expected ' + t); }
-    function next() { if (!peek()) fail('Unexpected end'); return tokens[i++].text; }
+    function expect(t) {
+      if (take(t)) return;
+      // In F<T>>=x the first '>' closes a type argument list and the
+      // remainder is '>='. Retain the original token for backtracking
+      // when a relational expression or a shift assignment wins instead.
+      if (t === '>' && (peek() === '>>=' || peek() === '>>>=')) {
+        suffix = {index:i,text:peek().slice(1)};
+        return;
+      }
+      fail('Expected ' + t);
+    }
+    function next() {
+      const text = peek();
+      if (!text) fail('Unexpected end');
+      i++;
+      return text;
+    }
     function enter() { if (++depth > 128) fail('Nesting limit exceeded'); }
     function leave() { depth--; }
     function identifier(t = peek()) {

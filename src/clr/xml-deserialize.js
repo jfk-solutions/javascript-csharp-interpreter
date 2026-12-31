@@ -57,15 +57,21 @@ export function deserializeXml(context,schema,cls,reader) {
     return primitive(text.get(node) ?? '',type);
   }
   function collection(nodes,field,depth) {
-    if (!field.element) invalid('XML collections require XmlElement');
-    const type = field.type.replace(/\?$/,'');
-    const array = type.endsWith('[]');
-    const item = array ? type.slice(0,-2) : /^(?:System\.Collections\.Generic\.)?List<(.+)>$/.exec(type)?.[1];
-    if (!item || !array && !context.createList) invalid('Unsupported XML collection');
-    const values = nodes.map(node=>bind(node,item,field.owner,depth));
+    const {type,array,itemType,itemName,wrapped} = field.collection;
+    if (!array && !context.createList) invalid('XML lists require System.Collections.Generic');
+    if (wrapped) {
+      if (nodes.length !== 1) invalid('Duplicate XML collection '+field.name);
+      const wrapper = nodes[0];
+      if (wrapper.Attribute(xsi+'type')) invalid('Polymorphic XML type annotations are unsupported');
+      const nil = wrapper.Attribute(xsi+'nil')?.Value;
+      if (nil === 'true' || nil === '1') return null;
+      nodes = wrapper.Elements().filter(item => item.Name.NamespaceName === wrapper.Name.NamespaceName &&
+        item.Name.LocalName === itemName);
+    }
+    const values = nodes.map(node=>bind(node,itemType,field.owner,depth));
     if (array) return Object.defineProperty(values,arrayType,{value:type});
     const result = context.createList(values);
-    Object.defineProperty(result,elementType,{value:item});
+    Object.defineProperty(result,elementType,{value:itemType});
     context.tag?.(result,type,'List');
     return result;
   }
@@ -100,8 +106,7 @@ export function deserializeXml(context,schema,cls,reader) {
         const nodes = children.get(field.name);
         if (!nodes) continue;
         children.delete(field.name);
-        if (/\[\]\??$/.test(field.type) || /^(?:System\.Collections\.Generic\.)?List</.test(field.type))
-          value = collection(nodes,field,depth);
+        if (field.collection) value = collection(nodes,field,depth);
         else {
           if (nodes.length !== 1) invalid('Duplicate XML member '+field.name);
           value = bind(nodes[0],field.type,field.owner,depth);

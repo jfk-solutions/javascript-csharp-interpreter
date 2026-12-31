@@ -1,6 +1,6 @@
 import { deferred, integer, isArray, iterate, method, read, listStates as lists, typedEnumerables } from './sequence.js';
 import { makeKeySelector } from '../runtime/keys.js';
-import { isReference } from '../runtime/references.js';
+import { inferOutType, isReference } from '../runtime/references.js';
 import { Thrown } from '../runtime/errors.js';
 import { stringComparerKey } from './system/strings.js';
 import { simple, typeArguments } from '../runtime/types.js';
@@ -10,7 +10,7 @@ import { genericMethod, withCallContext } from '../runtime/host.js';
 import { decimalOp, isDecimal } from '../decimal.js';
 import { queueOperations } from './queue.js';
 import { linkedLists } from './linked-list.js';
-import { keyValuePairs } from './key-value-pair.js';
+import { keyValuePairs, entryBoxes } from './key-value-pair.js';
 import { equality } from './linq-equality.js';
 
 const setSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
@@ -21,7 +21,6 @@ const viewSources = new WeakMap();
 const listEnumerators = new WeakMap();
 const objectMaps = new WeakMap();
 const objectSets = new WeakMap();
-const entryBoxes = new WeakMap();
 const elementType = Symbol.for('csharp.elementType');
 const argumentType = hint => hint?.boxedType ?? hint?.type;
 const contextual = fn => withCallContext((...args) => fn({},[],...args),fn);
@@ -668,16 +667,17 @@ export function collections(runtime) {
         return read(Object.freeze(view));
       }
       const missing = () => defaultValue(args[1]);
-      const resolve = (k,hints,insert = false) => objectMap ? objectMap.resolve(k,hints[0],insert) : k;
-      function tryAdd(k,item,hint) {
+      function resolve(k,hints,insert = false) {
         if (k == null) fail('ArgumentNullException','Null dictionary key');
+        return objectMap ? objectMap.resolve(k,hints[0],insert) : k;
+      }
+      function tryAdd(k,item,hint) {
         if (prototype.has.call(value,k)) return false;
         prototype.set.call(value,k,item,boxed ? argumentType(hint) : undefined,hint?.type);
         return true;
       }
       function retrieve(output,k,remove) {
         checkOutput(output);
-        if (k == null) fail('ArgumentNullException','Null dictionary key');
         const exists = prototype.has.call(value,k);
         const item = exists ? prototype.get.call(value,k,args[1]) : missing();
         const box = boxed && exists ? value.box(k) : undefined;
@@ -685,6 +685,7 @@ export function collections(runtime) {
           prototype.delete.call(value,k);
           objectMap?.forget(k);
         }
+        inferOutType(output,args[1]);
         output.set(item,args[1],box);
         if (boxed) output.boxedType = box;
         return exists;

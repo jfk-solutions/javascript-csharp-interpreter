@@ -858,5 +858,30 @@
       37,
       21
     ]
+  },
+  "LambdaInference": {
+    "DependentArguments": "String/Int32",
+    "DependentGroup": "String/Int32",
+    "DependentMethod": "Int64/Int64",
+    "GenericGroup": "Int64",
+    "MathFloating": "Double",
+    "MathIntegral": "Int64",
+    "MathWidening": "Int64",
+    "MethodGroup": "Int64/0",
+    "NestedCollection": "Int32",
+    "NestedGenericCall": "Int64",
+    "NestedGenericInput": "UInt32",
+    "NestedGroup": "String",
+    "OverloadedGroup": "String/Boolean",
+    "QualifiedGroup": "String",
+    "QualifiedMath": "Double",
+    "ScriptGeneric": "Int64",
+    "ScriptMethod": "Int64/0",
+    "ScriptOverloads": "String/Boolean",
+    "SinglePrecision": "Single",
+    "StringArray": "String[]",
+    "StringOffset": "Int32",
+    "StringPredicate": "Boolean",
+    "StringTransform": "String"
   }
 }

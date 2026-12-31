@@ -7,12 +7,32 @@ import { referenceArgument } from './references.js';
 import { itemType } from './patterns.js';
 import { markBox } from './boxing.js';
 import { tupleFields } from './tuples.js';
+import { asyncExceptions } from './async-exceptions.js';
 
 // Only branches that can suspend require a continuation. Ordinary subtrees
 // still use the synchronous evaluator (including its access checks).
 const suspends = new WeakMap();
 const yielded = Symbol('yield return');
 const endIterator = Symbol('dispose async iterator');
+const protectedControl = new WeakMap();
+function needsHandler(node) {
+  if (!node || typeof node !== 'object') return false;
+  const cached = protectedControl.get(node);
+  if (cached !== undefined) return cached;
+  let required;
+  switch (node.kind) {
+    case 'try': case 'using': required = true; break;
+    case 'throw': required = !node.expr; break;
+    case 'block': required = node.items.some(needsHandler); break;
+    case 'if': required = needsHandler(node.yes) || needsHandler(node.no); break;
+    case 'switch': required = node.sections.some(section=>needsHandler(section.body)); break;
+    case 'foreach': case 'for': case 'while': case 'do': case 'label': case 'checked': case 'unchecked':
+      required = needsHandler(node.body); break;
+    default: return false;
+  }
+  protectedControl.set(node,required);
+  return required;
+}
 const hostFailure = error => error !== endIterator && !(error instanceof Thrown);
 function asynchronous(node) {
   if (!node || typeof node !== 'object') return false;
@@ -61,7 +81,8 @@ export function asyncBody(p, body, locals, enumerating = false) {
   const execute = p.diagnostics ? locatedGenerator(executeNode) : executeNode;
   const expression = p.diagnostics ? locatedGenerator(expressionNode) : expressionNode;
   const {evaluate,statement,scope,tick,capture} = p;
-  const caught = [];
+  const handlers = asyncExceptions(p,execute,asynchronous,hostFailure);
+  const {caught} = handlers;
 
   function* condition(node,frame) {
     return p.condition(yield* expression(node,frame),frame);
@@ -468,7 +489,8 @@ export function asyncBody(p, body, locals, enumerating = false) {
         delete cell.set;
         value = cell.get();
       } else value = p.copyValue(value,hint.type);
-      if (value != null) resources.push({value,awaited:node.awaited});
+      if (node.awaited || value != null)
+        resources.push({value,restore:node.awaited && handlers.suspendSearch()});
     }
   }
 
@@ -480,26 +502,31 @@ export function asyncBody(p, body, locals, enumerating = false) {
 
   // Consecutive declarations are nested try/finally scopes in C#. Even if
   // the innermost cleanup fails, the remaining resources must be released.
-  function* release(resources,propagatingHostFailure) {
-    let failed = false, failure;
+  function* release(resources,pending) {
+    let failure = pending;
     while (resources.length) {
-      const {value,awaited} = resources.pop();
+      const {value,restore} = resources.pop();
+      if (restore) restore();
+      else if (failure) {
+        try { handlers.search(failure.error); }
+        catch (error) { failure = {error}; }
+      }
       try {
-        if (awaited) yield* disposeAsync(value);
+        if (value == null) continue;
+        if (restore) yield* disposeAsync(value);
         else p.dispose([value]);
       } catch (error) {
         // A later script exception supersedes an earlier script exception,
         // but must never turn a host or interpreter failure into a catchable one.
-        if (!failed || failure instanceof Thrown) failure = error;
-        failed = true;
+        if (!failure || !hostFailure(failure.error)) failure = {error};
       }
     }
-    if (failed && !propagatingHostFailure) throw failure;
+    if (failure !== pending) throw failure.error;
   }
 
   function* block(items, frame) {
     const resources = [], labels = new Map();
-    let failed = false;
+    let pending;
     items.forEach((item,index) => {
       if (item.kind === 'function') p.localFunction(item,frame);
       if (item.kind === 'label') labels.set(item.name,index);
@@ -515,17 +542,18 @@ export function asyncBody(p, body, locals, enumerating = false) {
         }
       }
     } catch (error) {
-      failed = hostFailure(error);
+      pending = {error};
       throw error;
     } finally {
-      if (resources.length) yield* release(resources,failed);
+      if (resources.length) yield* release(resources,pending);
     }
   }
 
   function* executeNode(node,frame) {
     if (node.kind === 'throw' && !node.expr && caught.length) throw caught.at(-1);
-    // Keep catch context through nested blocks even when they don't suspend.
-    if (!asynchronous(node) && !(caught.length && node.kind === 'block')) return statement(node,frame);
+    // Keep the active filters and rethrow context through ordinary control
+    // flow even if a nested statement contains no suspension point.
+    if (!asynchronous(node) && !(handlers.active && needsHandler(node))) return statement(node,frame);
     tick();
     const run = child => expression(child,frame);
     switch (node.kind) {
@@ -589,6 +617,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
         if (node.awaited) {
           const it = p.member(source,'GetAsyncEnumerator',{call:true}).get()();
           const element = simple(hint.type) === 'IAsyncEnumerable' ? typeArguments(hint.type)[0] : undefined;
+          const restore = handlers.suspendSearch();
           let failed = false;
           try {
             for (;;) {
@@ -611,6 +640,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
             failed = hostFailure(error);
             throw error;
           } finally {
+            restore();
             if (it != null) {
               try { yield* disposeAsync(it,true); }
               catch (error) { if (!failed) throw error; }
@@ -653,24 +683,7 @@ export function asyncBody(p, body, locals, enumerating = false) {
           defaultOnly = result.fallback;
         }
       }
-      case 'try':
-        try {
-          return yield* execute(node.body,frame);
-        } catch (error) {
-          if (!(error instanceof Thrown)) throw error;
-          for (const clause of node.catches) {
-            if (clause.type && !p.isType(error.value,clause.type)) continue;
-            const inner = scope(frame);
-            if (clause.name) p.declare(inner,clause.name,error.value,clause.type);
-            if (clause.guard && !p.condition(evaluate(clause.guard,inner),inner)) continue;
-            caught.push(error);
-            try { return yield* execute(clause.body,inner); }
-            finally { caught.pop(); }
-          }
-          throw error;
-        } finally {
-          if (node.cleanup) yield* execute(node.cleanup,frame);
-        }
+      case 'try': return yield* handlers.handle(node,frame);
       case 'using': return yield* block([{...node,body:null},node.body],scope(frame));
       case 'checked': case 'unchecked': {
         const inner = scope(frame);

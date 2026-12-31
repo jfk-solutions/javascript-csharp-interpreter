@@ -284,6 +284,46 @@ test('tuple types in arrays, collection initializers and contextual identifiers'
   assert.equal(match.init.pattern.left.expr.kind,'cast');
 });
 
+test('method groups followed by relational operators split adjacent generic closers only as needed',()=>{
+  const methods = parse(`
+    using System;
+    class C {
+      public static bool operator <(Func<int> f,C x) => true;
+      public static bool operator >(Func<int> f,C x) => true;
+      public static bool operator <=(Func<int> f,C x) => true;
+      public static bool operator >=(Func<int> f,C x) => true;
+      int G<T>() => 1;
+      bool A<T>(C x) => G<T> < x;
+      bool B<T>(C x) => G<T> <= x;
+      bool D<T>(C x) => G<T> >= x;
+      bool E<T>(C x) => G<T>>=x;
+      bool F<T>(C x) => G<System.Collections.Generic.List<T>>>=x;
+      bool H<T>(C x) => G<(T X,T Y)>>=x;
+      void Shift(int n) { n >>= 2; n >>>= 1; }
+    }
+  `).classes[0].methods;
+  const comparisons = methods.slice(5,-1).map(m=>m.body.expr);
+  assert.deepEqual(comparisons.map(e=>e.op),['<','<=','>=','>=','>=','>=']);
+  assert.deepEqual(comparisons.map(e=>e.left.typeArgs[0]),
+    ['T','T','T','T','System.Collections.Generic.List<T>','(T,T)']);
+  assert.deepEqual(methods.at(-1).body.items.map(x=>x.expr.op),['>>=','>>>=']);
+});
+
+test('with as a value after a comparison does not imply a generic method group',()=>{
+  const methods = parse(`
+    class C {
+      bool Compare(bool a,bool b) => a && b;
+      bool M(int a,int b,int c,int with) => Compare(a < b,c > with);
+      bool N(int a,int b,int c,int with) => Compare(a < b,c > with + 1);
+    }
+  `).classes[0].methods;
+  for (const method of methods.slice(1)) {
+    const args = method.body.expr.args;
+    assert.deepEqual(args.map(a=>a.op),['<','>']);
+  }
+  assert.equal(methods[1].body.expr.args[1].right.name,'with');
+});
+
 test('generic method groups before delimiters, and comparisons with the same prefix', () => {
   const [m] = parse(`class C {
     void M() {

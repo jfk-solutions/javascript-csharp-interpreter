@@ -2,6 +2,65 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('XML collection wrappers round trip typed DTO lists, arrays and default item names',async t=>{
+  const instance = await fixture(t,`
+    class Row {
+      [XmlAttribute] public int Id;
+      [XmlText] public string Value;
+    }
+    class Report {
+      [XmlArray(ElementName="rows"), XmlArrayItem("row",typeof(Row))] public List<Row> Data { get; set; }
+      [XmlArrayItemAttribute(ElementName="label")] public string[] Labels;
+      public List<int> Scores;
+      [XmlArray("nested"), XmlArrayItem(Type=typeof(Row))] public Row[] Extra;
+    }
+  `,`
+    string RoundTrip(string input) {
+      var serializer = new XmlSerializer(typeof(Report));
+      var value = (Report)serializer.Deserialize(new StringReader(input));
+      if (value.Data.Count != 2 || value.Data[1].Id != 7 || value.Data[1].Value != "a&b") return "rows";
+      if (value.Labels.Length != 1 || value.Labels[0] != "x" || value.Scores[0] != 4) return "scalars";
+      if (value.Extra.Length != 1 || value.Extra[0].Id != 9) return "default";
+      value.Data.Add(new Row { Id = 11, Value = "added" });
+      var writer = new StringWriter();
+      serializer.Serialize(writer,value);
+      var result = writer.ToString();
+      var again = (Report)serializer.Deserialize(new StringReader(result));
+      return again.Data.Count == 3 && again.Scores.Count == 1 ? result : "roundtrip";
+    }
+  `);
+  const output = instance.invoke('RoundTrip',`<Report>
+    <rows><row Id="5">first</row><other/><row Id="7">a&amp;b</row></rows>
+    <Labels><label>x</label></Labels><Scores><int>4</int></Scores>
+    <nested><Row Id="9">nine</Row></nested></Report>`);
+  assert.match(output,/<rows>\s*<row Id="5">first<\/row>\s*<row Id="7">a&amp;b<\/row>\s*<row Id="11">added<\/row>\s*<\/rows>/);
+  assert.match(output,/<Labels>\s*<label>x<\/label>\s*<\/Labels>/);
+  assert.match(output,/<nested>\s*<Row Id="9">nine<\/Row>\s*<\/nested>/);
+});
+
+test('XML collection wrappers distinguish missing, nil and empty lists and reject type selection',async t=>{
+  const instance = await fixture(t,`
+    class Group {
+      [XmlArray("data"), XmlArrayItem("number")] public List<int> Values = new List<int> { 7 };
+    }
+  `,`
+    int Read(string text) {
+      try {
+        var group = (Group)new XmlSerializer(typeof(Group)).Deserialize(new StringReader(text));
+        if (group.Values == null) return -1;
+        return group.Values.Count;
+      } catch (InvalidOperationException) { return -2; }
+    }
+  `);
+  const attr = 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"';
+  assert.equal(instance.invoke('Read','<Group/>'),1);
+  assert.equal(instance.invoke('Read','<Group><data/></Group>'),0);
+  assert.equal(instance.invoke('Read','<Group '+attr+'><data xsi:nil="true"/></Group>'),-1);
+  assert.equal(instance.invoke('Read','<Group><data/><data/></Group>'),-2);
+  assert.equal(instance.invoke('Read','<Group '+attr+'><data xsi:type="Other"/></Group>'),-2);
+  assert.equal(instance.invoke('Read','<Group '+attr+'><data><number xsi:type="Other"/></data></Group>'),-2);
+});
+
 test('XML serializer reads attributed DTOs, repeated elements, nested fields and mixed character data',async t=>{
   const instance = await fixture(t,`
     class BaseRecord { [XmlAttribute(AttributeName="id")] public long Id; }

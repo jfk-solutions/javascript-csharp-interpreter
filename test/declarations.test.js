@@ -316,6 +316,76 @@ test('partial constructors, events and properties bind to their implementations'
   assert.ok(counter.fields[2].get);
 });
 
+test('partial constructors keep optional arguments and combine attributes with the implementation', () => {
+  const {classes:[,counter]} = parse(`
+    [System.AttributeUsage(System.AttributeTargets.All, AllowMultiple=true)]
+    class LabelAttribute(string value) : System.Attribute;
+    partial class Counter {
+      [Label("constructor")]
+      public partial Counter([Label("argument")] int count = 4);
+      [Label("notification")] public partial event System.Action Changed;
+      public partial int this[int index] { [Label("getter")] get; }
+    }
+    partial class Counter {
+      [Label("body")]
+      public partial Counter([Label("input")] int count) => Count = count;
+      public int Count;
+      [Label("implementation")] public partial event System.Action Changed {
+        add {} remove {}
+      }
+      public partial int this[int index] => Count + index;
+      public static Counter Create() => new();
+    }
+  `);
+  const labels = node=>node.attributes.map(a=>a.args[0].value);
+  const ctor = counter.methods.find(m=>m.name === 'Counter');
+  assert.equal(ctor.parameters[0].init.value,4);
+  assert.deepEqual(labels(ctor),['constructor','body']);
+  assert.deepEqual(labels(ctor.parameters[0]),['argument','input']);
+  assert.deepEqual(labels(counter.fields.find(f=>f.event)),['notification','implementation']);
+  assert.deepEqual(labels(counter.fields.find(f=>f.name === 'this').accessors.get),['getter']);
+});
+
+test('extern partial constructors, methods, properties and events bind without script bodies', () => {
+  const {classes:[native]} = parse(`
+    partial class Native {
+      public partial Native(int id);
+      public partial event System.Action Changed;
+      public partial int Id { get; set; }
+      public partial int Read();
+    }
+    partial class Native {
+      public extern partial Native(int id);
+      public extern partial event System.Action Changed;
+      public extern partial int Id { get; set; }
+      public extern partial int Read();
+    }
+  `);
+  assert.deepEqual(native.methods.map(m=>m.name),['Native','Read']);
+  assert.deepEqual(native.fields.map(f=>f.name),['Changed','Id']);
+  assert.ok([...native.methods,...native.fields].every(m=>m.modifiers.includes('extern')));
+});
+
+test('extension property lowering preserves getter return and setter parameter attributes', () => {
+  const {classes:[,helpers]} = parse(`
+    [System.AttributeUsage(System.AttributeTargets.All, AllowMultiple=true)]
+    class TagAttribute(string value) : System.Attribute;
+    static class Properties {
+      extension(string text) {
+        [Tag("property")]
+        public int Value {
+          [return: Tag("result")] get => text.Length;
+          [param: Tag("setter")] set {}
+        }
+      }
+    }
+  `);
+  const [get,set] = helpers.methods;
+  assert.deepEqual(get.attributes.map(a=>a.args[0].value),['property','result']);
+  assert.equal(get.attributes[1].target,'return');
+  assert.equal(set.parameters.at(-1).attributes[0].args[0].value,'setter');
+});
+
 test('semicolon type bodies and partial unions retain constructors and case types', () => {
   const {classes:[tag,marker,empty,phase,derived,result]} = parse(`
     public interface ITag;

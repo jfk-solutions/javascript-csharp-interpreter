@@ -182,10 +182,40 @@ export function statements(p) {
     }
   }
 
+  // A collection expression can begin an invocation or indexed assignment.
+  // Inspect the token after all bracket groups before parsing attributes so
+  // a nested lambda body in a collection is not speculatively parsed twice.
+  function possibleAttributes() {
+    let offset = 0;
+    do {
+      let level = 0;
+      do {
+        const token = peek(offset++);
+        if (!token) return false;
+        if (token === '[') level++;
+        if (token === ']') level--;
+      } while (level);
+    } while (peek(offset) === '[');
+    return identifier(peek(offset)) || ['static','unsafe','ref','delegate','('].includes(peek(offset));
+  }
+
+  function startsQuery() {
+    const start = mark();
+    next();
+    const query = attempt(() => {
+      if (identifier() && peek(1) === 'in') return true;
+      type();
+      return identifier() && peek(1) === 'in';
+    });
+    reset(start);
+    return query;
+  }
+
   // A qualified name or a generic invocation may look like a type.
   // Speculate only up to the declarator, never through an initializer/body.
   function declaration(allowFunction = false) {
     if ((peek() === 'await' && p.isAsync()) || (!identifier() && !['(', '[', 'static', 'const', 'delegate','ref','unsafe'].includes(peek()))) return null;
+    if (peek() === '[' && !possibleAttributes() || peek() === 'from' && startsQuery()) return null;
     const start = mark();
     const tuple = deconstruction();
     if (tuple) return tuple;
@@ -243,6 +273,12 @@ export function statements(p) {
     const start = mark();
     const resource = declaration();
     if (!resource) return {kind:'expr',expr:expression()};
+    // "using (a * b)" is multiplication. A pointer declaration needs an
+    // initializer here. This also covers a conditional with a dereference.
+    if (resource.type?.endsWith('*') && !resource.init) {
+      reset(start);
+      return {kind:'expr',expr:expression()};
+    }
     // A nullable declarator and a conditional can share the entire prefix
     // "flag ? stream". Only the declaration can end at this closing paren.
     if (peek() === ')' || !resource.type?.endsWith('?')) return resource;
@@ -271,12 +307,7 @@ export function statements(p) {
         if (take('default')) labels.push({fallback:true});
         else {
           expect('case');
-          // A case label can refer to a constant named var. In this position
-          // an unescaped "when" starts the guard, never a var designation.
-          const test = peek() === 'var' && peek(1) === 'when'
-            ? {kind:'constant',expr:{kind:'name',name:id()}}
-            : pattern();
-          labels.push({pattern:test,guard:take('when') ? expression(1,1) : null});
+          labels.push({pattern:pattern(),guard:take('when') ? expression(1,1) : null});
         }
         expect(':');
       } while (peek() === 'case' || peek() === 'default');
