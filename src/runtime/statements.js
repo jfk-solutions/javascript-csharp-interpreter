@@ -7,6 +7,7 @@ import { canonical, widening } from './generics.js';
 import { itemType } from './patterns.js';
 import { spanAccess } from './spans.js';
 import { deconstruction } from './deconstruction.js';
+import { disposal } from './disposal.js';
 import { boxedAt } from './boxing.js';
 
 // A statement returns undefined for ordinary fall-through. All other results
@@ -14,6 +15,7 @@ import { boxedAt } from './boxing.js';
 export function statements(p) {
   const execute = p.diagnostics ? locatedGenerator(executeNode) : executeNode;
   const {unpack,prepare} = deconstruction(p);
+  const disposeResource = disposal(p);
   const {tick, evaluate, match, scope, invokeBody, declare, member, isType, defaultValue} = p;
   let handlers = {caught:[]};
 
@@ -87,7 +89,7 @@ export function statements(p) {
       const resource = resources.pop();
       try {
         tick();
-        if (!p.disposeExplicit(resource)) member(resource,'Dispose',{call:true}).get()();
+        disposeResource(resource);
       } catch (error) {
         if (!failure || failure instanceof Thrown) {
           failure = error;

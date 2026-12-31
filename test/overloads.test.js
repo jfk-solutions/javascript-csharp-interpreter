@@ -28,6 +28,35 @@ test('repeated conversions use the current receiver, checked context and session
   }
 });
 
+test('overload priority applies only after static argument conversions for methods and constructors',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    using System.Runtime.CompilerServices;
+    class Choice {
+      public string Name;
+      [OverloadResolutionPriority(4)] public Choice(List<int> items) => Name = "list";
+      public Choice(int[] items) => Name = "array";
+    }
+    class App {
+      [OverloadResolutionPriority(5)] string Pick(List<int> x) => "list";
+      [OverloadResolutionPriority(4)] string Pick(Action x) => "delegate";
+      [OverloadResolutionPriority(3)] string Pick(Guid x) => "guid";
+      [OverloadResolutionPriority(2)] string Pick(IEnumerable<char> x) => "chars";
+      [OverloadResolutionPriority(1)] string Pick(int x) => "int";
+      string Pick(object x) => "object";
+      [OverloadResolutionPriority(1)] string Read(int[] items) => "array";
+      string Read(List<int> items) => "list";
+      public string Run() {
+        object boxed = 42;
+        var list = new List<int>();
+        return $"{Pick(42)}/{Pick(boxed)}/{Pick(list)}/{Pick(() => { })}/{Pick("abc")}/{Read(list)}/{new Choice(new int[0]).Name}";
+      }
+    }`,'App');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'int/object/list/delegate/chars/list/array');
+});
+
 test('priority applies across partial files only after external approval',t=>{
   const script = new CSharpInterpreter().create([
     {path:'First.cs',source:`partial class App {

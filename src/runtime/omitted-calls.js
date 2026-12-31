@@ -33,7 +33,7 @@ export function omittedCalls(p,classes) {
       if (match && match.conversions[0].rank!==2) candidates.push({...match,owner});
     }
     if (!candidates.length) return false;
-    const selected = choose(candidates,name);
+    const selected = p.chooseExtension(candidates,name,locals.owner);
     return omitted(selected.template,selected.owner,symbols);
   }
   function omitted(method,owner,symbols) {

@@ -1301,6 +1301,58 @@ test('named positional patterns compose with property subpatterns',()=>{
   assert.equal(instance.invoke('Run'),9);
 });
 
+test('list patterns prefer Index and Range, preserve relative endpoints and share the Length read',t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class View {
+      public string Trace = "";
+      public int Length { get { Trace += "L"; return 5; } }
+      public int this[int pos] => throw new Exception("int indexer");
+      public int this[Index pos] { get { Trace += "I"+pos; return pos.GetOffset(5); } }
+      public string this[Range r] { get { Trace += "R"+r; return "abc"; } }
+      public string Slice(int a,int b) => throw new Exception("Slice");
+    }
+    class Demo {
+      string Nested() {
+        var view = new View();
+        if (view is {Length: 5} and [0, .. ['a',.. var part], 4]) return view.Trace + "/" + part;
+        return "miss";
+      }
+      string Tail() {
+        var view = new View();
+        if (view is [0, .. var part]) return view.Trace + "/" + part;
+        return "miss";
+      }
+    }
+  `,'Demo');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Nested'),'LI0R1..^1I^1/bc');
+  assert.equal(instance.invoke('Tail'),'LI0R1..^0/abc');
+});
+
+test('Range slices preserve boxed types for nested patterns and declared types for var',t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class View {
+      public int Count => 2;
+      public int this[int pos] => pos;
+      public object this[Range r] => 42L;
+    }
+    class Demo {
+      string Name(object x) => "object";
+      string Name(long x) => "long";
+      string Run() {
+        var view = new View();
+        if (view is [_,.. var part] && view is [.. long x] && view is not [.. 42])
+          return Name(part) + "/" + x;
+        return "miss";
+      }
+    }
+  `,'Demo');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'object/42');
+});
+
 test('patterns invoke script Deconstruct, indexers and Slice',()=>{
   const instance = new CSharpInterpreter().create(`
     class SpanView {

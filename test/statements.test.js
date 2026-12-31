@@ -6,6 +6,111 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('extension lookup selects the nearest applicable declarations before considering imported overloads',()=>{
+  const source = `
+    using GlobalExtensions;
+    namespace GlobalExtensions {
+        public static class Global {
+            public static string Choose(this string s,int i) => "outer";
+            public static string Fallback(this string s,int i) => "fallback";
+            public static string Source(this string s) => "outer";
+            extension(string text) { public int Rating => 5; }
+        }
+    }
+    namespace Project.Imported {
+        public static class ImportedMethods {
+            public static string Choose(this string s,int i) => "imported";
+            public static string Source(this string s) => "near";
+            extension(string text) { public int Rating => 7; }
+        }
+    }
+    namespace Project {
+        public static class Parent {
+            public static string Source(this string s) => "parent";
+        }
+        namespace Feature {
+            using Project.Imported;
+            public static class Local {
+                public static string Choose(this string s,double d) => "local";
+                public static string Fallback(this string s,string i) => "wrong";
+            }
+            public class App {
+                public string Run() => "a".Choose(1)+":"+"a".Source()+":"+"a".Fallback(1)+":"+"a".Rating;
+            }
+        }
+    }`;
+  assert.equal(new CSharpInterpreter().create(source,'App').invoke('Run'),'local:near:fallback:7');
+});
+
+test('relative static imports govern deconstruction and conditional extension erasure at the call site',()=>{
+  const source = `
+    using System.Diagnostics;
+    using Distant;
+    namespace Distant {
+        public static class Old {
+            public static void DebugLog(this string s,int n) {}
+            public static void Deconstruct(this string s,out int first,out int last) { first=last=1; }
+        }
+    }
+    namespace Project.Tools {
+        public static class Helpers {
+            [Conditional("TRACE_LOCAL")]
+            public static void DebugLog(this string s,int n) {}
+            public static void Deconstruct(this string s,out int first,out int last) {first=3;last=5;}
+        }
+    }
+    namespace Project.Feature {
+        using static Tools.Helpers;
+        public class App {
+            public int Run(){
+                int i=0;
+                "abc".DebugLog(++i);
+                var (first,last)="abc";
+                return i*100+first*10+last;
+            }
+        }
+    }`;
+  assert.equal(new CSharpInterpreter().create(source,'App').invoke('Run'),35);
+  assert.equal(new CSharpInterpreter({symbols:['TRACE_LOCAL']}).create(source,'App').invoke('Run'),135);
+});
+
+test('extension operators and static properties prefer the declaring namespace to imports',()=>{
+  const source = `
+    using Distant;
+    public class Item { public int N; }
+    namespace Distant {
+        public static class Other {
+            extension(Item) {
+                public static int operator +(Item a, int b) => 1;
+                public static int Code => 2;
+            }
+        }
+    }
+    namespace Project.Feature {
+        public static class Here {
+            extension(Item) {
+                public static int operator +(Item a,int b) => 3;
+                public static int Code => 4;
+            }
+        }
+        public class App {
+            public int Run() => (new Item()+1)*10 + Item.Code;
+        }
+    }`;
+  assert.equal(new CSharpInterpreter().create(source,'App').invoke('Run'),34);
+});
+
+test('two extension namespaces imported at the same scope compete regardless of path length',()=>{
+  const app = new CSharpInterpreter().create(`
+    using A;
+    using A.B.C;
+    namespace A { public static class One { public static int Pick(this string s) => 1; } }
+    namespace A.B.C { public static class Two { public static int Pick(this string s) => 2; } }
+    class App { int Run() => "a".Pick(); }
+  `,'App');
+  assert.throws(()=>app.invoke('Run'),/Ambiguous method invocation: Pick/);
+});
+
 test('MemberInit visits constructor first and rewrites only changed assignment bindings',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

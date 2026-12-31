@@ -21,12 +21,38 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
     index.get(method.name).push({method,owner});
   }
 
-  function visible(owner,scope) {
-    if (owner.fileLocal && owner.sourcePath !== scope?.sourcePath) return false;
-    if (!owner.namespace || !scope || scope.namespace===owner.namespace ||
-        scope.namespace?.startsWith(owner.namespace+'.')) return true;
-    return imports(scope).some(u=>!u.alias && u.name===(u.static ? fullName(owner) : owner.namespace));
+  // Visible namespaces form a chain. At each level, declarations precede
+  // imports. Rank the *using site's* namespace, not the imported path.
+  const scopes = new WeakMap();
+  function rank(owner,scope) {
+    if (owner.fileLocal && owner.sourcePath !== scope?.sourcePath) return -1;
+    if (!scope) return 0;
+    let ranks = scopes.get(scope);
+    if (!ranks) scopes.set(scope,ranks = new WeakMap());
+    if (ranks.has(owner)) return ranks.get(owner);
+    const ns = owner.namespace ?? '';
+    let result = !ns || scope.namespace===ns || scope.namespace?.startsWith(ns+'.')
+      ? ns.length*2+1 : -1;
+    for (const directive of imports(scope)) {
+      if (directive.alias) continue;
+      const level = (directive.namespace ?? '').length*2;
+      if (level>result && p.importPath(directive)===(directive.static ? fullName(owner) : ns))
+        result = level;
+    }
+    ranks.set(owner,result);
+    return result;
   }
+  const visible = (owner,scope)=>rank(owner,scope)>=0;
+
+  // A nearer declaration with the wrong receiver, arity or argument types
+  // cannot hide an applicable outer method. Filter only after probing.
+  function nearest(candidates,scope) {
+    if (candidates.length<2) return candidates;
+    let best = -1;
+    for (const {owner} of candidates) best = Math.max(best,rank(owner,scope));
+    return candidates.filter(({owner})=>rank(owner,scope)===best);
+  }
+  p.chooseExtension = (candidates,name,scope)=>choose(nearest(candidates,scope),name);
   function actual(value,hint) {
     if (hint && hint!=='var' && hint!=='dynamic') return hint;
     const cls = p.scriptType(value);
@@ -78,7 +104,7 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
         candidates.push(match);
     }
     if (!candidates.length) return;
-    const selection = choose(candidates,'Deconstruct');
+    const selection = p.chooseExtension(candidates,'Deconstruct',scope);
     return {names:selection.method.params.slice(1),invoke:()=>execute(selection,{})};
   };
 
@@ -118,7 +144,7 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
         candidates.push(match);
       }
       if (!candidates.length && missingRef) throw new TypeError('Expected writable receiver for ref extension '+name);
-      return execute(choose(candidates,name),result);
+      return execute(p.chooseExtension(candidates,name,context.owner),result);
     }
     const calls = applicable(methods);
     if (calls?.length) {
@@ -157,7 +183,8 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
           if (!groups.has(entry.owner)) groups.set(entry.owner,[]);
           groups.get(entry.owner).push(method);
         }
-        return Array.from(groups,([owner,methods])=>({owner,methods}));
+        return Array.from(groups,([owner,methods])=>({owner,methods}))
+          .sort((a,b)=>rank(b.owner,context.owner)-rank(a.owner,context.owner));
       });
       return read(fn);
     }
@@ -197,8 +224,9 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
       }
     }
     if (!candidates.length) return;
-    const preferred = candidates.filter(c=>c.method.checked);
-    const selection = choose(preferred.length ? preferred : candidates,name);
+    const local = nearest(candidates,scope);
+    const preferred = local.filter(c=>c.method.checked);
+    const selection = choose(preferred.length ? preferred : local,name);
     return {value:execute(selection,{}),type:selection.method.result};
   }
 

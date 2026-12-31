@@ -7,6 +7,7 @@ import { spanAccess } from './spans.js';
 import { isTuple } from './tuples.js';
 import { markBox } from './boxing.js';
 import { constantString } from './conditional-attributes.js';
+import { makeIndex, makeRange } from './range.js';
 
 const sequences = new Set([
   'List','IList','IReadOnlyList','Span','ReadOnlySpan','IEnumerable','ICollection',
@@ -72,15 +73,23 @@ export function patterns(p,evaluate) {
       {optional:true,receiverType:sourceType}));
   }
 
-  function sliceOf(value,index,count,type,span) {
+  function explicitIndexer(value,key,type,indexType) {
+    return member(value,key,{index:true,indexOnly:true,indexHint:{type:indexType},receiverType:type});
+  }
+  function sliceOf(value,index,count,type,span,suffix) {
     if (span) return {value:span.slice(index,count),type:span.type};
     if (typeof value === 'string') return {value:value.slice(index,index+count),type:'string'};
     if (!Array.isArray(value)) {
+      if (p.scriptType(value)) {
+        const range = makeRange(index,makeIndex(suffix,true));
+        const field = explicitIndexer(value,range,type,'System.Range');
+        if (field) return readField(field);
+      }
       const slice = member(value,'Slice',{call:true,optional:true,receiverType:type});
       if (slice) {
         const hint = {};
         const result = p.call(slice.get(),[index,count],[],hint);
-        return {value:result,type:hint.type ?? scalarType(result) ?? type};
+        return {value:result,type:hint.boxedType ?? hint.type ?? scalarType(result) ?? type,declared:hint.type};
       }
     }
     const items = [];
@@ -178,8 +187,12 @@ export function patterns(p,evaluate) {
       case 'list': {
         if (value == null) return false;
         const span = spanAccess(value,sourceType,tick);
-        const length = span?.length ?? cached(cache,'#length',()=>
-          (member(value,'Length',{optional:true}) ?? member(value,'Count',{optional:true}))?.get());
+        // A preceding property pattern can already have read this path.
+        const size = key=>cached(cache,key,()=>{
+          const field = member(value,key,{optional:true,receiverType:sourceType});
+          if (field) return readField(field);
+        });
+        const length = span?.length ?? (size('Length') ?? size('Count'))?.value;
         if (!Number.isSafeInteger(length) || length < 0) return false;
         const rest = pattern.items.findIndex(n=>n.kind === 'slice');
         const element = itemType(sourceType);
@@ -191,14 +204,25 @@ export function patterns(p,evaluate) {
             if (i !== rest) throw new Error('More than one slice pattern');
             if (sub.pattern?.kind==='discard') continue;
             if (sub.pattern || sub.binding && sub.binding !== '_') {
-              const slice = cached(cache,'#slice'+i+':'+extra,()=>sliceOf(value,i,extra+1,sourceType,span));
-              if (sub.pattern && !matches(sub.pattern,slice.value,locals,slice.type,slice.type,slice)) return false;
-              if (sub.binding && sub.binding !== '_') declare(locals,sub.binding,slice.value,slice.type);
+              const slice = cached(cache,'#slice'+i+':'+extra,()=>
+                sliceOf(value,i,extra+1,sourceType,span,pattern.items.length-i-1));
+              const inner = sub.pattern ?? {kind:'var',binding:sub.binding};
+              if (!matches(inner,slice.value,locals,slice.type,slice.declared ?? slice.type,slice)) return false;
             }
           } else {
-            const pos = rest >= 0 && i > rest ? i+extra : i;
-            const field = cached(cache,pos,()=>readField(span ? span.at(pos) :
-              member(value,pos,{index:true,receiverType:sourceType}),element));
+            const fromEnd = rest >= 0 && i > rest;
+            const pos = fromEnd ? i+extra : i;
+            const field = cached(cache,pos,()=>{
+              if (span) return readField(span.at(pos),element);
+              // List patterns prefer Index over int. The explicit indexer
+              // sees the original ^n, even though length is already known.
+              if (p.scriptType(value)) {
+                const index = makeIndex(fromEnd ? pattern.items.length-i : i,fromEnd);
+                const ref = explicitIndexer(value,index,sourceType,'System.Index');
+                if (ref) return readField(ref,element);
+              }
+              return readField(member(value,pos,{index:true,receiverType:sourceType}),element);
+            });
             if (!matches(sub,field.value,locals,field.type,field.declared,field)) return false;
           }
         }

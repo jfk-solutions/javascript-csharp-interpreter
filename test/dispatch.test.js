@@ -2,6 +2,61 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CSharpInterpreter} from '../src/index.js';
 
+test('using respects inherited, overridden and reimplemented IDisposable slots',t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Sample {
+      public string Run() {
+        Log.Text = "";
+        using (new Hidden()) {}
+        using (Root a = new OverrideChild(), b = new Hidden()) {}
+        using (new NewContract()) {}
+        using (new ExplicitChild()) {}
+        using (new NewImplicit()) {}
+        using (new SubContract()) {}
+        return Log.Text;
+      }
+    }
+    static class Log { public static string Text = ""; }
+    class Root : IDisposable { public virtual void Dispose() => Log.Text += "R"; }
+    class Hidden : Root { public new void Dispose() => Log.Text += "H"; }
+    class OverrideChild : Root { public override void Dispose() => Log.Text += "O"; }
+    class NewContract : Root, IDisposable { public new void Dispose() => Log.Text += "N"; }
+    class ExplicitRoot : IDisposable { void IDisposable.Dispose() => Log.Text += "E"; }
+    class ExplicitChild : ExplicitRoot { public void Dispose() => Log.Text += "C"; }
+    class NewImplicit : ExplicitRoot, IDisposable { public void Dispose() => Log.Text += "I"; }
+    interface IResource : IDisposable {}
+    class SubContract : ExplicitRoot, IResource { public void Dispose() => Log.Text += "S"; }
+  `,'Sample');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'RRONEIS');
+});
+
+test('using declarations release outer resources after an override throws',t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Sample {
+      public string Run() {
+        Log.Text = "";
+        try {
+          using Root first = new Hidden(), second = new Throwing(), third = new Hidden();
+          Log.Text += "body;";
+        }
+        catch (Exception ex) { Log.Text += ex.Message; }
+        return Log.Text;
+      }
+    }
+    static class Log { public static string Text = ""; }
+    class Root : IDisposable { public virtual void Dispose() => Log.Text += "base;"; }
+    class Hidden : Root { public void Dispose(int x = 9) => Log.Text += "hidden;"; }
+    class Throwing : Root {
+      public override void Dispose() { Log.Text += "fail;"; throw new Exception("caught"); }
+    }
+  `,'Sample');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'body;base;fail;base;caught');
+});
+
 test('script indexers distinguish numeric and boxed keys on get and set',t=>{
   const instance = new CSharpInterpreter().create(`
     class Table {

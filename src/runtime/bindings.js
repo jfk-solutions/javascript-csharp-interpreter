@@ -218,6 +218,7 @@ function bindingType(name) {
 const valueTypes = new Set([...widening.keys(),'bool','Guid','DateTime','DateTimeOffset','TimeSpan',
   'DateOnly','TimeOnly','ValueTuple','KeyValuePair','Index','Range']);
 const builtins = new Set([...valueTypes,'object','dynamic','string']);
+const delegateTarget = /^(?:Action|Func|Predicate|Comparison|Converter)(?:<|$)/;
 function declaration(name,isType,owner) {
   if (name==='Index' || name==='Range') return isType.lookupType?.(name,owner);
   if (builtins.has(name) || name.endsWith(']') || name.startsWith('(')) return;
@@ -333,6 +334,16 @@ function conversion(value,source,target,type,isType,hint,nullableSource,nullable
   }
   if (nullableSource && !nullableTarget && valueType(target,isType)) return;
   if (source && source === type) return nullableTarget && !nullableSource ? 1 : 0;
+  // Priority only orders applicable signatures. A JS array can back both
+  // List<T> and T[], but neither converts implicitly to the other. A
+  // collection expression, in contrast, is target typed by the call.
+  if (!definition && !projected && !hint?.collectionLiteral) {
+    if (source?.endsWith('[]') && type.startsWith('List<') && type.endsWith('>') ||
+        type.endsWith('[]') && source?.startsWith('List<') && source.endsWith('>')) return;
+    const scalar = valueTypes.has(source) || source === 'string';
+    if (scalar && delegateTarget.test(type)) return;
+    if ((scalar || hint?.lambda) && (type === 'Guid' || type.endsWith('>') && projection('IEnumerable',type))) return;
+  }
   if (!definition && value != null && (type==='Range' || type==='Index'))
     return type==='Index' && source==='int' ? 1 : undefined;
   if (type.endsWith('[]') && source?.endsWith('[]'))
@@ -434,7 +445,7 @@ export function candidate(method,args,names,isType,scriptType,owner) {
   if (!rest && args.length > params.length) return;
   const values = [], supplied = new Set(), conversions = [];
   const hints = args[hintsTag];
-  let displaced = false, expanded = false, sourceTypes, boxes, collectionElements;
+  let displaced = false, expanded = false, sourceTypes, boxes, collectionElements, runtimeFallback = false;
   for (let i=0;i<args.length;i++) {
     const value = args[i], name = names?.[i], hint = hints?.[i];
     if (displaced && !name) return;
@@ -486,6 +497,10 @@ export function candidate(method,args,names,isType,scriptType,owner) {
       const sourceType = declared ?? source;
       if (!isType.userConversion?.(value,target,'implicit',false,sourceType)) return;
       rank = 2;
+    } else if (source === 'object' && !objectSlot(type) && !byRef) {
+      // Allow legacy boxed payloads if no statically applicable overload
+      // exists. OverloadResolutionPriority must never force an unboxing.
+      runtimeFallback = true;
     }
     if (declared || source) {
       const sourceType = declared ?? source;
@@ -524,7 +539,7 @@ export function candidate(method,args,names,isType,scriptType,owner) {
   const defaults = supplied.size < params.length;
   if (defaults && params.some((p,i)=>!supplied.has(i) && !p.init)) return;
   const caller = defaults ? callerInfo(args,params) : undefined;
-  return {method,values,supplied,conversions,expanded,sourceTypes,boxes,isType,defaults,caller,declaringType,collectionElements};
+  return {method,values,supplied,conversions,expanded,sourceTypes,boxes,isType,defaults,caller,declaringType,collectionElements,runtimeFallback};
 }
 
 // When inference produced equivalent parameter lists, compare their original
@@ -607,6 +622,8 @@ export function select(methods,args,names,isType,scriptType,owner) {
   return choose(candidates,name);
 }
 export function choose(candidates,name) {
+  if (candidates.length > 1 && candidates.some(c=>c.runtimeFallback) && candidates.some(c=>!c.runtimeFallback))
+    candidates = candidates.filter(c=>!c.runtimeFallback);
   if (candidates.length > 1) candidates = prioritize(candidates);
   if (candidates.length === 1) return candidates[0];
   if (!candidates.length) throw new Error('Unknown method or wrong argument count: ' + name);

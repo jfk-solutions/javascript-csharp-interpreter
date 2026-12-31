@@ -60,7 +60,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   // Open generic types can otherwise point directly into the parsed unit.
   if (unit.classes.some(c=>c.kind==='record' && c.base))
     unit = {...unit,classes:unit.classes.map(c=>c.kind==='record' && c.base ? {...c} : c)};
-  const {root,binding,staticImports,namespaceMember,namespacePath,nested,declaring,expand,imports,fullName} = names(unit);
+  const {root,binding,staticImports,namespaceMember,namespacePath,nested,declaring,expand,imports,importPath,fullName} = names(unit);
   const generic = generics(tick,declaring);
   const linkedRecords = new WeakSet();
   function resolveType(name,owner) {
@@ -330,7 +330,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     deconstruct:clr.deconstruct,call,operator,statement:(...args)=>statement(...args)};
   p.clone = recordCloner(p,{objects,cloneStorage,withEntry,allocate,bodyValue,lifetime});
   p.scriptType = value=>objects.get(value)?.chain[0];
-  Object.assign(p,{imports,staticImports,methodsFor,expand,expressionTree:clr.expressionTree});
+  Object.assign(p,{imports,importPath,staticImports,methodsFor,expand,expressionTree:clr.expressionTree});
   p.argumentLevels = (fn,type,locals)=>{
     const declared = type && delegateLevels(type,locals,p);
     if (declared) return declared;
