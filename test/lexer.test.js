@@ -44,6 +44,19 @@ test('escaped keywords stay identifiers and format controls do not change their 
   assert.deepEqual(words('// comment\u0085x\u2028// comment\u2029y'), ['x', 'y']);
 });
 
+test('escaped keywords keep identifier tokens and bind to unescaped namespace and alias names', () => {
+  const source = 'using @class = global::@System.@Text; namespace \\u0061sync.@namespace; ' +
+    'class C { @\\u0063lass::StringBuilder field; }';
+  const alias = tokenize(source).find(token => token.index === source.indexOf('@\\u0063lass'));
+  assert.equal(alias.text, '@class');
+  const unit = parse(source);
+  assert.equal(unit.usings[0].alias, 'class');
+  assert.equal(unit.usings[0].name, 'System.Text');
+  assert.equal(unit.classes[0].namespace, 'async.namespace');
+  assert.equal(unit.classes[0].fields[0].type, 'class.StringBuilder');
+  assert.deepEqual([...unit.qualified], ['System.Text', 'async.namespace']);
+});
+
 test('ASCII runs stop at Unicode continuations, comments and embedded literal delimiters', () => {
   const source = ' \tname9字,\u00a0alpha\u0301; /* block */ id\\u0041 /= 3; // line\r\nnext';
   const expected = ['name9字', ',', 'alpha\u0301', ';', '@idA', '/=', '3', ';', 'next'];

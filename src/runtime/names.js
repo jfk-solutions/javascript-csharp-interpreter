@@ -20,7 +20,7 @@ function fullName(type) {
 export function names(unit) {
   const qualified = new Map(), short = new Map(), namespaces = new Map();
   const fileTypes = new Map(), namespacePaths = new WeakMap();
-  const aliases = new WeakMap(), definitions = new WeakMap();
+  const groupedImports = new WeakMap(), definitions = new WeakMap();
   let remaining = 4096;
   // A file's private definitions overlay the shared index. Keep nested
   // lookups in the index of the actual parent, even when it is shadowed.
@@ -51,17 +51,49 @@ export function names(unit) {
   function imports(context) {
     return context?.usings ?? unit.globalUsings ?? unit.usings;
   }
-  function expand(name,context) {
-    const usings = imports(context);
-    let map = aliases.get(usings);
-    if (!map) {
-      aliases.set(usings,map = new Map());
-      for (const u of usings) if (u.alias) map.set(u.alias,u);
+  const keyOf = value=>value.includes('<') ? pathKey(typePath(value)) : value;
+  // Sibling directives are not in scope inside a using directive.
+  function importPath(u) {
+    if (u.globalQualified || !u.namespace) return u.name;
+    const prefix = u.namespace.split('.');
+    const key = keyOf(u.name);
+    while (prefix.length) {
+      const start = prefix.join('.')+'.';
+      if (namespace(start+key) || qualified.has(start+key) ||
+          fileTypes.get(u.sourcePath)?.has(start+key)) return start+u.name;
+      prefix.pop();
     }
-    if (!map.size) return name;
-    const key = name.split(/[.<]/,1)[0];
-    const alias = map.get(key);
-    return alias ? alias.name + name.slice(key.length) : name;
+    return u.name;
+  }
+  function scopes(context) {
+    const usings = imports(context);
+    let groups = groupedImports.get(usings);
+    if (!groups) {
+      groups = {levels:new Map(),aliases:new Set(),statics:[]};
+      groupedImports.set(usings,groups);
+      for (const u of usings) {
+        const scope = u.namespace ?? '';
+        if (!groups.levels.has(scope)) groups.levels.set(scope,{aliases:new Map(),imports:[]});
+        const group = groups.levels.get(scope);
+        const path = importPath(u);
+        if (u.alias) {
+          groups.aliases.add(u.alias);
+          group.aliases.set(u.alias,path);
+        } else {
+          group.imports.push(keyOf(path));
+          if (u.static) groups.statics.push({path,scope});
+        }
+      }
+      // Visible directives form a chain of enclosing namespaces.
+      groups.statics.sort((a,b)=>b.scope.length-a.scope.length);
+    }
+    return groups;
+  }
+  function expand(name,context) {
+    if (name.startsWith('global::')) return name.slice(8);
+    const aliases = scopes(context).aliases;
+    if (!aliases.size || !aliases.has(name.split(/[.<[?]/,1)[0])) return name;
+    return binding(name,context)?.expanded ?? name;
   }
   function declaring(type) {
     return type.declaringType ? indexFor(type).get(containing(type)) : undefined;
@@ -70,6 +102,9 @@ export function names(unit) {
     return indexFor(parent).get(definitionKey(parent) + '.' + segment(key,args?.length));
   }
   function lookupType(name,context) {
+    return binding(name,context)?.type;
+  }
+  function binding(name,context) {
     if (!name) return;
     // Definition resolution depends on lexical scope (including source file
     // and aliases). Cache misses too, without retaining unbounded type names.
@@ -86,34 +121,62 @@ export function names(unit) {
     return result;
   }
   function resolve(name,context) {
-    const path = expand(name,context).replace(/\?$/,'');
-    if (path.endsWith(']') || path.startsWith('(')) return;
-    const key = path.includes('<') ? pathKey(typePath(path)) : path;
+    const absolute = name.startsWith('global::');
+    const path = (absolute ? name.slice(8) : name).replace(/\?$/,'');
+    if (path.startsWith('(')) return;
+    const key = keyOf(path);
     const local = fileTypes.get(context?.sourcePath);
-    const find = key=>local?.get(key) ?? qualified.get(key);
-    if (context) {
-      const parts = (context.name ? definitionKey(context) : context.namespace ?? '').split('.').filter(Boolean);
-      while (parts.length) {
-        const found = find(parts.join('.') + '.' + key);
-        if (found) return found;
-        parts.pop();
+    const find = id=>local?.get(id) ?? qualified.get(id);
+    function direct(id) {
+      const type = find(id);
+      if (type) return {type};
+      const space = namespace(id);
+      if (space) return {space};
+    }
+    if (absolute) return {...direct(key),expanded:name.slice(8)};
+    const scope = context?.namespace ?? '';
+    if (context?.name) {
+      let parent = definitionKey(context);
+      while (parent.length > scope.length) {
+        const type = find(parent+'.'+key);
+        if (type) return {type};
+        const dot = parent.lastIndexOf('.');
+        if (dot < 0) break;
+        parent = parent.slice(0,dot);
       }
     }
-    const exact = find(key);
-    if (exact) return exact;
-    const candidates = new Set();
-    for (const u of imports(context)) if (!u.alias && !u.static) {
-      const type = find(u.name + '.' + key);
-      if (type) candidates.add(type);
+    const {levels,aliases} = scopes(context);
+    const first = aliases.size ? path.split(/[.<[?]/,1)[0] : undefined;
+    let level = scope;
+    for (;;) {
+      const group = levels.get(level);
+      const alias = group?.aliases.get(first);
+      if (alias) {
+        const expanded = alias + name.slice(first.length);
+        return {...direct(keyOf(expanded.replace(/\?$/,''))),expanded};
+      }
+      const match = direct(level ? level+'.'+key : key);
+      if (match) return match;
+      if (group) {
+        let type;
+        for (const prefix of group.imports) {
+          const candidate = find(prefix+'.'+key);
+          if (!candidate) continue;
+          if (type && type !== candidate) throw new Error('Ambiguous type: '+path);
+          type = candidate;
+        }
+        if (type) return {type};
+      }
+      if (!level) break;
+      level = level.slice(0,Math.max(0,level.lastIndexOf('.')));
     }
-    if (candidates.size > 1) throw new Error('Ambiguous type: ' + path);
-    if (candidates.size) return candidates.values().next().value;
     if (unit.globalUsings && context) return;
     const matches = short.get(key);
-    if (matches?.length === 1) return matches[0];
+    if (matches?.length === 1) return {type:matches[0]};
     if (matches?.length) throw new Error('Ambiguous type: ' + path);
   }
   function namespace(path) {
+    if (!namespaces.size || !path.includes('.')) return namespaces.get(path);
     let node = namespaces;
     for (const part of path.split('.')) {
       node = node.get(part);
@@ -139,6 +202,6 @@ export function names(unit) {
     if (matches.length !== 1) throw new Error('Expected one matching class');
     return matches[0];
   }
-  return {root,lookupType,namespace,namespaceMember,nested,declaring,expand,imports,fullName,
-    namespacePath:node=>namespacePaths.get(node)};
+  return {root,lookupType,namespace,namespaceMember,nested,declaring,expand,imports,fullName,binding,importPath,
+    staticImports:context=>scopes(context).statics,namespacePath:node=>namespacePaths.get(node)};
 }

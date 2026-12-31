@@ -359,6 +359,61 @@ test('outer joins delay buffering, skip unused sources and supply value-type def
   `),[false,0,10,2,[22,3],[11,20],0]);
 });
 
+test('OfType and Cast preserve namespace identities inside closed CLR collections',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    using System.Collections.Generic;
+    namespace A { class Item {} enum State { Ready } }
+    namespace B { class Item {} enum State { Ready } }
+    class Probe {
+      int[] Counts() {
+        var items = new object[] {
+          new List<A.Item>(), new List<B.Item>(),
+          new Dictionary<A.State,string>(), new Dictionary<B.State,string>(),
+          new HashSet<A.Item>(), new HashSet<B.Item>()
+        };
+        return new[] {
+          items.OfType<List<A.Item>>().Count(),
+          items.OfType<System.Collections.Generic.List<B.Item>>().Count(),
+          items.OfType<Dictionary<A.State,System.String>>().Count(),
+          items.OfType<Dictionary<A.State,string?>>().Count(),
+          items.OfType<Dictionary<A.State?,string>>().Count(),
+          items.OfType<HashSet<B.Item>>().Count(),
+          items.OfType<IEnumerable<A.Item>>().Count(),
+          items.OfType<IDictionary<B.State,string>>().Count(),
+          items.OfType<IReadOnlyList<B.Item>>().Count()
+        };
+      }
+      bool Nested() {
+        object item = new List<Dictionary<A.State,string>>();
+        try { new object[]{item}.Cast<List<Dictionary<B.State,string>>>().First(); }
+        catch (InvalidCastException) {
+          return item is List<Dictionary<A.State,string>> && item is not List<Dictionary<B.State,string>>;
+        }
+        return false;
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Counts'),[1,1,1,1,0,1,2,1,1]);
+  assert.equal(instance.invoke('Nested'),true);
+});
+
+test('generic type filters keep host allowlists exact even on array-backed objects',async t=>{
+  const item = [];
+  const instance = await new CSharpInterpreter({
+    globals:{Items:[item]},hostTypes:new WeakMap([[item,['List<int>']]])
+  }).createAsync(`
+    using System.Linq;
+    using System.Collections.Generic;
+    class Probe {
+      int[] Run() => new[] { Items.OfType<List<int>>().Count(), Items.OfType<List<string>>().Count(),
+                            Items.OfType<IEnumerable<int>>().Count() };
+    }`);
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Run'),[1,0,0]);
+});
+
 test('OfType and Cast distinguish equal boxed primitives and reject widening on unbox',async ()=>{
   const data = [2,2,2,2,2,2,null];
   ['int','long','uint','ulong','double','float'].forEach((type,i) => markBox(data,i,type));
@@ -716,4 +771,19 @@ test('sum widens narrow projections and resolves method groups before enumeratin
         rows.Sum(n=>(uint)uint.MaxValue),calls };
     }
   `),[true,'Int64',0,1.5,'Int64','Int32','Byte',8589934590,1]);
+});
+test('OfType distinguishes boxed enum cases from equally valued ints and other namespaces',async()=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    namespace A { enum State { Ok } }
+    namespace B { enum State { Ok } }
+    class Probe {
+      public int[] Run() {
+        var values = new object[]{A.State.Ok,B.State.Ok,0};
+        return new int[]{values.OfType<A.State>().Count(),values.OfType<B.State>().Count(),
+          values.OfType<int>().Count(),values.OfType<System.Enum>().Count()};
+      }
+    }`, 'Probe');
+  try { assert.deepEqual(script.invoke('Run'),[1,1,1,2]); }
+  finally { script.dispose(); }
 });

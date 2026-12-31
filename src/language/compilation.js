@@ -1,4 +1,4 @@
-import {mergePartials} from './declarations.js';
+import {assignMemberScope,mergePartials} from './declarations.js';
 
 // Paths identify syntax trees and diagnostics. They are never resolved or read.
 export function compilation(files,parseFile,analysis) {
@@ -14,8 +14,11 @@ export function compilation(files,parseFile,analysis) {
     paths.add(path);
     try {
       const unit = parseFile(source);
-      if (analysis) for (const directive of unit.usings)
-        if (directive.global) analysis.directives.set(directive,path);
+      for (const directive of unit.usings) {
+        directive.sourcePath = path;
+        if (analysis && directive.global) analysis.directives.set(directive,path);
+      }
+      for (const alias of unit.externAliases) alias.sourcePath = path;
       usings.push(...unit.usings);
       externAliases.push(...unit.externAliases);
       assemblyAttributes.push(...unit.assemblyAttributes);
@@ -54,15 +57,14 @@ export function compilation(files,parseFile,analysis) {
     }
   }
   const globalUsings = usings.filter(u=>u.global);
+  const scopes = new WeakMap();
   for (const cls of classes) {
-    cls.usings = [...globalUsings,...cls.usings.filter(u=>!u.global)];
-    // A partial method body keeps its own imports after merging the parts.
-    const lexical = {sourcePath:cls.sourcePath,usings:cls.usings,namespace:cls.namespace,
-      declaringType:cls.declaringType,declaringArities:cls.declaringArities,name:cls.name,generic:cls.generic};
-    for (const member of [...cls.methods,...cls.fields]) {
-      member.sourcePath = cls.sourcePath;
-      member.lexical = lexical;
+    if (globalUsings.length) {
+      if (!scopes.has(cls.usings))
+        scopes.set(cls.usings,[...globalUsings,...cls.usings.filter(u=>!u.global)]);
+      cls.usings = scopes.get(cls.usings);
     }
+    assignMemberScope(cls);
   }
   if (analysis) for (const [first,parts] of analysis.parts)
     parts[0] = {...first,bases:[...first.bases],fields:[...first.fields],methods:[...first.methods],

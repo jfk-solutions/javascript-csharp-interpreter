@@ -548,9 +548,12 @@ export function tasks(context) {
     }
   });
   const ValueTask = Object.freeze({CompletedTask:Task.CompletedTask,FromResult,FromException,FromCanceled});
+  const defaultValueTask = ([type]) => type ? FromResult(context.defaultValue(type)) : Task.CompletedTask;
   return {
     globals: {Task,TaskStatus,TaskCreationOptions,ValueTask},
-    classes: {TaskCompletionSource,ValueTask:value=>value instanceof Promise ? value : FromResult(value)},
+    defaults: {ValueTask:defaultValueTask},
+    classes: {TaskCompletionSource,ValueTask:genericMethod((types,...args)=>
+      !args.length ? defaultValueTask(types) : args[0] instanceof Promise ? args[0] : FromResult(args[0]))},
     convert(value) {
       if (value instanceof Promise) track(value);
     },

@@ -164,6 +164,42 @@ test('a ref-returning local function named nameof can target a mixed deconstruct
   assert.equal(instance.invoke('Run'),2345);
 });
 
+test('nested deconstruction keeps grouped and null-suppressed ref calls writable', () => {
+  const instance = new CSharpInterpreter().create(`
+    using A = System;
+    class Sample {
+      int Run() {
+        int[] cells = { 0, 0 };
+        int i = 0, j = 1;
+        ref int nameof(int n) => ref cells[n];
+        ((nameof(i)!), (checked((nameof(j))!), A::Int32 n)) = (1, (2, 3));
+        return cells[0] * 100 + cells[1] * 10 + n;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'),123);
+});
+
+test('checked and unchecked deconstruction targets evaluate indices before tuple values', () => {
+  const instance = new CSharpInterpreter().create(`
+    using A = System;
+    class Sample {
+      int Run() {
+        int[] values = { 0 };
+        int max = int.MaxValue;
+        int writes = 0;
+        int Next() => ++writes;
+        try {
+          (checked(values[(max + 1) & 1]), A::Int32 n) = (Next(), 2);
+        } catch (A::OverflowException) { writes += 4; }
+        checked {
+          (unchecked(values[(max + 1) & 1]), (global::System.Int32, A::Int32) pair) = (Next(), (6, 7));
+          return values[0] * 100 + pair.Item1 * 10 + pair.Item2;
+        }
+      }
+    }`);
+  assert.equal(instance.invoke('Run'),567);
+});
+
 test('using disposes the converted resource and honors explicit IDisposable implementations', () => {
   const log = [];
   const instance = new CSharpInterpreter({globals:{Log:value=>log.push(value)}}).create(`

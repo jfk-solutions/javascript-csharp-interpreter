@@ -3,8 +3,8 @@ import { makeKeySelector } from '../runtime/keys.js';
 import { inferOutType, isReference } from '../runtime/references.js';
 import { Thrown } from '../runtime/errors.js';
 import { stringComparerKey } from './system/strings.js';
-import { simple, typeArguments } from '../runtime/types.js';
-import { delegateSignature, scalarType } from '../runtime/generics.js';
+import { canonicalToken, typeArguments } from '../runtime/types.js';
+import { canonical, delegateSignature, nullableSyntax, scalarType, widening } from '../runtime/generics.js';
 import { projectionType } from '../runtime/lambdas.js';
 import { aliasBoxes, boxedAt, markBox } from '../runtime/boxing.js';
 import { genericMethod, withCallContext } from '../runtime/host.js';
@@ -25,6 +25,19 @@ const objectSets = new WeakMap();
 const elementType = Symbol.for('csharp.elementType');
 const argumentType = hint => hint?.boxedType ?? hint?.type;
 const contextual = fn => withCallContext((...args) => fn({},[],...args),fn);
+
+// A boxed nullable contains its underlying type. Normalize CLR aliases
+// without collapsing distinct enums such as A.State and B.State.
+function boxType(type) {
+  if (!type) return;
+  type = nullableSyntax(type);
+  if (type.endsWith('?')) type = type.slice(0,-1);
+  return type.includes('<') ? canonical(type) : canonicalToken(type);
+}
+function objectSlot(type) {
+  const name = boxType(type);
+  return name === 'object' || name === 'dynamic';
+}
 
 // Equal JS values in different slots may represent 1, 1L and 1.0.
 function storeAt(array,index,item,type) {
@@ -219,6 +232,17 @@ export function collections(runtime) {
   runtime.createList = items => list(items);
   runtime.createDictionary = () => Dictionary();
   const { tick, defaultValue = () => null, copyValue = identity, structKey, isType } = runtime;
+  function keyType(type) {
+    const name = boxType(type);
+    if (!name || name.includes('.') || name.includes('<') || widening.has(name) ||
+        ['string','bool','object','dynamic','var'].includes(name)) return name;
+    // A local declared with an imported enum's short name must compare
+    // equal to the same constant written with a fully qualified name.
+    const definition = runtime.lookupType?.(name);
+    if (definition?.kind !== 'enum') return name;
+    return definition.closedName ??
+      [definition.namespace,definition.declaringType,definition.name].filter(Boolean).join('.');
+  }
   // Contains(T, IEqualityComparer<T>) is an extension when LINQ is loaded.
   const contains = (value, test) => function(item,comparer) {
     if (arguments.length === 1) return test(item);
@@ -273,7 +297,7 @@ export function collections(runtime) {
     const absent = Object.freeze(Object.create(null));
     function resolve(key,hint,insert = false) {
       if (typeof key !== 'number' && typeof key !== 'string' && typeof key !== 'bigint') return key;
-      const type = simple(argumentType(hint));
+      const type = keyType(argumentType(hint));
       if (!type || type === 'object' || type === 'dynamic' || type === 'var' || type === scalarType(key)) return key;
       let bucket = buckets.get(type);
       if (bucket?.has(key)) return bucket.get(key);
@@ -295,7 +319,7 @@ export function collections(runtime) {
     // Other CLR modules use the ordinary JS factory without generic arguments.
     if (this !== undefined || !Array.isArray(types) || !Object.isFrozen(types))
       return Dictionary(...arguments);
-    if (!['object','dynamic'].includes(simple(types[0]))) return Dictionary(...args);
+    if (!objectSlot(types[0])) return Dictionary(...args);
     const comparer = isComparer(args[0]) ? args.shift() : args[1];
     if (stringComparerKey(comparer)) return Dictionary(args[0],comparer);
     const source = args[0];
@@ -337,7 +361,7 @@ export function collections(runtime) {
     const type = objectMap?.types[1] ?? typeArguments(isType?.hostTypes?.get(target)?.[0] ?? '')[1];
     let resolved = key;
     const resolve = insert => resolved = objectMap ? objectMap.resolve(key,hint,insert) : key;
-    const boxed = ['object','dynamic'].includes(simple(type));
+    const boxed = objectSlot(type);
     return {
       type,
       get boxedType() { return boxed ? target.box(resolved) : undefined; },
@@ -364,7 +388,7 @@ export function collections(runtime) {
     const prototype = managed ? KeyedMap.prototype : Map.prototype;
     const exists = prototype.has.call(dictionary,key);
     result.type ??= typeArguments(isType?.hostTypes?.get(dictionary)?.[0] ?? hints[0]?.type ?? '')[1];
-    if (managed && ['object','dynamic'].includes(simple(result.type)))
+    if (managed && objectSlot(result.type))
       result.boxedType = exists ? dictionary.box(key) : argumentType(hints[2]);
     if (exists) return prototype.get.call(dictionary,key,result.type);
     return fallback === undefined ? defaultValue(result.type) : copyValue(fallback,result.type);
@@ -450,7 +474,7 @@ export function collections(runtime) {
   const hashSetFactory = genericMethod(function(types,...args) {
     if (this !== undefined || !Array.isArray(types) || !Object.isFrozen(types))
       return HashSet(...arguments);
-    return ['object','dynamic'].includes(simple(types[0])) ? objectSetFactory(...args) : HashSet(...args);
+    return objectSlot(types[0]) ? objectSetFactory(...args) : HashSet(...args);
   });
 
   function Stack(input) {
@@ -656,7 +680,7 @@ export function collections(runtime) {
         });
       }
       const managed = value instanceof KeyedMap;
-      const boxed = managed && ['object','dynamic'].includes(simple(args[1]));
+      const boxed = managed && objectSlot(args[1]);
       if (managed) {
         if (key === 'Capacity') return read(value.capacity);
         if (key === 'EnsureCapacity') return read(size => value.ensureCapacity(size));
@@ -729,11 +753,11 @@ export function collections(runtime) {
         ContainsKey:contextual((_,hints,k) => prototype.has.call(value,resolve(k,hints))),
         ContainsValue:contextual((_,hints,item) => {
           const {equals} = equality(null,runtime);
-          const type = boxed && simple(argumentType(hints[0]) ?? scalarType(item));
+          const type = boxed && keyType(argumentType(hints[0]) ?? scalarType(item));
           for (const pair of iterate(value,tick)) {
             if (type && pair.Value != null && typeof pair.Value !== 'object' &&
                 !['object','dynamic'].includes(type) &&
-                simple(value.storedBox(pair.Key) ?? scalarType(pair.Value)) !== type) continue;
+                keyType(value.storedBox(pair.Key) ?? scalarType(pair.Value)) !== type) continue;
             if (equals(pair.Value,item)) return true;
           }
           return false;
@@ -767,7 +791,7 @@ export function collections(runtime) {
     let binding = listBindings.get(value);
     if (!binding || binding.tagged !== tagged || binding.receiver !== receiver) {
       const element = tagged ?? typeArguments(receiver)[0];
-      const boxed = ['object','dynamic'].includes(simple(element)) || legacyLists.has(value);
+      const boxed = objectSlot(element) || legacyLists.has(value);
       binding = {tagged, receiver, element, boxed, add:null, methods:null};
       listBindings.set(value, binding);
     }
@@ -881,14 +905,14 @@ export function collections(runtime) {
     function position(reverse, item, start, count, requested) {
       const canonical = makeKeySelector(tick, structKey);
       const expected = canonical(item);
-      const type = simple(requested ?? scalarType(item));
+      const type = keyType(requested ?? scalarType(item));
       const bounds = searchRange(value.length,reverse,start,count);
       for (let n=0;n<bounds.count;n++) {
         tick();
         const index = reverse ? bounds.start-n : bounds.start+n;
         const v = value[index];
         if (boxed && type && v != null && typeof v !== 'object') {
-          const actual = simple(typeAt(index) ?? scalarType(v));
+          const actual = keyType(typeAt(index) ?? scalarType(v));
           if (actual && type !== actual && !['object','dynamic'].includes(type)) continue;
         }
         if (canonical(v,false) === expected || (Number.isNaN(v) && Number.isNaN(expected))) return index;
@@ -1024,7 +1048,7 @@ export function collections(runtime) {
           const convertedItem = convert(copy(item),index);
           output ??= projected.declared;
           converted.push(copyValue(convertedItem,projected.declared ?? output));
-          if (['object','dynamic'].includes(simple(output)))
+          if (objectSlot(output))
             markBox(converted,index,projected.type ?? (selector === 'identity' ? typeAt(index) ?? element : selector));
           index++;
         }

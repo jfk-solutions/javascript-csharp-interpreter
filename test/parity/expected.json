@@ -930,5 +930,24 @@
     "NestedProperty": "Double[]",
     "Property": "Int64[]",
     "PropertySelector": "Int64[]"
+  },
+  "NamespaceLookup": {
+    "AliasConstructed": "2",
+    "AliasQualifier": "2",
+    "AliasQualifierWithLocal": "14",
+    "AliasShadowsOuter": "2",
+    "ClosedAlias": "Int32",
+    "ImportedNested": "6",
+    "ImportedStatic": "12",
+    "LocalConstruction": "3",
+    "LocalNamespace": "3",
+    "NamespaceAlias": "2",
+    "NestedAlias": "Int32/Int64",
+    "NestedThroughAlias": "Int32/String",
+    "RelativeNamespace": "1",
+    "RelativeQualified": "99",
+    "RootConstruction": "1",
+    "RootQualifier": "1",
+    "ValueShadowsAlias": "3"
   }
 }

@@ -94,7 +94,7 @@ export function dispatchTable(p,lookupType) {
       const options = [];
       for (const template of methods) {
         const method = p.resolveMethod(template,args,names,types,owner);
-        const match = method && candidate(method,args,names,p.isType,p.scriptType);
+        const match = method && candidate(method,args,names,p.isType,p.scriptType,owner);
         if (match) {
           match.template = template;
           options.push(match);
@@ -134,7 +134,7 @@ export function dispatchTable(p,lookupType) {
     const options = [];
     for (const f of type.fields) {
       if (f.explicitInterface || f.name !== key || !!f.static !== isStatic) continue;
-      const match = candidate(f,indices,names,p.isType,p.scriptType);
+      const match = candidate(f,indices,names,p.isType,p.scriptType,type);
       if (match) options.push(match);
     }
     return options.length ? choose(options,key) : undefined;

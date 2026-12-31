@@ -26,7 +26,9 @@ function quote(value) {
 }
 
 const JsonValueKind = Object.freeze({Undefined:0,Object:1,Array:2,String:3,Number:4,True:5,False:6,Null:7});
-const JsonIgnoreCondition = Object.freeze({Never:0,Always:1,WhenWritingDefault:2,WhenWritingNull:3});
+const JsonIgnoreCondition = Object.freeze({
+  Never:0,Always:1,WhenWritingDefault:2,WhenWritingNull:3,WhenWriting:4,WhenReading:5
+});
 const rawElements = new WeakMap();
 const documents = new WeakSet();
 const undefinedElement = Object.freeze({ValueKind:JsonValueKind.Undefined});
@@ -281,15 +283,17 @@ export function json(context) {
   function properties(cls,options) {
     if (!schemas.has(cls)) {
       const fields = new Map(), seen = new Set();
-      for (let base = cls; base; base = lookupType(base.base)) {
+      for (let base = cls; base; base = lookupType(base.base,base)) {
         if (seen.has(base) || seen.size >= 64) invalid('Invalid class hierarchy');
         seen.add(base);
         for (const f of base.fields) {
           tick();
           if (f.public && !f.static && !f.parameters && !f.event && !fields.has(f.name)) {
             const name = attribute(f,'JsonPropertyName')?.args[0]?.value;
-            fields.set(f.name,{...f,jsonName:typeof name === 'string' ? name : undefined,
-              ignore:ignoreCondition(f),readable:publicAccessor(f,'get'),
+            const ignore = ignoreCondition(f);
+            fields.set(f.name,{...f,owner:base,jsonName:typeof name === 'string' ? name : undefined,
+              ignore,skipInput:ignore === JsonIgnoreCondition.Always || ignore === JsonIgnoreCondition.WhenReading,
+              readable:publicAccessor(f,'get'),
               writable:!f.readonly && publicAccessor(f,'set')});
           }
         }
@@ -397,7 +401,8 @@ export function json(context) {
         for (const info of fields) {
           tick();
           const {name,type} = info;
-          if (!info.readable || info.ignore === JsonIgnoreCondition.Always) continue;
+          if (!info.readable || info.ignore === JsonIgnoreCondition.Always ||
+              info.ignore === JsonIgnoreCondition.WhenWriting) continue;
           if (options?.IgnoreReadOnlyProperties && info.property && !info.writable && info.ignore === undefined) continue;
           const condition = info.ignore ?? ignore;
           const field = member(value,name).get();
@@ -420,7 +425,7 @@ export function json(context) {
     return parts.join('');
   }
 
-  function bind(node,type,options) {
+  function bind(node,type,options,owner) {
     tick();
     if (node.kind === JsonValueKind.Null && defaultValue(type) === null &&
         (type.endsWith('?') || simple(type) !== 'JsonElement')) return null;
@@ -452,13 +457,13 @@ export function json(context) {
     }
     if (type.endsWith('[]')) {
       if (!array) invalid('Expected an array for ' + type);
-      const values = node.items.map(v => bind(v,type.slice(0,-2),options));
+      const values = node.items.map(v => bind(v,type.slice(0,-2),options,owner));
       return Object.defineProperty(values,arrayType,{value:type});
     }
     const generic = typeArguments(type);
     if ((listTypes.has(name) || name === 'HashSet') && generic.length === 1) {
       if (!array) invalid('Expected an array for ' + type);
-      const items = node.items.map(v => bind(v,generic[0],options));
+      const items = node.items.map(v => bind(v,generic[0],options,owner));
       if (name === 'HashSet') return construct(type,[items]);
       // Empty lists and null items carry no runtime evidence of T.
       // Keep the declared element type for subsequent indexer and method calls.
@@ -471,11 +476,11 @@ export function json(context) {
       if (array || simple(generic[0]) !== 'string')
         invalid('Expected an object with string keys');
       const result = context.createDictionary?.() ?? new Map();
-      for (const [key,child] of node.properties) result.set(key,bind(child,generic[1],options));
+      for (const [key,child] of node.properties) result.set(key,bind(child,generic[1],options,owner));
       context.tag(result,'Dictionary<'+generic.join(',')+'>','Dictionary');
       return result;
     }
-    const cls = lookupType(type);
+    const cls = lookupType(type,owner);
     if (!cls || array) invalid('Expected a script class for ' + type);
     const fields = properties(cls,options);
     const normalize = key => options?.PropertyNameCaseInsensitive === true ? key.toLowerCase() : key;
@@ -493,24 +498,26 @@ export function json(context) {
       if (!field) invalid('Missing matching property for ' + param.name);
       used.add(field.name);
       const key = normalize(propertyName(field,options));
-      return field.ignore !== JsonIgnoreCondition.Always && incoming.has(key) ?
-        bind(incoming.get(key),param.type,options) : defaultValue(param.type);
+      return !field.skipInput && incoming.has(key) ?
+        bind(incoming.get(key),param.type,options,cls) : defaultValue(param.type);
     });
-    const instance = construct(type,args);
+    // Keep the resolved declaration: a short name may be ambiguous outside
+    // the namespace of the property or constructor parameter that used it.
+    const instance = construct(type,args,null,undefined,cls);
     for (const field of fields) {
       tick();
       const key = normalize(propertyName(field,options));
-      if (field.ignore === JsonIgnoreCondition.Always || !field.writable ||
+      if (field.skipInput || !field.writable ||
           used.has(field.name) || !incoming.has(key)) continue;
-      member(instance,field.name).set(bind(incoming.get(key),field.type,options));
+      member(instance,field.name).set(bind(incoming.get(key),field.type,options,field.owner));
     }
     return instance;
   }
 
-  function deserialize(text,type,options) {
+  function deserialize(text,type,options,owner) {
     validateOptions(options);
     if (!type) invalid('Expected JSON text and a result type');
-    return bind(parseTree(jsonText(text,tick),tick).root,type,options);
+    return bind(parseTree(jsonText(text,tick),tick).root,type,options,owner);
   }
 
   function writer(convert) {
@@ -532,11 +539,11 @@ export function json(context) {
       JsonException: Message => ({Name:'JsonException', Message}),
       JsonSerializerOptions,
     },
-    member(target,key,{types,index} = {}) {
+    member(target,key,{types,index,owner} = {}) {
       if (target === JsonSerializer && key === 'Deserialize')
-        return {get: () => (text,options) => deserialize(text,types?.[0],options),result:types?.[0]};
+        return {get: () => (text,options) => deserialize(text,types?.[0],options,owner),result:types?.[0]};
       if ((rawElements.has(target) || documents.has(target)) && key === 'Deserialize')
-        return {get: () => options => deserialize(target,types?.[0],options),result:types?.[0]};
+        return {get: () => options => deserialize(target,types?.[0],options,owner),result:types?.[0]};
       if (!index && rawElements.has(target)) {
         const results = {GetInt64:'long',GetUInt64:'ulong',GetDecimal:'decimal',GetBytesFromBase64:'byte[]'};
         if (Object.hasOwn(results,key)) return {get:()=>target[key],result:results[key]};

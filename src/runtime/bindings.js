@@ -156,10 +156,36 @@ function bindingType(name) {
 const valueTypes = new Set([...widening.keys(),'bool','Guid','DateTime','DateTimeOffset','TimeSpan',
   'DateOnly','TimeOnly','ValueTuple','KeyValuePair','Index','Range']);
 const builtins = new Set([...valueTypes,'object','dynamic','string']);
-function referenceDeclaration(name,isType,owner) {
+function declaration(name,isType,owner) {
   if (builtins.has(name) || name.endsWith(']') || name.startsWith('(')) return;
-  const cls = isType.lookupType?.(name,owner);
-  if (cls && !cls.recordStruct && ['class','record','interface'].includes(cls.kind)) return cls;
+  return isType.lookupType?.(name,owner);
+}
+
+// Keep CLR keyword aliases, but never erase a script declaration's namespace
+// when comparing identity, including arrays and by-reference arguments.
+function identity(name,isType,owner,cls) {
+  if (builtins.has(name)) return name;
+  if (arguments.length < 4) cls = declaration(name,isType,owner);
+  if (name.endsWith(']') || name.endsWith(']?')) {
+    const raw = name.replace(/\?$/,'');
+    const suffix = raw.match(/(?:\[,*\])+$/)?.[0];
+    if (suffix) {
+      const element = raw.slice(0,-suffix.length);
+      return identity(element,isType,owner) + (element.endsWith('?') ? '?' : '') + suffix;
+    }
+  }
+  const type = cls && isType.fullName ? isType.fullName(cls) : bindingType(name);
+  if (!type.includes('<') || !isType.fullName) return type;
+  // A collection or delegate argument may use a local alias or import even
+  // when its outer declaration belongs to the CLR.
+  let budget = 1_000_000;
+  return type.replace(/([<,])([_\p{L}][\p{L}\p{M}\p{N}_.]*)(?=[>,?[\]])/gu,(_,prefix,arg)=>{
+    const nested = declaration(arg,isType,owner);
+    if (!nested) return prefix+arg;
+    const resolved = isType.fullName(nested);
+    if ((budget -= resolved.length) < 0) throw new RangeError('Generic substitution limit');
+    return prefix+resolved;
+  });
 }
 export function valueType(name,isType) {
   if (!name || /\]\??$/.test(name)) return false;
@@ -168,11 +194,12 @@ export function valueType(name,isType) {
   return cls?.kind === 'struct' || cls?.kind === 'union' || cls?.kind === 'enum' || !!cls?.recordStruct;
 }
 
-function argumentType(value,declared,scriptType,isType) {
-  if (declared && declared !== 'var' && declared !== 'dynamic') return bindingType(declared);
+function argumentType(value,declared,scriptType,isType,owner) {
+  if (declared && declared !== 'var' && declared !== 'dynamic') return identity(declared,isType,owner);
   const scalar = scalarType(value);
   if (scalar) return scalar;
   const type = scriptType?.(value);
+  if (type && isType.fullName) return isType.fullName(type);
   if (type?.closedTypes?.length) return bindingType(type.name+'<'+type.closedTypes.join(',')+'>');
   if (type) return type.name;
   const registered = isType.hostTypes?.get(value)?.[0];
@@ -181,20 +208,20 @@ function argumentType(value,declared,scriptType,isType) {
 
 // Explicit lambda parameters and explicit return types require identity,
 // unlike the implicit conversions permitted for values returned by the body.
-function lambdaRank(lambda,signature,isType,owner,locals) {
+function lambdaRank(lambda,signature,isType,owner,locals,targetOwner) {
   const {args,result,modifiers} = signature;
   if (lambda.omittedParameters) {
     if (modifiers?.includes('out')) return;
   } else if (lambda.params.length !== args.length) return;
   for (let i=0;i<args.length;i++) {
     const type = lambda.types?.[i];
-    if (type && bindingType(type) !== bindingType(args[i])) return;
+    if (type && identity(type,isType,owner) !== identity(args[i],isType,targetOwner)) return;
     const mode = lambda.modifiers?.[i] ?? null;
     if (!lambda.omittedParameters && mode !== (modifiers?.[i] ?? null) && mode !== 'params') return;
   }
   const output = lambdaOutput(lambda,args,isType.tick,owner,isType,locals);
   if (!output) return 1;
-  const source = bindingType(output), target = bindingType(result);
+  const source = identity(output,isType,owner), target = identity(result,isType,targetOwner);
   if (source === target) return 0;
   if (lambda.result || source === 'void') return;
   if (target === 'void') {
@@ -216,10 +243,10 @@ function conversion(value,source,target,type,isType,hint,nullableSource,nullable
   const allowed = isType.hostTypes?.get(value);
   if (allowed?.includes(target.replace(/\?$/,'')))
     return allowed[0] === target.replace(/\?$/,'') ? 0 : 1;
-  if (definition && source && !nullableSource) {
+  if (definition && source && (!nullableSource || nullableTarget)) {
     // A variable declared as Base is not implicitly convertible to Derived,
     // even if its current value happens to be an instance of Derived.
-    const from = isType.lookupType(declared && !['dynamic','var'].includes(declared) ? declared : source);
+    const from = isType.lookupType(declared && !['dynamic','var'].includes(declared) ? declared : source,hint?.typeOwner);
     if (from) {
       if (from === definition) return nullableTarget ? 1 : 0;
       if (scriptAssignable(from,definition,isType.lookupType)) return 1;
@@ -233,13 +260,15 @@ function conversion(value,source,target,type,isType,hint,nullableSource,nullable
   if (projected === false) return;
   if (!projected && source?.includes('<') && type.includes('<') && simple(source) === simple(type) &&
       source !== type) return;
-  if (value != null && typeof value === 'object' && type !== 'object' && type !== 'dynamic' &&
-      !isType(value,target) && !source) {
+  if (!source && value != null && typeof value === 'object' && type !== 'object' && type !== 'dynamic' &&
+      !isType(value,target)) {
     if (isType.hostConversions?.get(value)) return 2;
     if (allowed || !/^(?:Action|Func|Task|ValueTask)$/.test(simple(target))) return;
   }
   if (nullableSource && !nullableTarget && valueType(target,isType)) return;
   if (source && source === type) return nullableTarget && !nullableSource ? 1 : 0;
+  if (type.endsWith('[]') && source?.endsWith('[]'))
+    return referenceElement(source.slice(0,-2),type.slice(0,-2),isType) ? 1 : undefined;
   if (type === 'object' || type === 'dynamic') return 3;
   if (value == null) {
     if (!nullableTarget && valueType(target,isType)) return;
@@ -303,7 +332,8 @@ function singleParamsElement(target,declared,value,isType) {
   return Array.isArray(value) && !isType(value,array,declared);
 }
 
-export function candidate(method,args,names,isType,scriptType) {
+export function candidate(method,args,names,isType,scriptType,owner) {
+  owner = method.lexical ?? owner;
   // An unclosed template did not acquire all its type arguments. It cannot
   // compete with a real overload using an erased T as a catch-all.
   if (method.generic?.length && !method.closedTypes) return;
@@ -343,13 +373,13 @@ export function candidate(method,args,names,isType,scriptType) {
         target = elementType(target);
       }
     }
-    const source = argumentType(value,declared,scriptType,isType);
-    const type = bindingType(target);
+    const source = argumentType(value,declared,scriptType,isType,hint?.typeOwner);
+    const definition = declaration(target,isType,owner);
+    const type = identity(target,isType,owner,definition);
     const nullableTarget = target.endsWith('?') && valueType(target,isType);
     if (byRef && source && (source !== type || nullableSource !== nullableTarget)) return;
-    const definition = byRef ? undefined : referenceDeclaration(target,isType,method.lexical);
-    const signature = !byRef && hint?.lambda && delegateSignature(target,isType.lookupType,method.lexical);
-    let rank = byRef ? 0 : signature ? lambdaRank(hint.lambda,signature,isType,hint.lambdaOwner,isType.lambdaLocals?.(value))
+    const signature = !byRef && hint?.lambda && delegateSignature(target,isType.lookupType,owner);
+    let rank = byRef ? 0 : signature ? lambdaRank(hint.lambda,signature,isType,hint.lambdaOwner,isType.lambdaLocals?.(value),owner)
       : conversion(value,source,target,type,isType,hint,nullableSource,nullableTarget,definition);
     if (rank == null) {
       if (signature) return;
@@ -456,16 +486,16 @@ function better(a,b) {
   return betterMode && !worseMode;
 }
 
-export function select(methods,args,names,isType,scriptType) {
+export function select(methods,args,names,isType,scriptType,owner) {
   const name = methods[0]?.name ?? 'constructor';
   if (methods.length === 1) {
-    const match = candidate(methods[0],args,names,isType,scriptType);
+    const match = candidate(methods[0],args,names,isType,scriptType,owner);
     if (match) return match;
     throw new Error('Unknown method or wrong argument count: ' + name);
   }
   const candidates = [];
   for (const method of methods) {
-    const match = candidate(method,args,names,isType,scriptType);
+    const match = candidate(method,args,names,isType,scriptType,owner);
     if (match) candidates.push(match);
   }
   return choose(candidates,name);

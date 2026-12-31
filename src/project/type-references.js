@@ -5,7 +5,6 @@ import {tupleFields} from '../runtime/tuples.js';
 // label, namespace or calling convention is not a dependency.
 function element(text) {
   return text.trim().replace(/^(?:ref readonly|ref|in|out)\s+/,'')
-    .replace(/^global::/,'').replaceAll('::','.')
     .replace(/(?:\?|\*|\[,*\])+$/,'');
 }
 

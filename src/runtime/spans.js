@@ -1,5 +1,5 @@
 import {deferred} from '../clr/sequence.js';
-import {simple} from './types.js';
+import {simple,convert,primitiveMatch,defaultValue} from './types.js';
 import {Thrown} from './errors.js';
 
 const elements = new Set(['bool','char','sbyte','byte','short','ushort','int','uint',
@@ -22,8 +22,21 @@ export function stackElement(node,type) {
 
 // A slice retains its backing store. Neither a pointer nor a writable
 // JavaScript array is exposed through the span's public members.
-export function managedSpan(p,items,element,type,initialized) {
+export function managedSpan(p,items,element,type,initialized,arrayBacked = false) {
   const initial = p.defaultValue(element);
+  // An array view can reference host storage. Never follow inherited slots
+  // or invoke host accessors, including after a view has been constructed.
+  function read(index) {
+    if (!arrayBacked) return items[index];
+    const slot = Object.getOwnPropertyDescriptor(items,index);
+    if (!slot || !Object.hasOwn(slot,'value')) throw new TypeError('Expected array data');
+    return slot.value;
+  }
+  function write(index,value) {
+    if (arrayBacked && !Object.getOwnPropertyDescriptor(items,index)?.writable)
+      throw new TypeError('Expected writable array data');
+    items[index] = value;
+  }
   function store(value) {
     const converted = p.convert(value,element);
     if (converted==null || !p.isType(converted,element,element))
@@ -36,7 +49,7 @@ export function managedSpan(p,items,element,type,initialized) {
   }
   function view(start,length,readonly) {
     const value = deferred(function*() {
-      for (let i=0;i<length;i++) yield items[start+i];
+      for (let i=0;i<length;i++) yield read(start+i);
     });
     function access(readOnly) {
       const type = (readOnly ? 'ReadOnlySpan<' : 'Span<')+element+'>';
@@ -50,13 +63,13 @@ export function managedSpan(p,items,element,type,initialized) {
       function at(index) {
         if (!Number.isSafeInteger(index) || index<0 || index>=length)
           throw new Thrown({Name:'IndexOutOfRangeException',Message:'Span index outside bounds.'});
-        const ref = {type:element,get:()=>items[start+index]};
-        if (!readOnly) ref.set = v=>{ items[start+index] = store(v); };
+        const ref = {type:element,get:()=>read(start+index)};
+        if (!readOnly) ref.set = v=>write(start+index,store(v));
         return ref;
       }
       function fill(item) {
         const stored = store(item);
-        for (let i=0;i<length;i++) { p.tick(); items[start+i] = stored; }
+        for (let i=0;i<length;i++) { p.tick(); write(start+i,stored); }
       }
       function member(name) {
         switch (name) {
@@ -65,7 +78,7 @@ export function managedSpan(p,items,element,type,initialized) {
           case 'Slice': return {result:type,get:()=>slice};
           case 'ToArray': return {result:element+'[]',get:()=>()=>{
             const copy = [];
-            for (let i=0;i<length;i++) { p.tick(); copy.push(items[start+i]); }
+            for (let i=0;i<length;i++) { p.tick(); copy.push(read(start+i)); }
             return Object.defineProperty(copy,arrayType,{value:element+'[]'});
           }};
           case 'Fill': case 'Clear':
@@ -85,4 +98,10 @@ export function managedSpan(p,items,element,type,initialized) {
 
 export function spanAccess(value,type) {
   return views.get(value)?.(type);
+}
+
+export function arraySpan(runtime,items,element,type) {
+  if (!elements.has(simple(element))) throw new TypeError('Expected primitive span elements');
+  const p = {tick:runtime.tick,convert,defaultValue,isType:primitiveMatch};
+  return managedSpan(p,items,element,type,false,true);
 }

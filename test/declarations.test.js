@@ -68,7 +68,7 @@ test('nullable tuple aliases preserve element names, generic arguments and const
   assert.equal(usings[0].name,'(string? Name,int? Number)');
   assert.equal(usings[1].name,'System.Collections.Generic.IReadOnlyList<(int X,int Y)?[]?>');
   assert.deepEqual(contract.constraints,[{parameter:'T',types:['class?','Alias?','new()']}]);
-  assert.equal(contract.methods[0].result,'(Key?[] Values,System.Collections.Generic.Dictionary<string,T?>? Index)');
+  assert.equal(contract.methods[0].result,'(Key?[] Values,global::System.Collections.Generic.Dictionary<string,T?>? Index)');
 });
 
 test('attribute arguments are parsed as metadata on their respective declarations', () => {
@@ -502,7 +502,7 @@ test('generic method parameter attributes and alias-qualified explicit conversio
 });
 
 test('nested generic interface members share the exact type name of the base declaration', () => {
-  const {classes:[,contract,code]} = parse(`
+  const source = `
     namespace Ops;
     public class Group<T> {
       public interface I<TSelf> where TSelf : I<TSelf> {
@@ -518,7 +518,8 @@ test('nested generic interface members share the exact type name of the base dec
       static Code global::Ops.Group<int>.I<Code>.operator +(Code left,Code right) => new(left.Value + right.Value);
       static explicit global::Ops.Group<int>.I<Code>.operator int(Code value) => value.Value;
     }
-  `);
+  `;
+  const {classes:[,contract,code]} = parse(source);
   assert.deepEqual(contract.constraints,[{parameter:'TSelf',types:['I<TSelf>']}]);
   assert.deepEqual(contract.methods[0].constraints,[{parameter:'TResult',types:['notnull']}]);
   assert.equal(code.base,'Ops.Group<int>.I<Code>');
@@ -526,6 +527,11 @@ test('nested generic interface members share the exact type name of the base dec
   assert.deepEqual(members.map(m=>m.name),['this','Map','operator +','explicit operator int']);
   assert.ok(members.every(m=>m.explicitInterface === code.base));
   assert.deepEqual(members[1].generic,['TResult']);
+  const qualified = parse(source,undefined,true).classes[2];
+  assert.equal(qualified.base,'global::Ops.Group<int>.I<Code>');
+  const explicit = [...qualified.fields,...qualified.methods].filter(m=>m.explicitInterface);
+  assert.equal(explicit.length,4);
+  assert.ok(explicit.every(m=>m.explicitInterface === qualified.base));
 });
 
 test('qualified top-level resources and using aliases coexist with partial Program', () => {

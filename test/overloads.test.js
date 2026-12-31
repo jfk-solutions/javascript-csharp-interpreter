@@ -7,6 +7,77 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('namespace-qualified overloads distinguish value types, enum constants and delegate declarations',t=>{
+  const script = new CSharpInterpreter().create(`
+    namespace Left { struct Key {} enum Mode { On } delegate int Read(); }
+    namespace Right { struct Key {} enum Mode { On } delegate int Read(); }
+    class Sample {
+      string Pick(Left.Key key) => "L";
+      string Pick(Right.Key key) => "R";
+      string State(Right.Mode mode) => "R";
+      string State(Left.Mode mode) => "L";
+      string Map(Left.Read read) => "L";
+      string Map(Right.Read read) => "R";
+      string Run() {
+        var m = Right.Mode.On;
+        return Pick(new Left.Key()) + Pick(new Right.Key())
+             + State(Left.Mode.On) + State(m)
+             + Map((Left.Read)null) + Map((Right.Read)null);
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'LRLRLR');
+});
+
+test('namespace aliases preserve array, generic, ref, dynamic and lambda parameter identity',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using A = Left.Item;
+    using B = Right.Item;
+    namespace Left { class Item {} }
+    namespace Right { class Item {} }
+    class Sample {
+      string Pick(Left.Item item) => "L";
+      string Pick(Right.Item item) => "R";
+      string Change(ref Left.Item item) => "L";
+      string Change(ref Right.Item item) => "R";
+      string Rows(Left.Item[] data) => "L";
+      string Rows(Right.Item[] data) => "R";
+      string Read(Func<Left.Item,int> f) => "L";
+      string Read(Func<Right.Item,int> f) => "R";
+      string ListOf(List<Left.Item> items) => "L";
+      string ListOf(List<Right.Item> items) => "R";
+      string Run() {
+        A a = new A();
+        B b = null;
+        dynamic item = new B();
+        return Change(ref a) + Change(ref b) + Pick(a) + Pick(item)
+             + Rows(new A[0]) + Rows((B[])null) + Read((A x)=>1) + Read((B x)=>2)
+             + ListOf(new List<A>()) + ListOf(new List<B>());
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'LRLRLRLRLR');
+});
+
+test('field, property and method results bind in their declaration namespace',t=>{
+  const script = new CSharpInterpreter().create(`
+    namespace Left { class Item {} class Source { public Item Field; public Item Get() => null; } }
+    namespace Right { class Item {} class Source { public Item Value => null; } }
+    class Sample {
+      string Pick(Left.Item item) => "L";
+      string Pick(Right.Item item) => "R";
+      string Run() => Pick(new Left.Source().Field) + Pick(new Right.Source().Value) + Pick(new Left.Source().Get());
+      string Ambiguous() => Pick(null);
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'LRL');
+  assert.throws(()=>script.invoke('Ambiguous'),/Ambiguous method invocation/);
+});
+
 test('lambda inference follows nested DTO declarations across files without running getters',t=>{
   const script = new CSharpInterpreter().create([
     {path:'Data.cs',source:`

@@ -21,7 +21,9 @@ export function projectAnalysis(unit,{parts,directives}) {
       const globals = owner.usings.filter(u=>u.global);
       const aliases = new Map(globals.filter(u=>u.alias).map(u=>[u.alias,directives.get(u)]));
       const aliasUsed = name=>{ if (aliases.has(name)) files.add(aliases.get(name)); };
-      const statics = owner.usings.filter(u=>u.static).map(u=>index.lookupType(u.name,owner));
+      const statics = index.staticImports(owner).map(({path,scope})=>({
+        target:index.lookupType('global::'+path,owner),scope
+      }));
       let parameters;
       const checked = new Set();
       function include(target) {
@@ -62,15 +64,21 @@ export function projectAnalysis(unit,{parts,directives}) {
           reference(node.result);
           node.typeArgs?.forEach(reference);
           if (typeNames.has(node.kind)) reference(node.name);
-          if (node.kind==='name' && !scope.has(node.name) && !members.has(node.name)) {
-            for (const target of statics) if (target &&
-              (target.methods.some(m=>m.static && m.name===node.name) ||
-               target.fields.some(f=>f.static && f.name===node.name))) include(target);
+          if (node.kind==='name' && !node.global && !scope.has(node.name) && !members.has(node.name)) {
+            let matchedScope;
+            for (const {target,scope:level} of statics) {
+              if (matchedScope !== undefined && matchedScope !== level) break;
+              if (target && (target.methods.some(m=>m.static && m.name===node.name) ||
+                  target.fields.some(f=>f.static && f.name===node.name))) {
+                include(target);
+                matchedScope = level;
+              }
+            }
             if (parent?.kind==='member' && parent.target===node) reference(node.name);
           }
           if (node.kind!=='member') return;
           const receiver = receiverInfo(node.target,scope,owner,index);
-          if (receiver.static) reference(receiver.type);
+          if (receiver.static) reference(receiver.path ?? receiver.type);
           const arity = parent?.kind==='call' && parent.callee===node ? parent.args.length : undefined;
           for (const target of extensions(node.name,receiver.type,owner,arity,!!receiver.static)) include(target);
         });

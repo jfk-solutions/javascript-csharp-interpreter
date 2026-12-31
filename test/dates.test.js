@@ -126,6 +126,81 @@ test('DateOnly and TimeOnly TryParse variants reset outputs and reject malformed
   for (const text of ['24:00', '2:00', '00:60', '9'.repeat(1000)]) assert.equal(instance.invoke('Run',text),true);
 });
 
+test('TimeSpan constructors, component factories and general formats agree with .NET',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Globalization;
+    class Probe {
+      string Print(long ticks) {
+        var value = new TimeSpan(ticks);
+        var de = CultureInfo.GetCultureInfo("de-DE");
+        return value.ToString("g") + "|" + value.ToString("G",de) + "|" + value.ToString("T");
+      }
+      bool Check() {
+        var span = new TimeSpan(0,1,2,3,400,5);
+        return span.Ticks == 37234000050L && span.Equals(TimeSpan.FromHours(1,2,3,400,5))
+          && TimeSpan.Equals(new TimeSpan(),TimeSpan.Zero)
+          && new TimeSpan(1,2,3).Ticks == 3723L*TimeSpan.TicksPerSecond
+          && new TimeSpan(1,2,3,4) == TimeSpan.FromDays(1,2,3,4)
+          && new TimeSpan(1,2,3,4,5).Milliseconds == 5;
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Check'),true);
+  assert.equal(instance.invoke('Print',0),'0:00:00|0:00:00:00,0000000|00:00:00');
+  assert.equal(instance.invoke('Print',37234000050),'1:02:03.400005|0:01:02:03,4000050|01:02:03.4000050');
+  assert.equal(instance.invoke('Print',-1),'-0:00:00.0000001|-0:00:00:00,0000001|-00:00:00.0000001');
+  assert.equal(instance.invoke('Print',9223372036854775807n),
+    '10675199:2:48:05.4775807|10675199:02:48:05,4775807|10675199.02:48:05.4775807');
+});
+
+test('TimeSpan exact parsing supports alternatives, escaped separators and provider decimals',async t=>{
+  const app = await new CSharpInterpreter().createAsync(String.raw`
+    using System;
+    using System.Globalization;
+    class Probe {
+      string Read(string input) {
+        var de = CultureInfo.GetCultureInfo("de-DE");
+        string[] patterns = { "G", @"hh\:mm\:ss\.FFFFFFF" };
+        if (!TimeSpan.TryParseExact(input,patterns,de,out var value))
+          return value == TimeSpan.Zero ? "bad" : "not reset";
+        return value.ToString(@"d\.hh\:mm\:ss\.FFFFFFF");
+      }
+      string General(string input) => TimeSpan.Parse(input,new CultureInfo("de-DE")).ToString();
+      long Exact() => TimeSpan.ParseExact("02-03", "hh'-'mm",null).Ticks;
+      long Negative() => TimeSpan.ParseExact("02-03", "hh'-'mm",null,TimeSpanStyles.AssumeNegative).Ticks;
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Read','1:2:3:4,5'),'1.02:03:04.5');
+  assert.equal(app.invoke('Read','03:04:05.0123'),'0.03:04:05.0123');
+  assert.equal(app.invoke('Read','03:04:05.'),'0.03:04:05.');
+  for (const bad of ['24:00','1:2:3:4','03:04:05,123','25:01:02.03','ab']) assert.equal(app.invoke('Read',bad),'bad');
+  assert.equal(app.invoke('General','03:04:05,123'),'03:04:05.1230000');
+  assert.equal(app.invoke('General','24:00:00'),'24.00:00:00');
+  assert.equal(app.invoke('Exact'),73800000000);
+  assert.equal(app.invoke('Negative'),-73800000000);
+});
+
+test('TimeSpan arithmetic uses midpoint-to-even ticks and checked Int64 limits',t=>{
+  const app = new CSharpInterpreter().create(`
+    using System;
+    class Probe {
+      long Half(long ticks) => TimeSpan.FromTicks(ticks).Multiply(0.5).Ticks;
+      bool Check() {
+        var a = TimeSpan.FromSeconds(4);
+        var b = TimeSpan.FromSeconds(2);
+        if (a.Divide(b) != 2 || a.Divide(2) != b || 2*b != a || a/2 != b) return false;
+        if (a.Add(b).Subtract(b) != a || a.Negate().Duration() != a) return false;
+        if (TimeSpan.Compare(b,a) != -1 || a.CompareTo(b) != 1) return false;
+        try { TimeSpan.MinValue.Duration(); } catch (OverflowException) { return true; }
+        return false;
+      }
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  assert.deepEqual([1,3,5,-1,-3].map(n=>app.invoke('Half',n)),[0,2,2,0,-2]);
+  assert.equal(app.invoke('Check'),true);
+});
+
 test('TimeSpan microsecond conversions preserve signed 100 ns ticks and long precision', () => {
   const instance = new CSharpInterpreter().create(`
     using System;

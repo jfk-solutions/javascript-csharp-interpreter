@@ -327,16 +327,17 @@ export function declarations(p) {
   // Match the type parser's spelling for a global-qualified base interface.
   // A verbatim @global identifier or a different extern alias is significant.
   function interfaceQualifier() {
-    if (peek() === 'global' && peek(1) === '::') { next(); next(); }
-    return [];
+    if (peek() !== 'global' || peek(1) !== '::') return '';
+    next(); next();
+    return p.retainTupleNames ? 'global::' : '';
   }
 
   // The final type parameter list is a declaration. Earlier ones are type
   // arguments on an explicitly implemented interface or a containing type.
   function memberName() {
-    const qualifier = interfaceQualifier();
+    const root = interfaceQualifier(), qualifier = [];
     while (true) {
-      const explicitInterface = qualifier.length ? qualifier.join('.') : undefined;
+      const explicitInterface = qualifier.length ? root + qualifier.join('.') : undefined;
       if (take('operator')) {
         const checked = take('checked');
         return {name:'operator ' + operatorSymbol(),checked,generic:[],explicitInterface};
@@ -389,14 +390,14 @@ export function declarations(p) {
     } else if (peek() === 'implicit' || peek() === 'explicit') {
       name = next() + ' operator ';
       if (peek() !== 'operator') {
-        const parts = interfaceQualifier();
+        const root = interfaceQualifier(), parts = [];
         do {
           let part = id();
           if (peek() === '<') part += '<' + p.typeArgs().join(',') + '>';
           parts.push(part);
           if (!take('::')) expect('.');
         } while (peek() !== 'operator');
-        explicitInterface = parts.join('.');
+        explicitInterface = root + parts.join('.');
       }
       expect('operator');
       checked = take('checked');
@@ -508,7 +509,9 @@ export function declarations(p) {
         const unsafe = take('unsafe');
         let alias;
         if (peek(1) === '=') { alias = id(); expect('='); }
-        const directive = {name:type(),alias,static:isStatic,unsafe,namespace,global};
+        const globalQualified = peek() === 'global' && peek(1) === '::';
+        const directive = {name:type().replace(/^global::/,''),alias,static:isStatic,unsafe,namespace,global};
+        if (globalQualified) directive.globalQualified = true;
         // A top-level using declaration has a declarator after its complete
         // type, including type arguments and qualification.
         if (root && !namespace && !classes.length && !alias && !isStatic && !global &&
@@ -539,7 +542,7 @@ export function declarations(p) {
     leave();
   }
 
-  function unit() {
+  function unit(merge = true) {
     contents('',true);
     if (topLevel.length) classes.push({
       name:'Program',kind:'class',topLevel:true,namespace:'',usings:visibleUsings,fields:[],base:null,bases:[],
@@ -550,7 +553,8 @@ export function declarations(p) {
     // A compilation unit can consist solely of imports, module attributes or
     // disabled conditional code. Class selection belongs to instantiation.
     if (peek()) fail('Expected type declaration');
-    return {classes:mergePartials(classes),usings,externAliases,assemblyAttributes};
+    // A project merges after file-local scopes and global imports are known.
+    return {classes:merge ? mergePartials(classes) : classes,usings,externAliases,assemblyAttributes};
   }
 
   return {unit,parameters,methodBody,constraints,attributes};
@@ -580,6 +584,21 @@ function mergeParameterDetails(target,part,prepend = false) {
   });
 }
 
+// A compact lexical owner keeps lookup independent of the order in which
+// partial declarations merge, without introducing cycles in the syntax tree.
+function lexicalOwner(cls) {
+  const {sourcePath,usings,namespace,declaringType,declaringArities,name,generic} = cls;
+  return {sourcePath,usings,namespace,declaringType,declaringArities,name,generic};
+}
+
+export function assignMemberScope(cls) {
+  const lexical = lexicalOwner(cls);
+  for (const member of [...cls.methods,...cls.fields]) {
+    if (cls.sourcePath !== undefined) member.sourcePath = cls.sourcePath;
+    member.lexical = lexical;
+  }
+}
+
 export function mergePartials(classes) {
   const partials = new Map(), aliases = new WeakMap();
   const merged = classes.filter(cls => {
@@ -588,6 +607,9 @@ export function mergePartials(classes) {
     const first = partials.get(key);
     if (!first) { partials.set(key,cls); return true; }
     if (first.kind !== cls.kind) throw new SyntaxError('Conflicting partial declarations of ' + cls.name);
+    // A single source string may reopen a namespace with different aliases.
+    if (cls.sourcePath === undefined && first.usings !== cls.usings) assignMemberScope(cls);
+    if (!first.base && cls.base && first.usings !== cls.usings) first.baseLexical = lexicalOwner(cls);
     first.base ??= cls.base;
     if (cls.topLevel) first.topLevel = true;
     if (cls.attributes?.length) (first.attributes ??= []).push(...cls.attributes);
@@ -638,7 +660,7 @@ const predefined = new Map([
   ['System.Decimal','decimal'],['System.Object','object'],['dynamic','object']
 ]);
 
-const typeToken = /([\p{L}\p{N}\p{M}\p{Pc}.]+|\[,*\])(\??)/gu;
+const typeToken = /((?:global::)?[\p{L}\p{N}\p{M}\p{Pc}.]+|\[,*\])(\??)/gu;
 
 function partialSignature(member,owner,aliases) {
   const usings = member.lexical?.usings ?? owner.usings;
@@ -650,9 +672,11 @@ function partialSignature(member,owner,aliases) {
   // Remove annotations on known reference types, preserving nullable values.
   const token = (_,name,nullable)=>{
     if (name[0] === '[') return name;
-    const position = member.generic?.indexOf(name);
+    const absolute = name.startsWith('global::');
+    if (absolute) name = name.slice(8);
+    const position = absolute ? -1 : member.generic?.indexOf(name);
     if (position >= 0) return '$' + position + nullable;
-    if (imports?.size) {
+    if (!absolute && imports?.size) {
       const root = name.split('.',1)[0];
       if (imports.has(root)) name = imports.get(root) + name.slice(root.length);
     }

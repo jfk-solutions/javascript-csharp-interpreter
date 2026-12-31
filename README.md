@@ -113,6 +113,8 @@ The filter applies only to the current external entry. Initializers, internal C#
 
 ### Reuse a compilation and its static fields
 
+The interpreter resolves relative type names from the innermost scope outwards. A nearer namespace import can hide an outer alias or import. Two imports at the same level that supply the same type name are ambiguous. Use `global::Models.Item` to start at the root or `using Data = global::Models;` and `Data::Item` to qualify through an alias. Each part of a partial class keeps its own imports. See the [namespace lookup cases](test/parity/NamespaceLookup.cs).
+
 Use `engine.analyzeProject(files).dependencies('Demo.Entry')` to inspect a project without running initializers or loading CLR modules. The result contains sorted `types` and `files` arrays including the entry itself. Reuse the analysis across entries to cache each type's direct references. It follows base types, partial declarations, aliases, member signatures and bodies, and visible extension candidates. Use qualified names for ambiguous entries.
 
 This is a static estimate. Dynamic calls, reflection, complex overloads and inferred receiver types can produce missing or extra dependencies. Keep the full project for execution when selection is uncertain.
@@ -420,6 +422,10 @@ For synchronous virtual time, use a separate interpreter with `sleep: ms => { cl
 Core types also include `Version` and `Uri`. URI parsing uses the JavaScript URL implementation and performs no network requests. Unusual schemes and file paths may differ from .NET. Pass `writeError` to capture `Console.Error` separately. It falls back to `write` and then the JavaScript error console. Exception stack traces contain script frames only.
 
 `DateTime` and `TimeSpan` preserve 100 ns ticks. The interpreter associates sub-millisecond digits with the original JavaScript `Date` object. Copying that object in host code loses these extra digits. Pass the original object or its tick count when you need the full precision.
+
+`TimeSpan` supports component constructors, duration arithmetic, comparisons, standard `c`, `g` and `G` formats and selected custom patterns. For example, `TimeSpan.ParseExact("02-03", "hh'-'mm", null, TimeSpanStyles.AssumeNegative)` returns a negative duration of two hours and three minutes. The [date and duration tests](test/dates.test.js) show supported patterns.
+
+For supported primitive arrays, `AsSpan(start, length)` creates a view over the original storage. Writes through the span affect the array. `ToArray()` creates a copy. The [memory extension tests](test/system.test.js) cover searching, comparing and slicing these views.
 
 Pass `environment: { specialFolders: { LocalApplicationData: '/virtual/local' } }` to enable `Environment.GetFolderPath`. The interpreter returns the supplied string or an empty string for an unmapped folder. It never checks the filesystem. The `Create` option throws `PlatformNotSupportedException`.
 

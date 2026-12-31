@@ -1,4 +1,41 @@
-import { canonical } from './generics.js';
+import { canonical, nullableSyntax, projection } from './generics.js';
+import { typeArguments } from './types.js';
+
+const covariant = new Set(['IEnumerable','IReadOnlyList','IReadOnlyCollection']);
+function collectionName(type) {
+  return nullableSyntax(canonical(type))
+    .replace(/(^|[<,(])(?:global::)?System\.Collections\.(?:Generic|Concurrent|Immutable)\./g,'$1')
+    .replace(/(^|[<,(])(string|object)\?/g,'$1$2')
+    .replace(/\]\?/g,']');
+}
+
+// Only interpreter-owned runtime tags describe a CLR collection. Two lists
+// have the same JS storage even when their closed element types are unrelated.
+// Keep qualified script names intact, including inside nested type arguments.
+export function collectionAssignable(types,target,lookupType) {
+  const desired = collectionName(target.replace(/\?$/,''));
+  const kind = desired.slice(0,desired.indexOf('<'));
+  const expected = typeArguments(desired);
+  let closed = false;
+  for (const type of types) {
+    if (!type.endsWith('>') && !type.endsWith('>?')) continue;
+    closed = true;
+    const source = collectionName(type.replace(/\?$/,''));
+    if (source === desired) return true;
+    const args = source.startsWith(kind+'<') ? typeArguments(source) : projection(kind,source);
+    if (!args || args.length !== expected.length) continue;
+    if (args.every((value,i)=>{
+      if (value === expected[i]) return true;
+      const actual = lookupType(value), wanted = lookupType(expected[i]);
+      const reference = actual ? !actual.recordStruct && ['class','record','interface'].includes(actual.kind)
+        : value === 'string' || value.endsWith(']') || /^(List|Dictionary|HashSet)</.test(value);
+      if (actual && actual === wanted) return reference || value.endsWith('?') === expected[i].endsWith('?');
+      return reference && covariant.has(kind) &&
+        (expected[i] === 'object' || scriptAssignable(actual,wanted,lookupType));
+    })) return true;
+  }
+  if (closed) return false;
+}
 
 function argumentName(name,owner) {
   const key = name.split(/[.<?\[]/,1)[0];

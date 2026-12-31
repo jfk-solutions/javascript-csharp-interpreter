@@ -47,7 +47,7 @@ export function receiverInfo(node,scope,owner,names) {
     const expanded = names.expand(name,context);
     const suffix = /(?:\?|\[,*\])+$/.exec(expanded)?.[0] ?? '';
     const bare = expanded.slice(0,expanded.length-suffix.length);
-    const definition = lookup(bare,context);
+    const definition = lookup(name.replace(/(?:\?|\[,*\])+$/,''),context);
     const type = definition ? qualified(definition,bare,names) : canonicalToken(bare);
     return {type:type+suffix};
   }
@@ -88,6 +88,8 @@ export function receiverInfo(node,scope,owner,names) {
     const child = next=>infer(next,depth+1);
     switch (expr.kind) {
       case 'name': {
+        if (expr.global) return symbol('global::'+segment(expr.name,expr.typeArgs));
+        if (expr.aliasRoot) return symbol(expr.name);
         if (expr.receiver) return instance(expr.name==='base' ? owner?.base : ownerName);
         if (scope.has(expr.name)) return instance(scope.get(expr.name));
         return member(ownerName,expr.name) ?? symbol(segment(expr.name,expr.typeArgs));
@@ -157,5 +159,5 @@ export function receiverInfo(node,scope,owner,names) {
   }
   const result = infer(node);
   if (!result.type) return {};
-  return result.static ? {type:result.type,static:true} : {type:result.type};
+  return result.static ? {type:result.type,static:true,path:result.path} : {type:result.type};
 }

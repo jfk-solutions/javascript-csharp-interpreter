@@ -401,6 +401,91 @@ test('Join accepts a deferred projection, including an empty first item', async 
   assert.equal(c.invoke('Run'), ';ab;cd');
 });
 
+test('MemoryExtensions searches vectors, managed stack spans and array slices',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Probe {
+      object Run() {
+        int[] data = { 7,1,7,3 };
+        Span<int> stack = stackalloc int[] { 1,7 };
+        ReadOnlySpan<int> slice = data.AsSpan(1,2);
+        return new object[] { MemoryExtensions.Contains<int>(data,3),MemoryExtensions.Min<int>(data),
+          MemoryExtensions.Max<int>(stack),MemoryExtensions.Contains<int>(slice,3),
+          MemoryExtensions.SequenceEqual<int>(slice,stack),slice.Contains(1),stack.Min(),
+          MemoryExtensions.ContainsAny<int>(data,4,7),MemoryExtensions.IndexOf<int>(data,stack),
+          MemoryExtensions.LastIndexOf<int>(data,7),MemoryExtensions.Count<int>(data,7),
+          MemoryExtensions.Count<int>(new[]{1,1,1,1,1},new[]{1,1}),
+          MemoryExtensions.StartsWith<int>(data,new[]{7,1}),MemoryExtensions.EndsWith<int>(data,3) };
+      }
+    }`);
+  try { assert.deepEqual(instance.invoke('Run'),[true,1,7,false,true,true,1,true,1,2,2,2,true,true]); }
+  finally { instance.dispose(); }
+});
+
+test('MemoryExtensions observes backing storage and checks read-only and out-of-range views',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Probe {
+      int Run() {
+        int[] data = { 4,1,7,3 };
+        var slice = MemoryExtensions.AsSpan<int>(data,1,2);
+        ReadOnlySpan<int> view = data;
+        slice[0] = 6;
+        return data[1]*100+view.Slice(1,2).Min();
+      }
+      bool Invalid() {
+        try { new[]{1}.AsSpan(0,2); }
+        catch (ArgumentOutOfRangeException) { return true; }
+        return false;
+      }
+      void ReadOnly() { ReadOnlySpan<int> view = new[]{1}; view[0]=2; }
+    }`);
+  try {
+    assert.equal(instance.invoke('Run'),606);
+    assert.equal(instance.invoke('Invalid'),true);
+    assert.throws(()=>instance.invoke('ReadOnly'),/assignment|read.only/i);
+  } finally { instance.dispose(); }
+});
+
+test('MemoryExtensions retains typed extrema and handles nulls, NaN and empty spans',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Probe {
+      object Run() {
+        bool caught = false;
+        try { MemoryExtensions.Min<int>(new int[0]); }
+        catch (InvalidOperationException) { caught = true; }
+        var data = new[]{1d,double.NaN,-2d};
+        return new object[] { caught, MemoryExtensions.Min<int?>(new int?[0]),
+          MemoryExtensions.Min<int?>(new int?[]{null,3,2}), MemoryExtensions.Min<string>(new string[]{null,"b","a"}),
+          MemoryExtensions.Min<double>(data),MemoryExtensions.Max<double>(data),
+          MemoryExtensions.Min<long>(new long[]{3,1}).GetType().Name,
+          MemoryExtensions.LastIndexOf<int>(new[]{1,2},new int[0]),
+          MemoryExtensions.Contains<string>(new[]{"ABC"},"abc",StringComparer.OrdinalIgnoreCase) };
+      }
+    }`);
+  try { assert.deepEqual(instance.invoke('Run'),[true,null,2,'a',NaN,1,'Int64',2,true]); }
+  finally { instance.dispose(); }
+});
+
+test('MemoryExtensions charges scans to the budget and does not invoke host array accessors',()=>{
+  const instance = new CSharpInterpreter({maxSteps:100}).create(`
+    using System;
+    class Probe {
+      bool First(int[] data) => MemoryExtensions.Contains<int>(data,1);
+      int Last(int[] data) => MemoryExtensions.Min<int>(data);
+      int View(int[] data) => data.AsSpan()[0];
+    }`);
+  try {
+    const data = Array(500).fill(1);
+    assert.equal(instance.invoke('First',data),true);
+    assert.throws(()=>instance.invoke('Last',data),/Step limit/);
+    const malicious = [];
+    Object.defineProperty(malicious,0,{get:()=>{throw new Error('Host getter invoked');}});
+    for (const method of ['Last','View']) assert.throws(()=>instance.invoke(method,malicious),/Expected array data/);
+  } finally { instance.dispose(); }
+});
+
 test('Read-only character slices, split options and whitespace share CLR string semantics', () => {
   const script = new CSharpInterpreter().create(`
     using System;

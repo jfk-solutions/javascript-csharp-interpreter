@@ -460,20 +460,25 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
     for (const item of node.resource.items ?? [node.resource]) {
       const hint = {};
       let value = yield* expression(item.expr ?? item.init,frame,item.type,hint);
+      const type = !item.type || item.type === 'var' ? hint.type ?? item.type : item.type;
       if (item.kind === 'var') {
-        const type = item.type==='var' && hint.type ? hint.type : item.type;
         const cell = p.bind({...item,type},value,frame,hint.type);
         delete cell.set;
         value = cell.get();
       } else value = p.copyValue(value,hint.type);
       if (node.awaited || value != null)
-        resources.push({value,restore:node.awaited && handlers.suspendSearch()});
+        resources.push({value,type,restore:node.awaited && handlers.suspendSearch()});
     }
   }
 
-  function* disposeAsync(value,optional = false) {
+  function* disposeAsync(value,type,optional = false) {
     tick();
-    const dispose = p.explicitDisposer(value,true) ?? p.member(value,'DisposeAsync',{call:true,optional})?.get();
+    // Concrete resources use the accessible disposal pattern first. A
+    // receiver typed as the interface dispatches its explicit implementation.
+    const explicit = p.explicitDisposer(value,true);
+    const viaInterface = ['IAsyncDisposable','IAsyncEnumerator'].includes(simple(type));
+    const dispose = explicit && viaInterface ? explicit :
+      p.member(value,'DisposeAsync',{receiverType:type,call:true,optional:optional || !!explicit})?.get() ?? explicit;
     if (dispose) yield* awaitValue(dispose());
   }
 
@@ -482,7 +487,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
   function* release(resources,pending) {
     let failure = pending;
     while (resources.length) {
-      const {value,restore} = resources.pop();
+      const {value,type,restore} = resources.pop();
       if (restore) restore();
       else if (failure) {
         try { handlers.search(failure.error); }
@@ -490,7 +495,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
       }
       try {
         if (value == null) continue;
-        if (restore) yield* disposeAsync(value);
+        if (restore) yield* disposeAsync(value,type);
         else p.dispose([value]);
       } catch (error) {
         // A later script exception supersedes an earlier script exception,
@@ -589,7 +594,8 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         const hint = {};
         const source = yield* expression(node.source,frame,undefined,hint);
         if (node.awaited) {
-          const it = p.member(source,'GetAsyncEnumerator',{call:true}).get()();
+          const iteratorHint = {};
+          const it = p.call(p.member(source,'GetAsyncEnumerator',{call:true}).get(),[],[],iteratorHint);
           const element = asyncElement(source) ??
             (simple(hint.type) === 'IAsyncEnumerable' ? typeArguments(hint.type)[0] : undefined);
           const restore = handlers.suspendSearch();
@@ -617,7 +623,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
           } finally {
             restore();
             if (it != null) {
-              try { yield* disposeAsync(it,true); }
+              try { yield* disposeAsync(it,iteratorHint.type,true); }
               catch (error) { if (!failed) throw error; }
             }
           }
@@ -690,26 +696,30 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
   if (body.iterator) {
     const iterator = execute(body,locals);
     const resumeIterator = iteratorRunner(p);
-    let busy = false, current;
+    let busy = false, current, hasCurrent = false;
     async function advance(dispose) {
       if (busy) throw new Thrown({Name:'NotSupportedException',Message:'Enumerator is already running.'});
       busy = true;
       try {
         const step = await resumeIterator(() => drive(iterator,dispose));
-        if (step.done) releaseToken?.();
-        current = step.done ? undefined : step.value.value;
+        hasCurrent = !step.done;
+        if (!hasCurrent) releaseToken?.();
+        current = hasCurrent ? step.value.value : undefined;
         if (step.value?.boxedType) resultBoxes.set(enumerator,step.value.boxedType);
         else resultBoxes.delete(enumerator);
         if (!dispose) return !step.done;
       } catch (error) {
         releaseToken?.();
+        hasCurrent = false;
         current = undefined;
         resultBoxes.delete(enumerator);
         if (error !== endIterator) throw error;
       } finally { busy = false; }
     }
     const enumerator = Object.freeze({
-      get Current() { return current; },
+      get Current() {
+        return hasCurrent ? p.copyValue(current,locals.yields) : p.defaultValue(locals.yields,locals.owner);
+      },
       MoveNextAsync: () => advance(false),
       DisposeAsync: () => advance(true)
     });

@@ -89,7 +89,9 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
         cursor += 2;
         name += '.' + tokens[cursor].text;
       }
-      qualified.add(name);
+      // Only identifier tokens enter this path. Their leading @ distinguishes
+      // escaped keywords in the grammar but is never part of the bound name.
+      qualified.add(name.includes('@') ? name.replaceAll('@','') : name);
     }
     let i = 0, depth = initialDepth, suffix;
     const peek = (n = 0) => !n && suffix?.index === i ? suffix.text : tokens[i + n]?.text ?? '';
@@ -172,7 +174,8 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
         if (parts.length < 2) fail('Expected tuple type');
         name = '(' + parts.join(',') + ')';
       } else {
-        if (peek() === 'global' && peek(1) === '::') { next(); next(); }
+        const absolute = peek() === 'global' && peek(1) === '::';
+        if (absolute) { next(); next(); }
         do {
           if (name) name += '.';
           name += id();
@@ -184,6 +187,7 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
             name += '>';
           } else if (peek() === '<') name += '<' + typeArgs().join(',') + '>';
         } while (take('.') || take('::'));
+        if (absolute && retainTupleNames) name = 'global::'+name;
       }
       if (nullable && take('?')) name += '?';
       // Array and pointer suffixes can alternate, e.g. int*[]*.
@@ -230,7 +234,7 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
     }
     // Late binding keeps mutually recursive grammar productions in separate modules.
     const p = {peek,take,expect,fail,enter,leave,id,identifier,type,typeArgs,mark,reset,next,parseExpression,parseInterpolation,
-      withAsync,isAsync:()=>asynchronous,queryContext,inQuery:false,parameterArrow};
+      withAsync,isAsync:()=>asynchronous,queryContext,inQuery:false,parameterArrow,retainTupleNames};
     if (diagnostics) p.location = () => position(base + tokens[i].index);
     for (const key of ['statement','parameters','methodBody','expression','args','pattern'])
       p[key] = (...args) => p[key](...args);
@@ -238,7 +242,7 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
     return p;
   }
   function parseFile(text) {
-    try { return parser(text).unit(); }
+    try { return parser(text).unit(!Array.isArray(source)); }
     catch (error) {
       // Do not expose a speculative branch's stack to callers.
       if (error === mismatch && mismatch) throw new SyntaxError(error.message);

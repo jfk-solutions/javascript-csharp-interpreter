@@ -4,6 +4,30 @@ import {parse,CSharpInterpreter} from '../src/index.js';
 
 const files = (...sources)=>sources.map((source,i)=>({path:i+'.cs',source}));
 
+test('namespace imports shadow outer aliases, imported types and static imports by scope',()=>{
+  const declarations = `
+    namespace A { class Item { public int Read()=>1; } }
+    namespace B { class Item { public int Read()=>2; } }
+    namespace N.B { class Item { public int Read()=>4; } }
+    static class Tools { public class Item { public int Read()=>8; } }`;
+  const app = 'class App { public int Run()=>new Item().Read(); }';
+  for (const [source,expected] of [
+    ['using A; namespace N { using B; '+app+' }',4],
+    ['using Item=A.Item; namespace N { using global::B; '+app+' }',2],
+    ['using Item=B.Item; namespace N { '+app+' }',2],
+    ['global using A; namespace N; using static Tools; '+app,8],
+    ['using static Tools; namespace N; using A; '+app,1],
+    ['using A; namespace N; using Item=B.Item; '+app,4]
+  ]) {
+    const script = new CSharpInterpreter().create(files(declarations,source),'N.App');
+    try { assert.equal(script.invoke('Run'),expected,source); }
+    finally { script.dispose(); }
+  }
+  const script = new CSharpInterpreter().create(files(declarations,'using A; using B; namespace N; '+app),'N.App');
+  try { assert.throws(()=>script.invoke('Run'),/Ambiguous type: Item/); }
+  finally { script.dispose(); }
+});
+
 test('parse separately, merge partial implementations with source locations and no side effects',()=>{
   let calls = 0;
   const engine = new CSharpInterpreter({globals:{Hook:{Read(){calls++;return 2;}}}});
@@ -36,6 +60,68 @@ test('global imports participate in every file, aliases remain lexical in partia
   const app = await new CSharpInterpreter().createAsync(input,'Demo.App');
   assert.equal(app.invoke('Run'),33);
   app.dispose();
+});
+
+test('namespace re-openings keep their own aliases on fields and partial implementations in one file',()=>{
+  const source = `
+    namespace Red { class Entry { public int N=1; public static int Value=>10; } }
+    namespace Blue { class Entry { public int N=2; public static int Value=>20; } }
+    namespace Demo {
+      using Pick = global::Red.Entry;
+      namespace Forms {
+        partial class App {
+          int left = new Pick().N;
+          int First() => Pick.Value;
+          public partial int Last();
+        }
+      }
+    }
+    namespace Demo.Forms {
+      using Pick = global::Blue.Entry;
+      partial class App {
+        int right = new Pick().N;
+        public partial int Last() => Pick.Value;
+        int Run() => left + right + First() + Last();
+      }
+    }
+  `;
+  const engine = new CSharpInterpreter();
+  for (const input of [source,files(source)]) {
+    const app = engine.create(input,'Demo.Forms.App');
+    assert.equal(app.invoke('Run'),33);
+    app.dispose();
+  }
+  assert.deepEqual(engine.analyzeProject(files(source)).dependencies('Demo.Forms.App'),{
+    types:['Blue.Entry','Demo.Forms.App','Red.Entry'],files:['0.cs']
+  });
+});
+
+test('global qualification, lexical scope and source paths survive project import merging',()=>{
+  const unit = parse(files('global using Text = global::System.String;',`
+    using static global::System.Math;
+    namespace App {
+      using Root = global::System;
+      namespace Inner {
+        using static global::System.Console;
+        partial class C { int Count() => Abs(-1); }
+      }
+    }
+    namespace App.Inner {
+      using Base = global::System.Exception;
+      partial class C : Base { string Read() => Message; }
+    }
+  `));
+  const [type] = unit.classes;
+  assert.deepEqual(type.usings.map(u=>[u.name,u.namespace,u.sourcePath]),[
+    ['System.String','','0.cs'],['System.Math','','1.cs'],
+    ['System','App','1.cs'],['System.Console','App.Inner','1.cs']
+  ]);
+  assert.ok(unit.usings.every(u=>u.globalQualified));
+  assert.deepEqual(unit.usings.filter(u=>u.global).map(u=>u.alias),['Text']);
+  assert.deepEqual(type.usings.filter(u=>u.static).map(u=>u.name),['System.Math','System.Console']);
+  assert.equal(type.baseLexical.sourcePath,'1.cs');
+  assert.deepEqual(type.baseLexical.usings.map(u=>u.name),['System.String','System.Math','System.Exception']);
+  assert.equal(type.methods[1].lexical.usings,type.baseLexical.usings);
 });
 
 test('file-local preprocessing and global symbols work with generic base types in another file',()=>{

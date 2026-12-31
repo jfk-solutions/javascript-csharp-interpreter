@@ -63,9 +63,9 @@ export function statements(p) {
 
   // Distinguish a tuple type followed by a variable from a deconstruction.
   // In particular, foreach ((int x, int y) pair in points) declares one local.
-  function followsTuple(token, start = 0) {
-    if (peek(start) !== '(') return false;
-    let level = 1, n = start + 1;
+  function followsTuple(token) {
+    if (peek() !== '(') return false;
+    let level = 1, n = 1;
     while (level && peek(n)) {
       if (peek(n) === '(') level++;
       else if (peek(n) === ')') level--;
@@ -85,6 +85,40 @@ export function statements(p) {
       if (local) return local;
     }
     return attempt(() => ({type:type(),name:id()}));
+  }
+
+  // In a writable target, nameof(x) can only denote a user method returning
+  // by reference. Grouping and null suppression preserve that location.
+  function nameofTarget() {
+    let node;
+    if (peek() === 'nameof' && peek(1) === '(') {
+      node = {kind:'call',callee:{kind:'name',name:id()},args:p.args()};
+    } else {
+      const op = ['checked','unchecked'].includes(peek()) ? next() : null;
+      expect('(');
+      enter();
+      const arg = nameofTarget();
+      leave();
+      expect(')');
+      node = op ? {kind:'unary',op,arg} : arg;
+    }
+    take('!');
+    if (peek() !== ',' && peek() !== ')') fail('Expected end of deconstruction target');
+    return node;
+  }
+
+  function writableTarget() {
+    const special = ['nameof','(','checked','unchecked'].includes(peek()) ? attempt(nameofTarget) : null;
+    const left = special ?? expression();
+    // Keep overflow contexts on the tree for index and argument evaluation.
+    let target = left;
+    while (target.kind === 'unary' && ['checked','unchecked'].includes(target.op)) target = target.arg;
+    const byRef = target.kind === 'conditional' && target.yes.op === 'ref' && target.no.op === 'ref'
+      || target.kind === 'assign' && target.op === '=' && target.right.op === 'ref';
+    if (!['name','member','index','call','pointer'].includes(target.kind) &&
+        !(target.kind === 'unary' && target.op === '*') && !byRef)
+      fail('Expected deconstruction target');
+    return left;
   }
 
   // Lower nested designations into one binding per level. Internal locals
@@ -117,16 +151,7 @@ export function statements(p) {
           // A method call may return a writable reference. Determining its
           // actual return modifier requires binding, not syntax inspection.
           const name = '$target' + mark().i;
-          // In a writable target, nameof(x) can only denote a user method
-          // returning by reference. Do not fold it to a string literal here.
-          const left = peek() === 'nameof' && (followsTuple(',',1) || followsTuple(')',1))
-            ? {kind:'call',callee:{kind:'name',name:id()},args:p.args()}
-            : expression();
-          const byRef = left.kind === 'conditional' && left.yes.op === 'ref' && left.no.op === 'ref'
-            || left.kind === 'assign' && left.op === '=' && left.right.op === 'ref';
-          if (!['name','member','index','call','pointer'].includes(left.kind) &&
-              !(left.kind === 'unary' && left.op === '*') && !byRef)
-            fail('Expected deconstruction target');
+          const left = writableTarget();
           names.push({name});
           steps.push({kind:'expr',expr:{kind:'assign',op:'=',left,right:{kind:'name',name}}});
         }

@@ -856,6 +856,50 @@ test('boxed comparers hash once per operation and receive exact primitive types 
   assert.deepEqual(instance.invoke('Run'), [3,2,1,2,5,2]);
 });
 
+test('boxed enum keys and values preserve namespace identity across lists, sets and dictionaries', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using Left;
+    namespace Left { public enum State { Ready = 1 } }
+    namespace Right { public enum State { Ready = 1 } }
+    class Example {
+      string Run() {
+        var left = Left.State.Ready;
+        var right = Right.State.Ready;
+        State imported = State.Ready;
+        var list = new List<object> { left };
+        var set = new HashSet<object> { left };
+        var values = new Dictionary<int,object> { {1,left} };
+        if (list.Contains(right) || set.Contains(right) || values.ContainsValue(right)) return "collision";
+        if (!list.Contains(left) || !set.Add(right) || !values.ContainsValue(left)) return "missing";
+        var map = new Dictionary<object,string> { {left,"left"}, {right,"right"}, {1,"number"} };
+        if (map[imported] != "left" || !set.Contains(imported) || !list.Contains(imported)) return "alias";
+        var copy = new Dictionary<object,string>(map);
+        if (!copy.Remove(right,out var removed) || copy.ContainsKey(right)) return "remove";
+        if (copy.Count != 2 || !copy.TryGetValue(left,out var found)) return "copy";
+        return found + "/" + removed + "/" + copy[1];
+      }
+    }`, 'Example');
+  assert.equal(instance.invoke('Run'), 'left/right/number');
+});
+
+test('boxed collection keys normalize CLR aliases and nullable values without collapsing distinct widths', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Example {
+      bool Run() {
+        System.Int32 one = 1;
+        long? wide = 1L;
+        var d = new Dictionary<object,string> { { one, "narrow" }, { wide, "wide" } };
+        var values = new List<object> { wide };
+        var set = new HashSet<object> { one, wide };
+        return d[1] == "narrow" && d[1L] == "wide" && set.Count == 2 &&
+          set.Contains(1L) && !set.Add(1) && values.Contains(1L) && !values.Contains(one);
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), true);
+});
+
 test('Dictionary<object,T> distinguishes equal-valued boxed keys in indexers and methods', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;

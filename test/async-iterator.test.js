@@ -135,3 +135,94 @@ test('linked tokens are detached on early break, completion and disposal before 
     assert.throws(()=>script.invoke('Exhaust'),/Linked iterator token limit/);
   } finally { script.dispose(); }
 });
+
+test('nested await foreach unwinds inner resources before outer ones on break, cancellation and cleanup failure',async()=>{
+  const calls = [];
+  const script = await create(`
+    class Lease : IAsyncDisposable {
+      public int Id;
+      public bool Fail;
+      public async ValueTask DisposeAsync() {
+        await Task.Yield();
+        Record(Id);
+        if (Fail) throw new FormatException("inner");
+      }
+    }
+    async IAsyncEnumerable<int> Inner(bool fail, [EnumeratorCancellation] CancellationToken token = default) {
+      await using var a = new Lease { Id = 3, Fail = fail };
+      try { yield return 7; token.ThrowIfCancellationRequested(); yield return 8; }
+      finally { await Task.Yield(); Record(2); }
+    }
+    async IAsyncEnumerable<int> Outer(bool fail, [EnumeratorCancellation] CancellationToken token = default) {
+      await using var a = new Lease { Id = 5 };
+      try { await foreach (var n in Inner(fail,token)) { yield return n; Record(9); } }
+      finally { await Task.Yield(); Record(4); }
+    }
+    async Task Read(bool cancel, bool fail) {
+      using var cts = new CancellationTokenSource();
+      try {
+        await foreach (var n in Outer(fail).WithCancellation(cts.Token)) {
+          Record(1);
+          if (!cancel) break;
+          cts.Cancel();
+        }
+      } catch (OperationCanceledException) { Record(6); }
+        catch (FormatException) { Record(7); }
+    }`,{Record:n=>calls.push(n)});
+  await script.invoke('Read',false,false);
+  assert.deepEqual(calls.splice(0),[1,2,3,4,5]);
+  await script.invoke('Read',true,false);
+  assert.deepEqual(calls.splice(0),[1,9,2,3,4,5,6]);
+  await script.invoke('Read',false,true);
+  assert.deepEqual(calls.splice(0),[1,2,3,4,5,7]);
+});
+
+test('generated Current reads copy structs and reset to default after disposal and cancellation',async()=>{
+  const script = await create(`
+    struct Counter {
+      public int Count;
+      public void Increment() { Count++; }
+    }
+    async IAsyncEnumerable<Counter> Items([EnumeratorCancellation] CancellationToken token = default) {
+      await Task.Yield();
+      yield return new Counter { Count = 5 };
+      token.ThrowIfCancellationRequested();
+    }
+    async Task<int> Read(bool cancel) {
+      using var source = new CancellationTokenSource();
+      var it = Items(source.Token).GetAsyncEnumerator();
+      int n = it.Current.Count;
+      await it.MoveNextAsync();
+      it.Current.Increment();
+      n = n * 10 + it.Current.Count;
+      if (cancel) {
+        source.Cancel();
+        try { await it.MoveNextAsync(); return -1; }
+        catch (OperationCanceledException) {}
+      } else await it.DisposeAsync();
+      return n * 10 + it.Current.Count;
+    }`);
+  assert.equal(await script.invoke('Read',false),50);
+  assert.equal(await script.invoke('Read',true),50);
+});
+
+test('async disposal distinguishes a concrete pattern from interface dispatch and accepts default ValueTask',async()=>{
+  const calls = [];
+  const script = await create(`
+    class Lease : IAsyncDisposable {
+      public Lease GetAsyncEnumerator() => this;
+      public int Current => 2;
+      public ValueTask<bool> MoveNextAsync() => default;
+      public ValueTask DisposeAsync() { Record(1); return default; }
+      ValueTask IAsyncDisposable.DisposeAsync() { Record(2); return new ValueTask(); }
+    }
+    async Task<int> Read() {
+      var x = new Lease();
+      await using (x) {}
+      await using (IAsyncDisposable d = x) {}
+      await foreach (var n in x) Record(-1);
+      return await new ValueTask<int>();
+    }`,{Record:n=>calls.push(n)});
+  assert.equal(await script.invoke('Read'),0);
+  assert.deepEqual(calls,[1,2,1]);
+});

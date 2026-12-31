@@ -5,6 +5,33 @@ import { CSharpInterpreter } from '../src/index.js';
 const file = (path,source) => ({path,source});
 const analyze = files => new CSharpInterpreter().analyzeProject(files);
 
+test('using static chooses the innermost matching import without initializing unrelated types',()=>{
+  const input = [
+    file('outer.cs','static class Outer { public static int Read()=>1; }'),
+    file('inner.cs','namespace N; static class Inner { public static int Read()=>2; }'),
+    file('unused.cs','static class Other { static Other() { Host.Fail(); } }'),
+    file('app.cs',`using static Outer; namespace N;
+      using static Other; using static Inner;
+      class App { public int Run()=>Read(); }`)
+  ];
+  assert.deepEqual(analyze(input).dependencies('N.App').files,['app.cs','inner.cs']);
+  const app = new CSharpInterpreter().create(input,'N.App');
+  try { assert.equal(app.invoke('Run'),2); } finally { app.dispose(); }
+});
+
+test('absolute expressions and type references ignore shadowing locals and namespaces',()=>{
+  const input = [
+    file('root.cs','namespace A; class Item { public static int N => 2; public int Read() => 3; }'),
+    file('shadow.cs','namespace Scope.A; class Item { public static int N => 5; public int Read() => 7; }'),
+    file('app.cs',`namespace Scope; class App {
+      public int Run() { int A = 10; return A + global::A.Item.N + new global::A.Item().Read(); }
+    }`)
+  ];
+  assert.deepEqual(analyze(input).dependencies('Scope.App').files,['app.cs','root.cs']);
+  const script = new CSharpInterpreter().create(input,'Scope.App');
+  try { assert.equal(script.invoke('Run'),15); } finally { script.dispose(); }
+});
+
 test('global aliases, static imports and type patterns include contributing files', () => {
   const project = analyze([
     file('imports.cs','global using Pick = Model.Result; global using static Model.Factory;'),

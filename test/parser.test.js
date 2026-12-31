@@ -359,11 +359,35 @@ test('generic method groups before delimiters, and comparisons with the same pre
   assert.equal(f.yes.target.target.name,'A');
   assert.deepEqual(f.yes.typeArgs,['int']);
   assert.equal(f.no.target.name,'Tools');
+  assert.equal(f.no.target.global,true);
   assert.deepEqual(a.items[0].typeArgs,['int']);
   assert.deepEqual(b.init[0].typeArgs,['int']);
   assert.equal(c.left.op,'<');
   assert.equal(c.right.op,'>');
   assert.deepEqual(d.args.map(arg => arg.op),['<','>']);
+});
+
+test('global qualification survives local shadowing, generic roots and escaped aliases',()=>{
+  const unit = parse(`
+    using @global = Data;
+    namespace Data { static class Api { public static int N=4; } }
+    static class Tools<T> { public static int Value=5; }
+    class C {
+      string Run() {
+        int Tools=2, Data=3;
+        return $"{(global::Tools<int>.Value)}:{(global::Data.Api.N)}:{(@global::Api.N)}:{Tools}:{Data}";
+      }
+    }
+  `);
+  const body = unit.classes.find(c=>c.name==='C').methods[0].body;
+  const [generic,path,alias,local,other] = body.items.at(-1).expr.parts.filter(x=>x.expr).map(x=>x.expr);
+  assert.deepEqual(generic.target,{kind:'name',name:'Tools',global:true,typeArgs:['int']});
+  assert.deepEqual(path.target.target,{kind:'name',name:'Data',global:true});
+  assert.equal(path.target.global,undefined);
+  assert.equal(alias.target.alias,true);
+  assert.deepEqual(alias.target.target,{kind:'name',name:'global',aliasRoot:true});
+  assert.deepEqual(local,{kind:'name',name:'Tools'});
+  assert.deepEqual(other,{kind:'name',name:'Data'});
 });
 
 test('nested initializers are distinct from collection expressions', () => {

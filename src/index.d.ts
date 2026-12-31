@@ -27,6 +27,11 @@ export interface SyntaxNode {
 }
 export interface UsingDirective {
   readonly name: string;
+  readonly namespace: string;
+  readonly global: boolean;
+  readonly globalQualified?: true;
+  readonly unsafe: boolean;
+  readonly sourcePath?: string;
   readonly alias?: string;
   readonly static: boolean;
 }

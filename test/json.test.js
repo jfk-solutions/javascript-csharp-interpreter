@@ -15,6 +15,60 @@ async function example(t,body,types = '') {
   return instance;
 }
 
+test('JSON binding resolves short names in caller and declaration scopes with constructor mapping',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Text.Json;
+    using System.Text.Json.Serialization;
+    namespace First {
+      class Row { [JsonPropertyName("key")] public string Id {get;set;} }
+      class Base { public List<Row> Rows {get;set;} }
+      class Packet : Base {
+        [JsonPropertyName("top")] public Row FirstRow {get;}
+        [JsonConstructor] public Packet(Row firstRow) { FirstRow = firstRow; }
+      }
+      class Reader {
+        string Read(string text) => JsonSerializer.Serialize(JsonSerializer.Deserialize<Packet>(text));
+        string Dom(string text) => JsonSerializer.Serialize(JsonDocument.Parse(text).RootElement.Deserialize<Packet>());
+        string Other(string text) => JsonSerializer.Serialize(JsonSerializer.Deserialize<Second.Packet>(text));
+      }
+    }
+    namespace Second {
+      class Row { [JsonPropertyName("id")] public int Number {get;set;} }
+      class Base { public bool Wrong {get;set;} }
+      class Packet : First.Base { public Row[] Extra { get; set; } }
+    }
+  `,'First.Reader');
+  t.after(()=>script.dispose());
+  const first = '{"top":{"key":"a"},"Rows":[{"key":"b"}]}';
+  const second = '{"Extra":[{"id":2}],"Rows":[{"key":"c"}]}';
+  assert.equal(script.invoke('Read',first),first);
+  assert.equal(script.invoke('Other',second),second);
+  assert.equal(script.invoke('Dom',first),first);
+});
+
+test('closed generic DTOs apply directional JsonIgnore before evaluating a getter or binding input',async t=>{
+  const script = await example(t,`
+    string Edit(string text) => JsonSerializer.Serialize(JsonSerializer.Deserialize<Data.Envelope<Data.Row>>(text));
+    string Plain(string text) => JsonSerializer.Serialize(JsonSerializer.Deserialize<Data.Envelope<int>>(text));
+  `,`
+    namespace Data {
+      class Row {
+        [JsonPropertyName("token"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWriting)]
+        public string Token { get; set; }
+        [JsonPropertyName("origin"),JsonIgnore(Condition=JsonIgnoreCondition.WhenReading)]
+        public string Source { get; set; } = "local";
+        public bool Accepted => Token == "ok";
+        [JsonIgnore] public string Secret => throw new Exception();
+      }
+      class Envelope<T> { [JsonPropertyName("items")] public List<T> Values {get;set;} }
+    }
+  `);
+  assert.equal(script.invoke('Edit','{"items":[{"token":"ok","origin":42}]}'),
+    '{"items":[{"origin":"local","Accepted":true}]}');
+  assert.equal(script.invoke('Plain','{"items":[0,1]}'),'{"items":[0,1]}');
+});
+
 test('JSON DTOs retain nullable element types after empty and populated collection reads',async t=>{
   const script = await example(t,`
     string Edit(string input) {

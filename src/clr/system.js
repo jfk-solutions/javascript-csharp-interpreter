@@ -1,6 +1,6 @@
 import { DateOnly, TimeOnly, newDateOnly, newTimeOnly, isTimeOnly, isDateOnly } from './system/calendar.js';
 import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
-  dateMember, newDate, temporalBinary, formatDate, isTimeSpan } from './system/dates.js';
+  dateMember, newDate, temporalBinary, formatDate, isTimeSpan, newTimeSpan } from './system/dates.js';
 import { numbers, numericConstant, numericResult, math, bitConverter, conversions,
   decimalConstructor, MidpointRounding } from './system/numbers.js';
 import { Thrown, exceptionNames, isException, makeException } from '../runtime/errors.js';
@@ -8,7 +8,8 @@ import { Guid, guidMember, guidType, newGuid } from './system/guid.js';
 import { withArgumentTypes } from '../runtime/host.js';
 import { decimal, decimalKey, decimalOp, decimalParts, isDecimal } from '../decimal.js';
 import { format, composite, typedComposite, strings, StringComparison, StringSplitOptions,
-  MemoryExtensions, stringMember, newString, StringComparer } from './system/strings.js';
+  stringMember, newString, StringComparer } from './system/strings.js';
+import {memoryExtensions} from './system/memory-extensions.js';
 import { random } from './system/random.js';
 import { captureEnvironment, environmentMembers, PlatformID, EnvironmentVariableTarget } from './system/environment.js';
 import {simple} from '../runtime/types.js';
@@ -16,7 +17,7 @@ import {simple} from '../runtime/types.js';
 export { format, composite };
 
 const emptyObject = () => Object.create(null);
-const classes = { Random: random, DateTime: newDate, TimeSpan: TimeSpan.FromTicks,
+const classes = { Random: random, DateTime: newDate, TimeSpan: newTimeSpan,
   Guid:newGuid, DateOnly:newDateOnly, TimeOnly:newTimeOnly,
   Decimal:decimalConstructor, decimal:decimalConstructor,
   object: emptyObject, Object: emptyObject };
@@ -132,15 +133,17 @@ function objectMember(value,key,receiverType) {
 }
 
 const types = {
-  ...numbers, DateOnly, TimeOnly, MidpointRounding, StringComparison, StringSplitOptions, MemoryExtensions, StringComparer,
+  ...numbers, DateOnly, TimeOnly, MidpointRounding, StringComparison, StringSplitOptions, StringComparer,
   Math: math, MathF: math, DateTime, DateTimeKind, TimeSpan, DateTimeOffset, TimeZoneInfo, Guid,
   DayOfWeek: { Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6 },
   Random: { Shared: Object.freeze(random()) },
 };
 for (const type of Object.values(types)) Object.freeze(type);
 
-export function system({ write, writeError, tick = () => {}, valueEquals = (a,b)=>a===b, copyValue = v=>v,
-  environment = captureEnvironment() } = {}) {
+export function system(runtime = {}) {
+  const { write, writeError, tick = () => {}, valueEquals = (a,b)=>a===b, copyValue = v=>v,
+    environment = captureEnvironment() } = runtime;
+  const memory = memoryExtensions({...runtime,tick,valueEquals,copyValue});
   const Environment = environmentMembers(environment);
   function output(sink, suffix) {
     function writeTyped(types, value, ...args) {
@@ -181,12 +184,13 @@ export function system({ write, writeError, tick = () => {}, valueEquals = (a,b)
   const makeString = (...args) => newString(tick, ...args);
   return {
     globals: { ...types, Convert: conversions(tick), BitConverter: bitConverter(tick), Console, String: string, string, Object:object, object,
-      PlatformID, Environment, EnvironmentVariableTarget, GC },
+      PlatformID, Environment, EnvironmentVariableTarget, GC, MemoryExtensions:memory.methods },
     classes: { ...classes, String: makeString, string: makeString },
+    convert:memory.convert,
     member(value, key, context) {
       if (value === Environment && ['TickCount64','TickCount','ProcessorCount'].includes(key))
         return {type:key === 'TickCount64' ? 'long' : 'int', get:()=>Environment[key]};
-      return member(value,key,tick,context?.receiverType,Environment.NewLine);
+      return memory.member(value,key,context) ?? member(value,key,tick,context?.receiverType,Environment.NewLine);
     },
   };
 }

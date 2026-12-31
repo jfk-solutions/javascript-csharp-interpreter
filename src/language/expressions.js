@@ -482,8 +482,10 @@ export function expressions(p) {
       const alias = id();
       expect('::');
       const name = id();
-      return t === 'global' ? {kind:'name',name} :
-        {kind:'member',target:{kind:'name',name:alias},name,alias:true};
+      // Only the unescaped qualifier bypasses lexical names and aliases.
+      // Keep that fact on the root even when generic/member suffixes follow.
+      return t === 'global' ? {kind:'name',name,global:true} :
+        {kind:'member',target:{kind:'name',name:alias,aliasRoot:true},name,alias:true};
     }
     if (take('this') || take('base')) return {kind:'name',name:t,receiver:true};
     return {kind:'name',name:id()};

@@ -1,6 +1,8 @@
 import { Thrown } from '../../runtime/errors.js';
 import { isReference } from '../../runtime/references.js';
-import { compact, fit64 } from '../../integer.js';
+import { compact } from '../../integer.js';
+import { units, scaledTicks, fromTicks, isTimeSpan } from './time-span.js';
+export { TimeSpan, newTimeSpan, duration, isTimeSpan, formatTimeSpan } from './time-span.js';
 // Keep native Date values interoperable with host getters and setters.
 // Date doesn't retain the original time zone, so mark UTC values separately.
 const utc = new WeakSet();
@@ -9,8 +11,6 @@ const fractions = new WeakMap();
 // A local Date normalizes nonexistent wall-clock times across a DST gap.
 // DateTime accepts those fields, so preserve the original calendar separately.
 const skippedWallTimes = new WeakMap();
-const spans = new WeakSet();
-export const isTimeSpan = value => spans.has(value);
 const pad = (n, width = 2) => String(n).padStart(width, '0');
 const months = 'January February March April May June July August September October November December'.split(' ');
 const epochMs = 62135596800000;
@@ -105,53 +105,6 @@ export function newDate(year = 1, month = 1, day = 1, hour = 0, minute = 0, seco
   }
   return date;
 }
-
-const units = { Days: 86400000, Hours: 3600000, Minutes: 60000, Seconds: 1000, Milliseconds: 1 };
-const divisors = { Hours:24n, Minutes:60n, Seconds:60n, Milliseconds:1000n };
-function scaledTicks(value, scale) {
-  return scaleInterval(value, BigInt(scale) * ticksPerMs);
-}
-
-function scaleInterval(value, multiplier) {
-  if (typeof value === 'bigint') return value * multiplier;
-  if (!Number.isFinite(value)) throw new RangeError('Invalid time interval');
-  if (Number.isInteger(value)) return BigInt(value) * multiplier;
-  return BigInt(Math.trunc(value * Number(multiplier)));
-}
-
-export function duration(ms) {
-  return fromTicks(scaledTicks(ms, 1));
-}
-
-function fromTicks(value) {
-  const ticks = ticksOf(value);
-  const result = { Ticks: fit64(ticks, 'long', true) };
-  for (const [label, scale] of Object.entries(units)) {
-    const unit = BigInt(scale) * ticksPerMs;
-    const whole = ticks / unit;
-    result[label] = Number(label === 'Days' ? whole : whole % divisors[label]);
-    // Total* properties, unlike the individual components, are .NET doubles.
-    result['Total' + label] = Number(ticks) / Number(unit);
-  }
-  result.Microseconds = Number(ticks / 10n % 1000n);
-  result.Nanoseconds = Number(ticks % 10n) * 100;
-  result.TotalMicroseconds = Number(ticks) / 10;
-  result.TotalNanoseconds = Number(ticks) * 100;
-  spans.add(result);
-  result.ToString = spec => formatTimeSpan(result, spec);
-  return Object.freeze(result);
-}
-export const TimeSpan = {
-  get Zero() { return duration(0); },
-  get MinValue() { return fromTicks(-(1n << 63n)); },
-  get MaxValue() { return fromTicks((1n << 63n) - 1n); },
-  FromTicks: fromTicks,
-  FromMicroseconds: n => fromTicks(scaleInterval(n, 10n)),
-  Parse: value => parseSpan(value),
-  TryParse(value, ...args) { return attempt(() => parseSpan(value), duration(0), args.at(-1)); },
-};
-for (const [label, scale] of Object.entries(units))
-  TimeSpan['From' + label] = n => fromTicks(scaledTicks(n, scale));
 
 function dateParts(date) {
   const isUtc = utc.has(date);
@@ -335,6 +288,10 @@ export function temporalBinary(op, a, b) {
     if (op === '+') return fromTicks(BigInt(a.Ticks) + BigInt(b.Ticks));
     if (op === '-') return fromTicks(delta);
     if (op === '/') return Number(a.Ticks) / Number(b.Ticks);
+  } else if (isTimeSpan(a) && (typeof b==='number' || typeof b==='bigint') && (op==='*' || op==='/')) {
+    return op==='*' ? a.Multiply(b) : a.Divide(b);
+  } else if (op==='*' && isTimeSpan(b) && (typeof a==='number' || typeof a==='bigint')) {
+    return b.Multiply(a);
   } else if (a instanceof Date && isTimeSpan(b) && (op === '+' || op === '-')) {
     return shift(a, op === '+' ? b.Ticks : -b.Ticks);
   } else return;
@@ -346,37 +303,6 @@ export function temporalBinary(op, a, b) {
     case '>': return delta > 0;
     case '>=': return delta >= 0;
   }
-}
-
-function parseSpan(value) {
-  if (typeof value !== 'string') invalid();
-  const s = value.trim();
-  if (/^-?\d+$/.test(s)) return TimeSpan.FromDays(parseDays(s));
-  const match = /^(-)?(?:(\d+)(?:\.|:(?=\d\d?:\d\d?:)))?(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,7}))?)?$/.exec(s);
-  if (!match) invalid();
-  const [,sign,days='0',hours,minutes,seconds='0',decimal=''] = match;
-  if (+hours > 23 || +minutes > 59 || +seconds > 59) invalid();
-  const total = ((parseDays(days) * 24n + BigInt(hours)) * 60n + BigInt(minutes)) * 60n + BigInt(seconds);
-  return fromTicks((sign ? -1n : 1n) * (total * 10000000n + BigInt(decimal.padEnd(7,'0'))));
-}
-
-function parseDays(text) {
-  // Avoid allocating an unbounded BigInt while still accepting leading zeros.
-  const days = text.replace(/^(-?)0+/, '$1');
-  if (days.length > 9) throw new Thrown({Name:'OverflowException', Message:'Invalid TimeSpan'});
-  return days === '-' ? 0n : BigInt(days);
-}
-
-export function formatTimeSpan(value, spec) {
-  const d = Math.abs(value.Days), h = Math.abs(value.Hours), m = Math.abs(value.Minutes), s = Math.abs(value.Seconds);
-  const fraction = pad(Math.abs(Number(BigInt(value.Ticks) % 10000000n)), 7);
-  const fields = { d, dd:pad(d), h, hh:pad(h), m, mm:pad(m), s, ss:pad(s) };
-  if (!spec || spec === 'c')
-    return (value.Ticks < 0 ? '-' : '') + (d ? d + '.' : '') + pad(h) + ':' + pad(m) + ':' + pad(s) +
-      (fraction === '0000000' ? '' : '.' + fraction);
-  if (typeof spec !== 'string' || spec.length > 1024) invalid();
-  return spec.replace(/\\.|dd?|hh?|mm?|ss?|f{1,7}/g, t =>
-    t.startsWith('\\') ? t.slice(1) : t.startsWith('f') ? fraction.slice(0, t.length) : fields[t]);
 }
 
 function readExact(value,spec,provider) {

@@ -19,7 +19,7 @@ import { blocked, own, read, scope, cell, aliasCell, declare, hostReference, sel
 
 import {Thrown,makeException} from './errors.js';
 import {scriptConversions} from './conversions.js';
-import {scriptAssignable} from './assignability.js';
+import {collectionAssignable,scriptAssignable} from './assignability.js';
 import {satisfiesConstraints} from './constraints.js';
 import {extensions} from './extensions.js';
 import {scriptValues} from './values.js';
@@ -44,9 +44,12 @@ export function createSession(unit,options,extra,perEntry=true) {
     const entry = currentEntry;
     return (...args)=>entry === currentEntry ? fn(...args) : withEntry(entry,()=>fn(...args));
   }
-  const {root,lookupType:definition,namespace,namespaceMember,namespacePath,nested,declaring,expand,imports,fullName} = names(unit);
+  const {root,binding,staticImports,namespaceMember,namespacePath,nested,declaring,expand,imports,fullName} = names(unit);
   const generic = generics(tick,declaring);
-  const lookupType = (name,owner)=>generic.close(definition(name,owner),name && expand(name,owner),owner);
+  function lookupType(name,owner) {
+    const match = binding(name,owner);
+    if (match?.type) return generic.close(match.type,match.expanded ?? name,owner);
+  }
   const host = hostBindings();
   const suspensions = new WeakSet();
   let sleepCall,wait;
@@ -91,10 +94,11 @@ export function createSession(unit,options,extra,perEntry=true) {
     while (type) {
       if (chain.includes(type) || chain.length >= 64) throw new Error('Invalid inheritance chain');
       chain.push(type);
-      type = lookupType(type.base,type);
+      type = lookupType(type.base,type.baseLexical ?? type);
     }
     return chain;
   }
+  const enumNames = new Set(unit.classes.filter(c=>c.kind==='enum').map(c=>c.name));
   function isType(value,name,sourceType) {
     const info = objects.get(value);
     if (info?.chain[0].kind === 'union' &&
@@ -109,6 +113,13 @@ export function createSession(unit,options,extra,perEntry=true) {
         c.closedTypes.join(',') === typeArguments(name).map(canonical).join(','))) ||
       c.bases.some(b=>b === name || !name.includes('<') && simple(b) === simple(name)));
     if (value == null) return false;
+    if (sourceType && enumNames.has(simple(sourceType)) &&
+        (typeof value === 'number' || typeof value === 'bigint')) {
+      const source = lookupType(sourceType);
+      if (source?.kind === 'enum')
+        return ['object','dynamic','System.Object','System.Enum','Enum','ValueType','System.ValueType'].includes(name)
+          || source === lookupType(name);
+    }
     if (isTuple(value) && name.startsWith('(') && name.endsWith(')'))
       return tupleFields(name).length === value.length;
     if (Array.isArray(value) && name.endsWith('[]')) {
@@ -125,6 +136,13 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (matchesException(value,simple(name))) return true;
     const allowed = hostTypes.get(value);
     if (allowed?.includes(name.replace(/\?$/,''))) return true;
+    if (allowed && (name.endsWith('>') || name.endsWith('>?'))) {
+      // Host allowlists only grant the exact names registered by the host.
+      // Projection onto generic interfaces is reserved for CLR-created values.
+      if (!runtimeTypes.has(value)) return false;
+      const match = collectionAssignable(allowed,name,lookupType);
+      if (match !== undefined) return match;
+    }
     return primitiveMatch(value,name,sourceType) ?? false;
   }
   const lifetime = new AbortController();
@@ -284,7 +302,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     return run(()=>{
       const owner = declaring ?? p.scriptType(receiver);
       methods = methods.map(m=>resolveMethod(m,args,names,context.types,owner)).filter(Boolean);
-      const selection = select(methods,args,names,isType,p.scriptType);
+      const selection = select(methods,args,names,isType,p.scriptType,owner);
       selection.owner = owner;
       return execute(receiver,selection,context);
     });
@@ -292,6 +310,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   function execute(receiver,selection,context) {
     const {method} = selection;
     context.type = selection.returnType ?? method.result;
+    context.typeOwner = method.lexical ?? selection.owner;
     const frame = scope(null,receiver);
     if (context.requestReference) {
       if (!method.refReturn || method.readonlyReturn && !context.readonly)
@@ -409,13 +428,17 @@ export function createSession(unit,options,extra,perEntry=true) {
           return scriptMember(objects.get(staticObject(type)),key,indices);
         const {member:field,owner} = dispatch.implementation(info,type,declared,'fields');
         const storage = info.fields.get(field);
+        const typeOwner = field.lexical ?? owner;
+        if (owner.kind === 'enum' && field.static)
+          return {get:storage.get,type:fullName(owner),constant:true};
+        if (storage && !field.refReturn) storage.typeOwner = typeOwner;
         if (field.refReturn && !field.property) {
           if (field.readonly && !info.initializing)
             return {get:storage.get,set:storage.set,type:field.type};
           return storage;
         }
         if (!field.property) return field.readonly && !info.initializing
-          ? {get:()=>copyValue(storage.get(),field.type),type:field.type,boxedType:storage.boxedType} : storage;
+          ? {get:()=>copyValue(storage.get(),field.type),type:field.type,typeOwner,boxedType:storage.boxedType} : storage;
         const resultHint = {};
         const accessorEntry = currentEntry;
         const bindKeys = selection && dispatch.bindIndexer(selection,field,owner,info.receiver);
@@ -445,7 +468,7 @@ export function createSession(unit,options,extra,perEntry=true) {
           get() { throw new Error('Events only support += and -='); },
           event:(op,fn)=>accessor(op === '+=' ? field.add : field.remove,fn)
         };
-        return {type:field.type,property:!field.refReturn,
+        return {type:field.type,typeOwner,property:!field.refReturn,
           get boxedType() { return field.get ? resultHint.boxedType : storage.boxedType; },
           set boxedType(type) { if (!field.set) storage.boxedType = type; },
           get:field.get ? ()=>accessor(field.get) : ()=>copyValue(storage.get(),field.type),
@@ -541,6 +564,11 @@ export function createSession(unit,options,extra,perEntry=true) {
     throw new Error('Unavailable member: ' + key);
   }
   function reference(node,locals,readonly = false) {
+    if (node.kind === 'unary' && (node.op === 'checked' || node.op === 'unchecked')) {
+      const inner = scope(locals);
+      inner.checked = node.op === 'checked';
+      return reference(node.arg,inner,readonly);
+    }
     if (node.kind === 'conditional' && node.yes.op === 'ref' && node.no.op === 'ref') {
       const selected = p.condition(evaluate(node.test,locals),locals) ? node.yes : node.no;
       return reference(selected.arg,locals,readonly);
@@ -558,6 +586,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       return member(target,key,{...context,types:node.typeArgs});
     }
     if (node.kind !== 'name' || blocked.has(key)) throw new Error('Unavailable member: ' + key);
+    if (node.global || node.aliasRoot) return typeReference(node,locals.owner ?? p.scriptType(locals.receiver));
     if (node.receiver && key === 'this') return {get:()=>locals.receiver,type:locals.declaring && fullName(locals.declaring)};
     for (let frame=locals;frame;frame=frame.parent)
       if (frame.bindings.has(key)) return frame.bindings.get(key);
@@ -578,11 +607,15 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (currentEntry && own(currentEntry,key))
       return hostReference(currentEntry,key,host,!Object.getOwnPropertyDescriptor(currentEntry,key)?.set);
     if (own(globals,key)) return hostReference(globals,key,host,true);
-    const context = locals.owner ?? info?.chain[0];
-    const path = expand(key,context);
-    const nodeAtPath = namespace(path);
-    if (nodeAtPath) return namespaceRef(nodeAtPath);
-    const type = lookupType(node.typeArgs?.length ? key+'<'+node.typeArgs.join(',')+'>' : key,context);
+    return typeReference(node,locals.owner ?? info?.chain[0]);
+  }
+  function typeReference(node,context) {
+    const key = node.name;
+    const name = (node.global ? 'global::' : '')+key+(node.typeArgs?.length ? '<'+node.typeArgs.join(',')+'>' : '');
+    const match = binding(name,context);
+    if (match?.space) return namespaceRef(match.space);
+    const path = match?.expanded ?? key;
+    const type = match?.type && lookupType(name,context);
     if (type) return read(staticObject(type));
     const alias = path.split('.').pop();
     if (own(clr.globals,alias)) return read(clr.globals[alias]);
@@ -590,13 +623,14 @@ export function createSession(unit,options,extra,perEntry=true) {
       const symbol = clr.classSymbol(clr.globals,alias,node.typeArgs);
       if (symbol) return read(symbol);
     }
-    for (const u of imports(context)) if (u.static) {
-      const script = lookupType(u.name,context);
+    if (!node.global) for (const u of staticImports(context)) {
+      const script = lookupType('global::'+u.path,context);
       if (script) {
+        if (!script.fields.some(f=>f.static && f.name===key) && !methodsFor(script,key,true)) continue;
         const ref = scriptMember(objects.get(staticObject(script)),key);
         if (ref) return ref;
       }
-      const target = clr.globals[u.name.split('.').pop()];
+      const target = clr.globals[u.path.split('.').pop()];
       if (own(target,key)) return hostReference(target,key,host,true);
     }
     throw new Error('Unavailable member: ' + key);
@@ -648,7 +682,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     const ctors = cls.methods.filter(m=>m.name === cls.name && !!m.static === info.static);
     let ctor;
     if (ctors.length) {
-      const selection = select(ctors,args,names,isType,p.scriptType);
+      const selection = select(ctors,args,names,isType,p.scriptType,cls);
       frame.owner = selection.method.lexical ?? cls;
       bind(frame,selection,evaluate,local);
       ctor = selection.method;

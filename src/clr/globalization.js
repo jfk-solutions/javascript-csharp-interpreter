@@ -66,6 +66,7 @@ function numberFormat(name,locale) {
 
 const locale = new Intl.DateTimeFormat().resolvedOptions().locale;
 const DateTimeStyles = Object.freeze({None: 0, RoundtripKind: 128});
+const TimeSpanStyles = Object.freeze({None:0,AssumeNegative:1});
 
 export function globalization({tag,descriptorType} = {}) {
   const cache = new Map(), cultures = new WeakSet();
@@ -128,5 +129,5 @@ export function globalization({tag,descriptorType} = {}) {
   const NumberFormatInfo = Object.freeze({
     CurrentInfo:CurrentCulture.NumberFormat,InvariantInfo:InvariantCulture.NumberFormat,
   });
-  return {globals:{CultureInfo,DateTimeFormatInfo,NumberFormatInfo,DateTimeStyles},classes:{CultureInfo:createCulture}};
+  return {globals:{CultureInfo,DateTimeFormatInfo,NumberFormatInfo,DateTimeStyles,TimeSpanStyles},classes:{CultureInfo:createCulture}};
 }

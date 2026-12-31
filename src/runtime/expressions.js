@@ -44,6 +44,7 @@ function readReference(ref,node,context) {
     context.receiverRef = ref;
   const value = ref.get();
   context.type = ref.type;
+  if (ref.typeOwner) context.typeOwner = ref.typeOwner;
   context.boxedType = ref.boxedType;
   context.result = ref.result;
   context.constant = !!ref.constant;
@@ -183,6 +184,7 @@ export function expressions(p) {
 
   function argument(node,locals,hint) {
     hint.modifier = node.modifier;
+    hint.typeOwner = locals.owner ?? p.scriptType(locals.receiver);
     if (node.kind !== 'out' && !['ref','out'].includes(node.modifier)) return evaluate(node,locals,undefined,hint);
     if (node.name === '_') return referenceArgument(node.type ?? 'var',node.modifier,()=>null,()=>{},p.signal);
     if (node.kind === 'out') declare(locals,node.name,null,node.type);
