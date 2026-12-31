@@ -410,6 +410,97 @@ test('virtual working directories resolve script paths and expose empty director
   assert.throws(()=>snapshot([['folder/'],['folder']]),/Duplicate/);
 });
 
+test('virtual path aliases resolve to one mounted tree for streams and directory APIs',async t=>{
+  const entry = ['/%DATA%/reports/a.txt','Aä'];
+  const aliases = {'%DATA%':'/%DATA%'};
+  const engine = new CSharpInterpreter({
+    virtualFiles:[entry,['/%DATA%/reports/sub/b.txt','B'],['/other/reports/a.txt','other']],
+    virtualWorkingDirectory:'/%DATA%',virtualPathAliases:aliases
+  });
+  // Later mutations must not redirect either session or alter the mounted text.
+  entry[1] = 'changed';
+  aliases['%DATA%'] = '/other';
+  aliases['%NEW%'] = '/%DATA%';
+  const source = `
+    using System.IO;
+    using System.Linq;
+    class Probe {
+      string Read(string dir) {
+        var path = Path.Combine(dir,"a.txt");
+        using var file = new FileStream(path,FileMode.Open,FileAccess.Read);
+        using var reader = new StreamReader(file);
+        if (file.Name != Path.GetFullPath(path) || file.Name != new FileInfo(path).FullName) return "name";
+        if (!File.Exists(path) || File.ReadAllText(path) != reader.ReadToEnd()) return "read";
+        return file.Name + "=" + File.ReadAllText(path);
+      }
+      string[] List(string dir) => Directory.GetFiles(dir,"*.txt",SearchOption.AllDirectories);
+      string[] Enumerate(string dir) => Directory.EnumerateFiles(dir,"*.txt",SearchOption.AllDirectories).ToArray();
+      bool Check(string dir) {
+        var info = new DirectoryInfo(dir);
+        return Directory.GetCurrentDirectory() == "/%DATA%" && Directory.Exists(dir) && info.Exists
+          && info.FullName == "/%DATA%/reports" && info.Parent.FullName == "/%DATA%"
+          && Directory.GetDirectories(dir).Length == 1
+          && Directory.EnumerateDirectories(dir).Single() == "/%DATA%/reports/sub"
+          && info.GetFiles().Length == 1 && info.GetDirectories().Length == 1
+          && info.GetFileSystemInfos().Length == 2 && Directory.GetFileSystemEntries(dir).Length == 2;
+      }
+      bool Exists(string dir) => Directory.Exists(dir);
+    }`;
+  for (let i=0;i<2;i++) {
+    const app = await engine.createAsync(source,'Probe');
+    t.after(()=>app.dispose());
+    const expected = ['/%DATA%/reports/a.txt','/%DATA%/reports/sub/b.txt'];
+    for (const dir of ['reports','/%DATA%/reports','%DATA%/reports','%DATA%\\reports']) {
+      assert.equal(app.invoke('Read',dir),'/%DATA%/reports/a.txt=Aä',dir);
+      assert.deepEqual(app.invoke('List',dir),expected,dir);
+      assert.deepEqual(app.invoke('Enumerate',dir),expected,dir);
+      assert.equal(app.invoke('Check',dir),true,dir);
+    }
+    assert.deepEqual(app.invoke('List','%DATA%'),expected);
+    assert.equal(app.invoke('Exists','%NEW%/reports'),false);
+  }
+});
+
+test('only an explicitly configured leading path segment is an alias',async t=>{
+  const options = {virtualWorkingDirectory:'/%DATA%',virtualFiles:[['/%DATA%/a.txt','mounted']]};
+  const source = `using System.IO; class Probe {
+    bool Has(string path) => File.Exists(path);
+    bool Rooted(string path) => Path.IsPathRooted(path);
+    string Resolve(string path) => Path.GetFullPath(path);
+  }`;
+  const app = await new CSharpInterpreter({...options,virtualPathAliases:{'%DATA%':'/%DATA%'}}).createAsync(source);
+  const plain = await new CSharpInterpreter(options).createAsync(source);
+  t.after(()=>app.dispose());
+  t.after(()=>plain.dispose());
+  assert.equal(app.invoke('Has','%DATA%/a.txt'),true);
+  assert.equal(app.invoke('Rooted','%DATA%/a.txt'),false);
+  assert.equal(app.invoke('Resolve','%DATA%/a.txt'),'/%DATA%/a.txt');
+  assert.equal(app.invoke('Resolve','%DATA%/%DATA%/a.txt'),'/%DATA%/%DATA%/a.txt');
+  for (const path of ['%data%/a.txt','%DATA%extra/a.txt','prefix%DATA%/a.txt','sub/%DATA%/a.txt']) {
+    assert.equal(app.invoke('Has',path),false,path);
+    assert.equal(app.invoke('Resolve',path),'/%DATA%/'+path,path);
+  }
+  assert.equal(plain.invoke('Has','a.txt'),true);
+  assert.equal(plain.invoke('Has','/%DATA%/a.txt'),true);
+  assert.equal(plain.invoke('Has','%DATA%/a.txt'),false);
+  assert.equal(plain.invoke('Resolve','%DATA%/a.txt'),'/%DATA%/%DATA%/a.txt');
+});
+
+test('virtual aliases require data properties, single segments and absolute mounted directories',async()=>{
+  assert.throws(()=>new CSharpInterpreter({virtualPathAliases:{data:'/data'}}),/virtualFiles/);
+  const configure = virtualPathAliases=>new CSharpInterpreter({virtualFiles:[['/data/file','content']],virtualPathAliases});
+  let touched = false;
+  for (const aliases of [
+    {'':'/data'},{'.':'/data'},{'..':'/data'},{'x/y':'/data'},{'x\\y':'/data'},
+    new Map(),{data:'relative'},{get data(){touched=true; return '/data';}}
+  ]) assert.throws(()=>configure(aliases),TypeError);
+  assert.equal(touched,false);
+  for (const target of ['/absent','/data/file']) {
+    const engine = configure({data:target});
+    await assert.rejects(engine.createAsync('using System.IO; class Probe {}'),/directory not found/i);
+  }
+});
+
 test('virtual name-only entries support browsing without granting access to contents', async () => {
   const entries = [['data/sub/a.txt'],['data/name.txt'],['data/.hidden','secret'],['data/known.txt','ä😀']];
   const engine = new CSharpInterpreter({virtualFiles:entries});

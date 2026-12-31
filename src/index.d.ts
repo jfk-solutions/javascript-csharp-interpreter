@@ -150,6 +150,8 @@ export interface InterpreterOptions {
   virtualDrives?: Iterable<readonly [root: string, type: 'Unknown'|'NoRootDirectory'|'Removable'|'Fixed'|'Network'|'CDRom'|'Ram']>;
   /** Absolute directory from virtualFiles for resolving relative script paths. Defaults to '/'. */
   virtualWorkingDirectory?: string;
+  /** Map a leading relative path segment to an absolute directory in virtualFiles. */
+  virtualPathAliases?: Readonly<Record<string, string>>;
   /** Virtual network interfaces. Uses numeric .NET enum values. */
   networkInterfaces?: readonly {
     readonly id: string;

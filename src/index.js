@@ -40,11 +40,32 @@ function captureFiles(entries) {
   return Object.freeze(files);
 }
 
+function captureAliases(aliases,files) {
+  if (aliases === undefined) return;
+  if (!files || !aliases || typeof aliases !== 'object' ||
+      ![null,Object.prototype].includes(Object.getPrototypeOf(aliases)))
+    throw new TypeError('Expected virtualFiles and a virtualPathAliases record');
+  const result = Object.create(null);
+  let size = 0;
+  for (const prefix of Object.keys(aliases)) {
+    const target = Object.getOwnPropertyDescriptor(aliases,prefix)?.value;
+    if (!prefix || prefix==='.' || prefix==='..' || /[\\/\0]/.test(prefix) ||
+        typeof target !== 'string' || !/^[\\/]/.test(target) || target.includes('\0'))
+      throw new TypeError('Expected a single alias segment and an absolute virtual directory');
+    size += prefix.length + target.length;
+    if (size > 1048576) throw new RangeError('Virtual path alias limit');
+    result[prefix] = target;
+  }
+  return Object.freeze(result);
+}
+
 export class CSharpInterpreter {
   constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
     hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
-    diagnostics = false, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives, virtualWorkingDirectory } = {}) {
+    diagnostics = false, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives,
+    virtualWorkingDirectory, virtualPathAliases } = {}) {
     this.virtualFiles = captureFiles(virtualFiles);
+    this.virtualPathAliases = captureAliases(virtualPathAliases,this.virtualFiles);
     if (virtualDrives !== undefined && virtualFiles === undefined)
       throw new TypeError('Virtual drives require virtualFiles');
     this.virtualDrives = captureFiles(virtualDrives);

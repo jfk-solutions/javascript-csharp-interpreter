@@ -225,6 +225,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     virtualDrives:options.virtualDrives,
     onMeasurement:options.onMeasurement,
     virtualWorkingDirectory:options.virtualWorkingDirectory,
+    virtualPathAliases:options.virtualPathAliases,
     registerEnumeratorCancellation:link=>{ execution.linkEnumeratorTokens = link; },
     registerSleep:options.cooperativeSleep ? (thread,delay)=>{
       sleepCall = host.bind(thread.Sleep,thread);

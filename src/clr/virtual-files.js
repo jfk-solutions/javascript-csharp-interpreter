@@ -40,13 +40,19 @@ export function virtualFiles(entries,context = {}) {
   }
   // Host entries are always rooted. Only script lookups use the working directory.
   let cwd = '/';
+  let aliases;
   function resolve(value,forRead = false) {
     if (forRead === true) {
       if (value == null) throw new Thrown(makeException('ArgumentNullException','Missing virtual path.',null,'path'));
       if (value === '' || typeof value === 'string' && value.includes('\0'))
         throw new Thrown(makeException('ArgumentException','Invalid virtual path.',null,'path'));
     }
-    const raw = pathText(value);
+    let raw = pathText(value);
+    if (aliases && !raw.startsWith('/')) {
+      const slash = raw.indexOf('/');
+      const mapped = aliases.get(slash < 0 ? raw : raw.slice(0,slash));
+      if (mapped !== undefined) raw = mapped + (slash < 0 ? '' : raw.slice(slash));
+    }
     const parts = cwd==='/' || raw.startsWith('/') ? [] : cwd.slice(1).split('/');
     for (const part of raw.split('/')) {
       if (!part || part === '.') continue;
@@ -103,6 +109,16 @@ export function virtualFiles(entries,context = {}) {
   }
   cwd = resolve(context.virtualWorkingDirectory ?? '/');
   directory(cwd);
+  // Resolve only script paths. Host entries and alias targets are canonical
+  // mounts and cannot recursively expand other aliases.
+  if (context.virtualPathAliases) {
+    aliases = new Map();
+    for (const [prefix,target] of Object.entries(context.virtualPathAliases)) {
+      const full = resolve(target);
+      directory(full);
+      aliases.set(prefix,full);
+    }
+  }
   context.signal?.addEventListener('abort',()=>{
     files.clear();
     directories.clear();

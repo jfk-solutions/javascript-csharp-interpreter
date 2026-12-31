@@ -648,7 +648,8 @@ const engine = new CSharpInterpreter({
     ['/project/messages/fr.txt'], // visible name, no content access
     ['/project/archive/']        // empty directory
   ],
-  virtualWorkingDirectory: '/project'
+  virtualWorkingDirectory: '/project',
+  virtualPathAliases: { '%MESSAGES%': '/project/messages' }
 });
 const script = await engine.createAsync(`
   using System.IO;
@@ -656,7 +657,7 @@ const script = await engine.createAsync(`
     public string Run() {
       var dir = new DirectoryInfo("messages");
       var count = dir.GetFileSystemInfos().Length;
-      var text = File.ReadAllText(Path.Combine(dir.FullName, "en.txt"));
+      var text = File.ReadAllText(Path.Combine("%MESSAGES%", "en.txt"));
       return $"{count} entries, {text}";
     }
   }`, 'Report');
@@ -668,6 +669,8 @@ try {
 ```
 
 Paths are case-sensitive. Both slash styles are accepted and output uses forward slashes. Host entries always start at the virtual root. Relative script paths start at `virtualWorkingDirectory`, an existing absolute virtual directory that defaults to `/`. The working directory is a starting point. Scripts can access every supplied entry, including siblings. Attempts to traverse above the virtual root fail. Listings include immediate children by default. Pass a file name pattern with `*` or `?` and `SearchOption.AllDirectories` for recursive searches. For example, `Directory.GetFiles("messages", "*.txt", SearchOption.AllDirectories)` searches the entire mounted messages directory. A file without text still passes `File.Exists`, but `ReadAllText` and `FileInfo.Length` fail. File lengths count UTF-8 bytes.
+
+An alias matches the first complete segment of a relative path, including case. In the example, `%MESSAGES%/en.txt`, `messages/en.txt` and `/project/messages/en.txt` resolve to one file. Targets must be absolute directories in the mounted tree. Aliases never expand recursively. Use `Path.GetFullPath` to resolve an alias before checking the root with `Path.IsPathRooted`.
 
 For lazy traversal, use `Directory.EnumerateFiles`, `EnumerateDirectories` or `EnumerateFileSystemEntries`. Their `DirectoryInfo` counterparts yield typed entries.
 
