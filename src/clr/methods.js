@@ -2,6 +2,7 @@ import { Thrown } from '../runtime/errors.js';
 
 export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flags,invalid}) {
   const kind = new WeakMap(), references = new WeakMap(), cache = new WeakMap();
+  const constructors = new WeakMap(), constructorData = new WeakMap();
   function snapshot(items,type) {
     const result = items.map(item=>{ tick(); return item; });
     Object.defineProperty(result,Symbol.for('csharp.arrayType'),{value:type+'[]'});
@@ -26,6 +27,7 @@ export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flag
     if (!entries) cache.set(reflected,entries = new WeakMap());
     if (entries.has(method)) return entries.get(method);
     const declaring = describe(cls);
+    const isConstructor = method.name === cls.name;
     const modifiers = method.modifiers ?? [];
     const generic = (method.generic ?? []).map((name,index)=>{
       tick();
@@ -60,16 +62,17 @@ export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flag
     });
     const abstract = modifiers.includes('abstract') || (cls.kind === 'interface' && !method.body);
     const info = Object.freeze({
-      Name:method.name, DeclaringType:declaring, ReflectedType:reflected, ...visibility,
+      Name:isConstructor ? '.ctor' : method.name, IsConstructor:isConstructor,
+      DeclaringType:declaring, ReflectedType:reflected, ...visibility,
       IsStatic:!!method.static, IsAbstract:abstract, IsFinal:modifiers.includes('sealed'),
       IsVirtual:abstract || modifiers.includes('virtual') || modifiers.includes('override'),
-      ReturnType:resolve(method.result,method.refReturn),
+      ...(isConstructor ? {} : {ReturnType:resolve(method.result,method.refReturn)}),
       IsGenericMethod:!!generic.length, IsGenericMethodDefinition:!!generic.length,
       ContainsGenericParameters:!!generic.length || declaring.ContainsGenericParameters,
       GetGenericArguments:()=>snapshot(generic,'System.Type'),
       GetParameters:()=>snapshot(parameters,'System.Reflection.ParameterInfo')
     });
-    kind.set(info,'System.Reflection.MethodInfo');
+    kind.set(info,isConstructor ? 'System.Reflection.ConstructorInfo' : 'System.Reflection.MethodInfo');
     const entry = {info,parameters,generic};
     entries.set(method,entry);
     return entry;
@@ -117,6 +120,53 @@ export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flag
     }
     return matches;
   }
+  function parameterTypes(types) {
+    if (!Array.isArray(types)) invalid('Expected parameter types');
+    const filter = [];
+    for (let i=0;i<types.length;i++) {
+      tick();
+      const value = Object.getOwnPropertyDescriptor(types,i)?.value;
+      if (!codes.has(value)) invalid('Expected a type descriptor');
+      filter.push(value);
+    }
+    return filter;
+  }
+  // Constructors are never inherited. The public descriptor stores no
+  // executable reference; the session's private map retains its declaration.
+  function publicConstructors(cls) {
+    if (!cls || cls.static || !['class','record','struct','union'].includes(cls.kind)) return [];
+    if (constructors.has(cls)) return constructors.get(cls);
+    const reflected = describe(cls), result = [];
+    const abstract = cls.modifiers?.includes('abstract');
+    function add(method) {
+      const {info,parameters} = signature(cls,method ?? {name:cls.name,parameters:[]},reflected,
+        {IsPublic:true,IsPrivate:false,IsFamily:false,IsAssembly:false});
+      constructorData.set(info,{owner:cls,method,parameters:parameters.map(p=>p.ParameterType)});
+      result.push(info);
+    }
+    let declared = false;
+    for (const method of cls.methods) {
+      tick();
+      if (method.static || method.name !== cls.name) continue;
+      declared = true;
+      if (method.primary ? !abstract : method.modifiers?.includes('public')) add(method);
+    }
+    // Implicit zero initialization of a value type has no .ctor metadata.
+    if (!declared && !abstract && (cls.kind==='class' || cls.kind==='record' && !cls.recordStruct))
+      add(null);
+    constructors.set(cls,result);
+    return result;
+  }
+  function findConstructor(cls,types) {
+    const filter = parameterTypes(types);
+    for (const info of publicConstructors(cls)) {
+      tick();
+      const {parameters} = constructorData.get(info);
+      if (parameters.length === filter.length && parameters.every((p,i)=>{ tick(); return p===filter[i]; }))
+        return info;
+    }
+    return null;
+  }
   function single(cls,name,mask,types,...rest) {
     if (typeof name !== 'string') invalid('Expected a method name');
     if (Array.isArray(mask) && types === undefined) { types = mask; mask = undefined; }
@@ -124,21 +174,13 @@ export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flag
       if (rest.length !== 2 || types !== null || rest[1] !== null) invalid('Unsupported method binder');
       types = rest[0];
     }
-    let filter;
-    if (types !== undefined) {
-      if (!Array.isArray(types)) invalid('Expected parameter types');
-      filter = [];
-      for (let i=0;i<types.length;i++) {
-        tick();
-        const value = Object.getOwnPropertyDescriptor(types,i)?.value;
-        if (!codes.has(value)) invalid('Expected a type descriptor');
-        filter.push(value);
-      }
-    }
+    const filter = types === undefined ? undefined : parameterTypes(types);
     const matches = collect(cls,mask,name,filter);
     if (matches.length > 1)
       throw new Thrown({Name:'AmbiguousMatchException',Message:'Multiple methods match the requested signature'});
     return matches[0] ?? null;
   }
-  return {kind,snapshot,byRef,single,all:(cls,mask)=>snapshot(collect(cls,mask),'System.Reflection.MethodInfo')};
+  return {kind,snapshot,byRef,single,all:(cls,mask)=>snapshot(collect(cls,mask),'System.Reflection.MethodInfo'),
+    findConstructor,constructorInfo:info=>constructorData.get(info),
+    constructors:cls=>snapshot(publicConstructors(cls),'System.Reflection.ConstructorInfo')};
 }

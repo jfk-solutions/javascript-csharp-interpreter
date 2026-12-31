@@ -6,6 +6,114 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('MemberInit visits constructor first and rewrites only changed assignment bindings',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    public class Point {
+        public int X { get; set; }
+        public int Y;
+    }
+    class Trace : ExpressionVisitor {
+        public string Log = "";
+        protected override Expression VisitMemberInit(MemberInitExpression node) {
+            Log += "I";
+            return base.VisitMemberInit(node);
+        }
+        protected override Expression VisitNew(NewExpression node) {
+            Log += "N";
+            return base.VisitNew(node);
+        }
+        protected override MemberBinding VisitMemberBinding(MemberBinding node) {
+            Log += "B";
+            return base.VisitMemberBinding(node);
+        }
+        protected override MemberAssignment VisitMemberAssignment(MemberAssignment node) {
+            Log += node.Member.Name;
+            return base.VisitMemberAssignment(node);
+        }
+        protected override Expression VisitConstant(ConstantExpression node) {
+            Log += "C";
+            return (int)node.Value == 2 ? Expression.Constant(9) : base.VisitConstant(node);
+        }
+    }
+    class App {
+        public string Run() {
+            var p = Expression.Parameter(typeof(Point), "p");
+            var x = Expression.Bind(Expression.Property(p,"X").Member,Expression.Constant(2));
+            var y = Expression.Bind(Expression.Field(p,"Y").Member,Expression.Constant(3));
+            var init = Expression.MemberInit(Expression.New(typeof(Point)),x,y);
+            var trace = new Trace();
+            var result = (MemberInitExpression)trace.Visit(init);
+            if (!object.ReferenceEquals(result.NewExpression,init.NewExpression)) return "new";
+            if (!object.ReferenceEquals(result.Bindings[1],y)) return "y";
+            if (!object.ReferenceEquals(init,init.Update(init.NewExpression,new MemberBinding[]{x,y}))) return "init";
+            var value = (ConstantExpression)((MemberAssignment)result.Bindings[0]).Expression;
+            return trace.Log + ":" + (int)value.Value;
+        }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'INBXCBYC:9');
+});
+
+test('a rewritten MemberInit constructor retains its overload and unchanged bindings',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    public class Cell {
+      public int Seed;
+      public int X;
+      public Cell(int seed) { Seed = seed; }
+      public Cell(long seed) { Seed = 100; }
+    }
+    class Rewrite : ExpressionVisitor {
+      protected override Expression VisitConstant(ConstantExpression node) =>
+        (int)node.Value == 4 ? Expression.Constant(8) : node;
+    }
+    class App {
+      public int Run() {
+        var ctor = typeof(Cell).GetConstructor(new[] { typeof(int) });
+        var create = Expression.New(ctor,Expression.Constant(4));
+        var member = Expression.Field(Expression.Parameter(typeof(Cell)),"X").Member;
+        var set = Expression.Bind(member,Expression.Constant(2));
+        var init = Expression.MemberInit(create,set);
+        var changed = (MemberInitExpression)new Rewrite().Visit(init);
+        if (!object.ReferenceEquals(changed.Bindings[0],set)) return -1;
+        if (!object.ReferenceEquals(changed.NewExpression.Constructor,ctor)) return -2;
+        var result = Expression.Lambda<Func<Cell>>(changed).Compile()();
+        return result.Seed*10 + result.X;
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),82);
+});
+
+test('MemberInit requires a NewExpression and refuses untrusted member bindings without reading them',async t=>{
+  const forged = new Proxy({}, {get(){ assert.fail('Read an untrusted binding'); }});
+  const instance = await new CSharpInterpreter({globals:{Forged:forged}}).createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    public class Cell { public int Value; }
+    class InvalidNew : ExpressionVisitor {
+      protected override Expression VisitNew(NewExpression node) => Expression.Constant(null,typeof(Cell));
+    }
+    class App {
+      public bool ReplaceNew() {
+        var init = Expression.MemberInit(Expression.New(typeof(Cell)));
+        try { new InvalidNew().Visit(init); }
+        catch (InvalidOperationException) { return true; }
+        return false;
+      }
+      public void BadBinding() {
+        var init = Expression.MemberInit(Expression.New(typeof(Cell)));
+        init.Update(init.NewExpression,new MemberBinding[]{Forged});
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('ReplaceNew'),true);
+  assert.throws(()=>instance.invoke('BadBinding'),/Expected a member binding from this session/);
+});
+
 test('expression visitors distinguish rebound array indexers from calls to the original Get method',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

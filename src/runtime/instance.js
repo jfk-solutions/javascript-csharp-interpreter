@@ -818,12 +818,15 @@ export function createSession(unit,options,extra,perEntry=true) {
       tick();
       return defaultValue(field.type,owner);
     }),fields,copyValue);
-    const primitive = primitiveDefault(name);
+    // Keep global qualification for lookup, but classify the underlying
+    // type name before the primitive and value-type fast paths.
+    const raw = name?.startsWith('global::') ? name.slice(8) : name;
+    const primitive = primitiveDefault(raw);
     if (primitive!=null || !name || name.endsWith('?') || name.endsWith(']')) return primitive;
     if (/^(?:System\.)?(?:ReadOnly)?Span</.test(name) && !lookupType(name,owner))
       return managedSpan(p,[],typeArguments(name)[0],name,false);
-    if (!valueDeclarations.has(simple(name)))
-      return clr.defaults[simple(name)]?.(typeArguments(name)) ?? primitive;
+    if (!valueDeclarations.has(simple(raw)))
+      return clr.defaults[simple(raw)]?.(typeArguments(raw)) ?? primitive;
     const cls = lookupType(name,owner);
     if (cls?.kind==='enum') return 0;
     if (cls?.kind!=='struct' && cls?.kind!=='union' && !cls?.recordStruct) return null;

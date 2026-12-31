@@ -3,7 +3,7 @@ import {blocked} from '../runtime/bindings.js';
 // Resolve against the expression's declared type, never a Constant's value.
 // In particular, constructing the tree must not probe host objects or run a
 // script getter. Only the compiled delegate evaluates the receiver.
-export function expressionMembers({make,info,typeName,runtime,immutable,error}) {
+export function expressionMembers({make,info,typeName,runtime,immutable,error,members}) {
   function find(owner,name,property) {
     let best,rank = Infinity;
     for (let depth=0;owner && typeof owner==='object';depth++) {
@@ -49,6 +49,7 @@ export function expressionMembers({make,info,typeName,runtime,immutable,error}) 
         IsPublic:!!field.public,IsStatic:false,...(field.property
           ? {PropertyType:type,CanRead:!!field.get || !!field.auto,CanWrite:!field.readonly}
           : {FieldType:type,IsInitOnly:!!field.readonly})});
+      members.add(Member);
       return make('MemberAccess',typeName(type),{Expression:instance,Member});
     };
   }

@@ -67,6 +67,59 @@ test('Index and Range retain type identity when boxed and have zero-valued defau
   `),true);
 });
 
+test('compiled constructors preserve overloads and initialize fresh instances in binding order', async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Box {
+      public static int Count;
+      public string Label;
+      public int Value;
+      public int Total { set { Value += value; } }
+      public Box(object text) { Count++; Label = "object"; }
+      public Box(string text) { Count++; Label = "string"; }
+    }
+    class Demo {
+      string Run() {
+        var ctor = typeof(Box).GetConstructor(new[] { typeof(object) });
+        var fresh = Expression.New(ctor, Expression.Constant("text"));
+        var n = Expression.Parameter(typeof(int), "n");
+        var field = Expression.Bind(typeof(Box).GetField("Value"), n);
+        var property = Expression.Bind(typeof(Box).GetProperty("Total"), Expression.Add(n, Expression.Constant(1)));
+        var body = Expression.MemberInit(fresh, field, property);
+        var create = Expression.Lambda<Func<int, Box>>(body, n).Compile();
+        int before = Box.Count;
+        var first = create(2);
+        var second = create(5);
+        return $"{before}/{Box.Count}/{first.Label}/{first.Value}/{second.Value}";
+      }
+      object Unbound() {
+        var ctor = typeof(Box).GetConstructor(new[] { typeof(string) });
+        var arg = Expression.Parameter(typeof(string), "unbound");
+        return Expression.Lambda<Func<Box>>(Expression.New(ctor, arg)).Compile();
+      }
+    }`,'Demo');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'0/2/object/5/11');
+  assert.throws(()=>instance.invoke('Unbound'),/Unbound expression parameter/);
+});
+
+test('compiled constructors cannot invoke host factories through type descriptors', async t=>{
+  let calls = 0;
+  const instance = await new CSharpInterpreter({classes:{External:()=>{ calls++; return {}; }}}).createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Demo {
+      object Run() {
+        var body = Expression.New(typeof(External));
+        return Expression.Lambda<Func<object>>(body).Compile()();
+      }
+    }`,'Demo');
+  t.after(()=>instance.dispose());
+  assert.throws(()=>instance.invoke('Run'),/script|constructor|type/i);
+  assert.equal(calls,0);
+});
+
 test('expression powers bind Math.Pow, lift nullable operands and update a single array location', async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

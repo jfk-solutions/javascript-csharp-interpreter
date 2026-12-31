@@ -341,6 +341,34 @@ The [method call examples](test/parity/TreeCalls.cs) cover rewritten lambdas wit
 
 Captured locals appear as symbolic closure members. Closure names and constant folding can differ from Roslyn. Calls without a supported binding can still appear in the inspected tree. Recompiling a rewritten tree containing such calls and translating queries for external providers remain outside this subset.
 
+### Construct an object from an expression
+
+The [construction examples](test/parity/TreeConstruction.cs) show how to compile and rewrite object initializers. For example, a host can let a script select a constructor and a writable property by name. Each delegate call creates a fresh instance, then applies its assignments in order.
+
+```csharp
+using System;
+using System.Linq.Expressions;
+
+var product = typeof(Product);
+var id = Expression.Parameter(typeof(int), "id");
+var ctor = product.GetConstructor(new[] { typeof(int) });
+var create = Expression.New(ctor!, id);
+var cost = Expression.Multiply(id, Expression.Constant(12));
+var price = Expression.Bind(product.GetProperty("Price")!, cost);
+var body = Expression.MemberInit(create, price);
+var factory = Expression.Lambda<Func<int, Product>>(body, id).Compile();
+Console.WriteLine(factory(3).Price); // 36
+
+class Product
+{
+    public int Id { get; }
+    public int Price { get; set; }
+    public Product(int id) { Id = id; }
+}
+```
+
+`GetConstructors()` lists public instance constructors declared by a script type, including implicit class constructors. `GetConstructor(Type[])` looks for an exact signature. `Expression.New(typeof(T))` also supports zero-initialized value types. Use `Expression.Bind` for direct field or property assignments. The factories accept metadata from the current session only. They never invoke host constructors or expose reflection-based invocation.
+
 If the delegate signature is known only at runtime, `Expression.Lambda(sum, x).Compile().DynamicInvoke(4)` returns a boxed result. This overload accepts individual arguments or an `object[]`. The interpreter supports it on delegates returned by expression tree compilation.
 
 ## Pass objects and classes from JavaScript

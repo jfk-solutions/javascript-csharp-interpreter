@@ -5,6 +5,8 @@ import { assemblyMetadata } from './assembly.js';
 import { methodMetadata } from './methods.js';
 import { typeArguments } from '../runtime/types.js';
 import { isDecimal } from '../decimal.js';
+import { blocked } from '../runtime/bindings.js';
+import { scriptAssignable } from '../runtime/assignability.js';
 
 const aliases = new Map(Object.entries({
   object:'Object', string:'String', int:'Int32', uint:'UInt32', short:'Int16', ushort:'UInt16',
@@ -261,41 +263,63 @@ export function metadata(context = {}) {
   const bindingFlagsType = describe('System.Reflection.BindingFlags');
   enumValues.set(bindingFlagsType,Object.entries(BindingFlags));
 
+  // Only immutable descriptors built in this session may be consumed by
+  // expression factories. A look-alike host object must never be inspected.
+  const memberCache = new WeakMap(), scriptMembers = new WeakSet();
   function members(cls,property,flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static,name) {
     if (!Number.isInteger(flags)) invalid('Expected binding flags');
     const result = [], visited = new Set();
+    const reflected = cls && describe(cls);
+    const kind = property ? 'PropertyInfo' : 'FieldInfo';
+    let cache = reflected && memberCache.get(reflected);
+    if (reflected && !cache) memberCache.set(reflected,cache = new WeakMap());
     while (cls && !visited.has(cls)) {
       tick();
+      const inherited = visited.size > 0;
       visited.add(cls);
       const declaring = cls;
       for (const field of cls.fields) {
         tick();
-        if (!!field.property !== property || field.event) continue;
+        if (!!field.property !== property || field.event || field.explicitInterface || field.parameters ||
+            field.primary && !property || blocked.has(field.name)) continue;
+        if (inherited && !field.public && !field.modifiers?.some(m=>m==='internal' || m==='protected')) continue;
+        if (inherited && field.static && !(flags & BindingFlags.FlattenHierarchy)) continue;
         if (!(flags & (field.static ? BindingFlags.Static : BindingFlags.Instance))) continue;
         if (!(flags & (field.public ? BindingFlags.Public : BindingFlags.NonPublic))) continue;
         if (name !== undefined && name !== field.name &&
             (!(flags & BindingFlags.IgnoreCase) || name.toUpperCase() !== field.name.toUpperCase())) continue;
+        if (cache.has(field)) { result.push(cache.get(field)); continue; }
         const declaringType = describe(cls);
         const parameter = declaringType.IsGenericTypeDefinition &&
           declaringType.GetGenericArguments().findLast(t=>t.Name === field.type);
-        const type = parameter || describe(field.type,cls);
+        const type = parameter || describe(field.type,field.lexical ?? cls);
+        const literal = cls.kind === 'enum' || !!field.modifiers?.includes('const');
         const info = {
-          Name:field.name, DeclaringType:declaringType, IsStatic:!!field.static, IsPublic:!!field.public,
+          Name:field.name, DeclaringType:declaringType, ReflectedType:reflected,
+          IsStatic:!!field.static, IsPublic:!!field.public,
           GetValue(target) {
             tick();
+            if (property && !info.CanRead) invalid('Property has no getter');
             if (field.static) target = staticObject(declaring);
-            else if (!scriptType?.(target) || !context.isType(target,declaring.name))
+            else if (!scriptAssignable(scriptType?.(target),declaring,lookupType))
               invalid('Expected an instance of the declaring script type');
-            return context.member(target,field.name).get();
+            return context.member(target,field.name,{receiverType:sourceNames.get(declaringType)}).get();
           }
         };
-        if (property) Object.assign(info,{PropertyType:type,CanRead:!!field.get || field.auto,CanWrite:!field.readonly});
-        else Object.assign(info,{FieldType:type,IsInitOnly:!!field.readonly});
-        result.push(Object.freeze(info));
+        if (property) Object.assign(info,{PropertyType:type,
+          CanRead:!!field.get || !!field.accessors?.get || !!field.primary,CanWrite:!field.readonly});
+        else Object.assign(info,{FieldType:type,IsInitOnly:!!field.readonly && !literal,IsLiteral:literal});
+        Object.freeze(info);
+        methods.kind.set(info,'System.Reflection.'+kind);
+        context.tag?.(info,kind,'System.Reflection.'+kind,'MemberInfo','System.Reflection.MemberInfo');
+        scriptMembers.add(info);
+        cache.set(field,info);
+        result.push(info);
       }
       if (flags & BindingFlags.DeclaredOnly || !cls.base) break;
-      cls = lookupType(cls.base,cls);
+      cls = lookupType(cls.base,cls.baseLexical ?? cls);
     }
+    Object.defineProperty(result,Symbol.for('csharp.arrayType'),{value:'System.Reflection.'+kind+'[]'});
     return result;
   }
   function single(cls,property,name,flags) {
@@ -325,7 +349,7 @@ export function metadata(context = {}) {
     }
     const cls = array ? undefined : typeof type === 'object' ? type :
       aliases.has(element) ? undefined : lookupType?.(element,owner);
-    if (!cls && ['BindingFlags','MethodInfo','ParameterInfo','MethodBase'].includes(element))
+    if (!cls && ['BindingFlags','MethodInfo','ParameterInfo','MethodBase','ConstructorInfo','PropertyInfo','FieldInfo','MemberInfo'].includes(element))
       element = 'System.Reflection.'+element;
     if (!cls && !array && namespaces.size) {
       const namespace = namespaces.get(element.split('<',1)[0]);
@@ -409,6 +433,14 @@ export function metadata(context = {}) {
       GetArrayRank:()=>array ? array[0].length-1 : 0,
       IsByRef:false,
       MakeByRefType:()=>methods.byRef(descriptor),
+      GetConstructor:(...args)=>{
+        if (args.length!==1) invalid('Expected constructor parameter types');
+        return methods.findConstructor(cls,args[0]);
+      },
+      GetConstructors:(...args)=>{
+        if (args.length) invalid('Expected no arguments to GetConstructors');
+        return methods.constructors(cls);
+      },
       GetMethod:(...args)=>methods.single(cls,...args),
       GetMethods:flags=>methods.all(cls,flags),
       GetField:(name,flags)=>single(cls,false,name,flags),
@@ -485,5 +517,7 @@ export function metadata(context = {}) {
   }
 
   return {globals:{Type,TypeCode,Enum,Reflection,BindingFlags,MethodBase,Assembly},member,describe,registerTypes,registerEnum,formatEnum,
+    isScriptMember:value=>scriptMembers.has(value),
+    constructorInfo:methods.constructorInfo,
     descriptorType:value=>declarations.get(value) ?? sourceNames.get(value)};
 }

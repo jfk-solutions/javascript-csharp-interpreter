@@ -71,6 +71,8 @@ export function library(context, extra) {
   const collectionTargets = new Set();
   const reflection = metadata(context);
   context.descriptorType = reflection.descriptorType;
+  context.constructorInfo = reflection.constructorInfo;
+  context.isScriptMember = reflection.isScriptMember;
   context.describe = reflection.describe;
   context.registerEnum = reflection.registerEnum;
   context.registerTypes = reflection.registerTypes;

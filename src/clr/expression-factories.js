@@ -6,6 +6,8 @@ import {expressionLambdas} from './expression-lambda.js';
 import {expressionArrays} from './expression-arrays.js';
 import {expressionMembers} from './expression-members.js';
 import {expressionCalls} from './expression-calls.js';
+import {expressionNew} from './expression-new.js';
+import {expressionInit} from './expression-init.js';
 import {expressionOperators} from './expression-operators.js';
 import {expressionBlocks} from './expression-blocks.js';
 import {compileExpression} from '../runtime/tree-compiler.js';
@@ -49,14 +51,16 @@ export function expressionFactories(runtime,metadata,make,list,immutable) {
     return node;
   }
   const compile = (body,args,type)=>compileExpression(runtime.expressionContext(),body,args,type,metadata);
-  const api = {runtime,metadata,info,make,list,immutable,compile,typeName,error};
+  const api = {runtime,metadata,info,make,list,immutable,compile,typeName,error,
+    members:new WeakSet(),bindings:new WeakSet()};
   const Expression = immutable({
     Parameter:parameter,Variable:parameter,
     Constant:withCallContext((...args)=>constant(null,...args),(_,[hint],...args)=>constant(hint,...args)),
     Default:descriptor=>make('Default',typeName(descriptor),{}),
     Empty:()=>make('Default','void',{}),
     ...expressionOperators(api),...expressionBlocks(api),...expressionArrays(api),
-    ...expressionMembers(api),...expressionCalls(api),...expressionLambdas(api)
+    ...expressionMembers(api),...expressionCalls(api),...expressionNew(api),...expressionInit(api),
+    ...expressionLambdas(api)
   });
   return {api,Expression};
 }

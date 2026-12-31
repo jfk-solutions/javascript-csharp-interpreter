@@ -176,6 +176,93 @@ test('factory expression compilation bounds depth and shared subtrees, and calls
   assert.throws(()=>limited.invoke('Repeat',6),/Step limit/);
 });
 
+test('New and MemberInit defer script constructors and setters and never read the property being bound', async () => {
+  const calls = [];
+  const Audit = { Built:n=>calls.push('new '+n), Wrote:n=>calls.push('set '+n),
+    Read:()=>assert.fail('The bound property getter was called') };
+  const script = await new CSharpInterpreter({globals:{Audit}}).createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Box {
+      public Box() { Audit.Built(0); }
+      public Box(int n) { Audit.Built(n); }
+      public int Value { get { Audit.Read(); return 0; } set { Audit.Wrote(value); } }
+    }
+    class Probe {
+      Func<Box> Build(int mode) {
+        NewExpression node;
+        if (mode == 0) node = Expression.New(typeof(Box));
+        else if (mode == 1) {
+          var ctor = typeof(Box).GetConstructor(new[] { typeof(int) });
+          node = Expression.New(ctor,Expression.Constant(7));
+        } else {
+          Expression<Func<Box>> sample = () => new Box(1);
+          var ctor = ((NewExpression)sample.Body).Constructor;
+          node = Expression.New(ctor,Expression.Constant(8));
+        }
+        var prop = Expression.Property(Expression.Parameter(typeof(Box)),"Value").Member;
+        var binding = Expression.Bind(prop,Expression.Constant(42));
+        return Expression.Lambda<Func<Box>>(Expression.MemberInit(node,binding)).Compile();
+      }
+    }`,'Probe');
+  const build = [0,1,2].map(mode=>script.invoke('Build',mode));
+  assert.deepEqual(calls,[]);
+  for (const fn of build) fn();
+  assert.deepEqual(calls,['new 0','set 42','new 7','set 42','new 8','set 42']);
+  script.dispose();
+  assert.throws(()=>build[0](),/disposed/i);
+  assert.equal(calls.length,6);
+});
+
+test('constructor and member factories reject forged and foreign metadata without consulting host objects', async () => {
+  let reads = 0, builds = 0;
+  const forged = Object.create(null);
+  for (const key of ['Name','FullName','DeclaringType','MemberType','IsStatic','CanWrite','PropertyType',
+    'GetParameters','Constructor','Type','NodeType','Member','BindingType','Expression','Value'])
+    Object.defineProperty(forged,key,{get() { reads++; throw new Error('Host property read'); }});
+  const slots = Object.defineProperty([],0,{get() { reads++; throw new Error('Host slot read'); }});
+  const engine = new CSharpInterpreter({classes:{External:()=>{ builds++; return forged; }}});
+  const source = `
+    using System;
+    using System.Linq.Expressions;
+    class Box {
+      public Box() {}
+      public Box(int value) {}
+      public int Value { get; set; }
+    }
+    class Probe {
+      object TypeInfo() => typeof(Box);
+      object Ctor() => typeof(Box).GetConstructor(new[] { typeof(int) });
+      System.Reflection.MemberInfo Member() => Expression.Property(Expression.Parameter(typeof(Box)),"Value").Member;
+      object NewNode() => Expression.New(typeof(Box));
+      MemberAssignment Binding() => Expression.Bind(Member(),Expression.Constant(5));
+      object FromType(dynamic item) => Expression.New(item);
+      object FromCtor(dynamic item) => Expression.New(item,Expression.Constant(1));
+      object FromMember(dynamic item) => Expression.Bind(item,Expression.Constant(2));
+      object FromNode(dynamic item) => Expression.MemberInit(item,Binding());
+      object FromBinding(dynamic item) => Expression.MemberInit(Expression.New(typeof(Box)),item);
+      object FromArgs(dynamic args) => Expression.New(typeof(Box).GetConstructor(new[] { typeof(int) }),args);
+      object Host() => Expression.Lambda<Func<External>>(Expression.New(typeof(External))).Compile()();
+    }`;
+  const first = await engine.createAsync(source,'Probe');
+  const second = await engine.createAsync(source,'Probe');
+  const invalid = e=>e.value?.Name === 'ArgumentException';
+  for (const [sourceMethod,factory] of [['TypeInfo','FromType'],['Ctor','FromCtor'],['Member','FromMember'],
+      ['NewNode','FromNode'],['Binding','FromBinding']]) {
+    const item = first.invoke(sourceMethod);
+    assert.ok(first.invoke(factory,item));
+    assert.throws(()=>second.invoke(factory,item),invalid,factory);
+    assert.throws(()=>first.invoke(factory,{...item}),invalid,factory);
+    assert.throws(()=>first.invoke(factory,forged),invalid,factory);
+  }
+  assert.throws(()=>first.invoke('FromBinding',slots),invalid);
+  assert.throws(()=>first.invoke('FromArgs',slots),invalid);
+  assert.throws(()=>first.invoke('Host'),invalid);
+  assert.deepEqual([reads,builds],[0,0]);
+  first.dispose();
+  second.dispose();
+});
+
 test('Expression.Call and Update retain the selected overload while dispatching virtual overrides', async () => {
   const script = await new CSharpInterpreter().createAsync(`
     using System;

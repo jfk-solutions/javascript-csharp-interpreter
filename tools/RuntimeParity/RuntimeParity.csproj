@@ -36,6 +36,7 @@
     <Compile Include="../../test/parity/DtoQueries.cs" Link="DtoQueries.cs" />
     <Compile Include="../../test/parity/NamespaceLookup.cs" Link="NamespaceLookup.cs" />
     <Compile Include="../../test/parity/CallerInfo.cs" Link="CallerInfo.cs" />
+    <Compile Include="../../test/parity/TreeConstruction.cs" Link="TreeConstruction.cs" />
     <Compile Include="../../test/parity/TreeCalls.cs" Link="TreeCalls.cs" />
     <Compile Include="../../test/parity/TreeVisitors.cs" Link="TreeVisitors.cs" />
     <Compile Include="../../test/parity/TreeBlocks.cs" Link="TreeBlocks.cs" />

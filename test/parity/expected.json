@@ -988,6 +988,23 @@
     "ThisInitializer": ".ctor/2 * 3",
     "UnaryOperatorName": "op_UnaryNegation"
   },
+  "TreeConstruction": {
+    "BindField": "4",
+    "BindProperty": "27",
+    "BindingMetadata": "Code/Count",
+    "ChangedBinding": "38",
+    "ChangedConstructor": "9",
+    "ConstructorMetadata": "True",
+    "MixedBindings": "567",
+    "NewDefault": "11",
+    "NewWithArgument": "8",
+    "RewrittenConstructor": "67",
+    "RewrittenInitializer": "345",
+    "RewrittenParameter": "47",
+    "StructInitializer": "89",
+    "UnchangedUpdate": "True",
+    "ZeroValue": "0"
+  },
   "TreeCalls": {
     "Absolute": "6",
     "CapturedInstance": "16",

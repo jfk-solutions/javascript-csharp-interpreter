@@ -6,6 +6,98 @@ import { CSharpInterpreter } from '../src/index.js';
 const { globals, classes, member } = system();
 const method = (value, name) => member(value, name).get();
 
+test('script property and field descriptors retain closed types, identity and reflected owners', t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    using System.Reflection;
+    class Base<T> {
+      public T Item { get; set; }
+      public T Code;
+      private int Hidden;
+      public static int Shared;
+    }
+    class Box : Base<int> {
+      public const int Limit = 10;
+      public readonly int Key;
+      public int Computed => throw new Exception();
+    }
+    class Probe {
+      bool Run() {
+        var type = typeof(Box);
+        PropertyInfo item = type.GetProperty("Item");
+        FieldInfo code = type.GetField("Code");
+        var list = type.GetFields();
+        list[0] = null;
+        var target = new Box { Item = 8, Code = 3 };
+        return item.GetType() == typeof(PropertyInfo) && code.GetType() == typeof(FieldInfo)
+          && item is MemberInfo && code is MemberInfo && item.CanRead && item.CanWrite
+          && item.DeclaringType == typeof(Base<int>) && item.ReflectedType == type
+          && code.DeclaringType == typeof(Base<int>) && code.ReflectedType == type
+          && item.PropertyType == typeof(int) && code.FieldType == typeof(int)
+          && (int)item.GetValue(target) == 8 && (int)code.GetValue(target) == 3
+          && item == type.GetProperty("Item") && code == type.GetField("Code")
+          && type.GetFields()[0] != null && !type.GetProperty("Computed").CanWrite
+          && type.GetField("Limit").IsLiteral && !type.GetField("Limit").IsInitOnly
+          && type.GetField("Key").IsInitOnly && type.GetField("Shared") == null
+          && type.GetField("Hidden",BindingFlags.NonPublic | BindingFlags.Instance) == null;
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),true);
+});
+
+test('Expression.Bind accepts only session-local reflection descriptors without probing host metadata',async t=>{
+  const source = `
+    using System;
+    using System.Linq.Expressions;
+    class Box {
+      public int Count;
+      public int Value { get => throw new Exception(); set => throw new Exception(); }
+    }
+    class Probe {
+      object Field() => typeof(Box).GetFields()[0];
+      object Property() => typeof(Box).GetProperties()[0];
+      bool Bind(dynamic member) {
+        try { return Expression.Bind(member,Expression.Constant(5)).Member == member; }
+        catch (ArgumentException) { return false; }
+      }
+    }`;
+  const engine = new CSharpInterpreter();
+  const first = await engine.createAsync(source,'Probe');
+  const second = await engine.createAsync(source,'Probe');
+  t.after(()=>first.dispose());
+  t.after(()=>second.dispose());
+  for (const kind of ['Field','Property']) {
+    const descriptor = first.invoke(kind);
+    assert.equal(first.invoke('Bind',descriptor),true);
+    assert.equal(second.invoke('Bind',descriptor),false);
+    assert.equal(first.invoke('Bind',{...descriptor}),false);
+  }
+  const fake = {get DeclaringType(){ assert.fail('foreign metadata access'); }};
+  assert.equal(first.invoke('Bind',fake),false);
+});
+
+test('GetValue checks declaring type identity across namespaces before invoking a getter',t=>{
+  let touched = false;
+  const trap = {get Value(){ touched=true; return 42; }};
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    namespace A { class Box { public int Value => 1; } }
+    namespace B { class Box { public int Value => throw new Exception(); } }
+    class Probe {
+      bool Read(object target) {
+        try { typeof(A.Box).GetProperty("Value").GetValue(target); }
+        catch (ArgumentException) { return true; }
+        return false;
+      }
+      bool Other() => Read(new B.Box());
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Read',trap),true);
+  assert.equal(instance.invoke('Other'),true);
+  assert.equal(touched,false);
+});
+
 test('ExpressionVisitor dispatches through base.Visit and traverses lambda parameters after its body',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

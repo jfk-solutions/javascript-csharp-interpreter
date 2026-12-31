@@ -5,7 +5,7 @@ import {Thrown,makeException} from '../runtime/errors.js';
 
 const visitors = new Map([
   'Binary','Block','Conditional','Constant','Default','Index','Invocation','Lambda',
-  'Member','MethodCall','New','NewArray','Parameter','TypeBinary','Unary'
+  'Member','MemberInit','MethodCall','New','NewArray','Parameter','TypeBinary','Unary'
 ].map(name=>['Visit'+name,name+'Expression']));
 const categories = new Set(visitors.values());
 
@@ -17,7 +17,7 @@ function invalid() {
 // The public Visit method dispatches to the virtual VisitXxx hook. A call
 // through base.VisitXxx skips that hook for the current node only. Child
 // visits always dispatch from the original receiver, including Visit itself.
-export function expressionVisitor({runtime,info,list,isList},update) {
+export function expressionVisitor({runtime,info,list,isList,bindings,error},update) {
   let depth = 0;
   function guarded(action) {
     runtime.tick();
@@ -57,14 +57,33 @@ export function expressionVisitor({runtime,info,list,isList},update) {
 
   // The same node may occur on multiple paths. Each occurrence must run
   // its virtual hook, but an unchanged collection keeps its identity.
-  function many(receiver,nodes,required) {
+  function many(nodes,transform) {
     let rewritten;
     for (let i=0;i<nodes.length;i++) {
-      const result = visit(receiver,nodes[i],required);
+      const result = transform(nodes[i]);
       if (result!==nodes[i] && !rewritten) rewritten = nodes.slice(0,i);
       if (rewritten) rewritten.push(result);
     }
     return rewritten ? list(rewritten) : nodes;
+  }
+
+  // MemberBinding is not an Expression. Dispatch it through its own virtual
+  // hooks and check the session brand before reading any binding property.
+  function binding(receiver,item,key='VisitMemberBinding',throughBase=false) {
+    if (!bindings.has(item)) throw error('Expected a member binding from this session');
+    return guarded(()=>{
+      if (!throughBase) {
+        const override = runtime.visitorOverride(receiver,key,item);
+        if (override) {
+          if (override.value!=null && !bindings.has(override.value))
+            throw error('Expected a member binding from this session');
+          return override.value;
+        }
+      }
+      if (item.BindingType!==0) throw error('Unsupported member binding type');
+      if (key==='VisitMemberBinding') return binding(receiver,item,'VisitMemberAssignment');
+      return item.Update(visit(receiver,item.Expression));
+    });
   }
 
   // A default visitor cannot introduce an operator overload, switch
@@ -82,8 +101,8 @@ export function expressionVisitor({runtime,info,list,isList},update) {
 
   function walk(receiver,node,category) {
     const child = value=>visit(receiver,value);
-    const children = values=>many(receiver,values);
-    const parameters = values=>many(receiver,values,'ParameterExpression');
+    const children = values=>many(values,child);
+    const parameters = values=>many(values,item=>visit(receiver,item,'ParameterExpression'));
     switch (category) {
       case 'ConstantExpression': case 'DefaultExpression': case 'ParameterExpression':
         return node;
@@ -94,6 +113,9 @@ export function expressionVisitor({runtime,info,list,isList},update) {
       case 'ConditionalExpression': return update(node,child(node.Test),child(node.IfTrue),child(node.IfFalse));
       case 'LambdaExpression': return update(node,child(node.Body),parameters(node.Parameters));
       case 'MemberExpression': case 'TypeBinaryExpression': return update(node,child(node.Expression));
+      case 'MemberInitExpression':
+        return update(node,visit(receiver,node.NewExpression,'NewExpression'),
+          many(node.Bindings,item=>binding(receiver,item)));
       case 'InvocationExpression': return update(node,child(node.Expression),children(node.Arguments));
       case 'MethodCallExpression': case 'IndexExpression':
         return update(node,child(node.Object),children(node.Arguments));
@@ -109,9 +131,11 @@ export function expressionVisitor({runtime,info,list,isList},update) {
 
   return function member(target,key,context={}) {
     const category = visitors.get(key);
-    if (!category && key!=='Visit' && key!=='VisitAndConvert') return;
+    const bindingHook = key==='VisitMemberBinding' || key==='VisitMemberAssignment';
+    if (!category && !bindingHook && key!=='Visit' && key!=='VisitAndConvert') return;
     const receiver = runtime.visitorReceiver(target);
-    if (!receiver || category && receiver===target) return;
+    if (!receiver || (category || bindingHook) && receiver===target) return;
+    if (bindingHook) return {get:()=>item=>binding(receiver,item,key,true)};
     const convert = key==='VisitAndConvert';
     function invoke(node,declared) {
       return guarded(()=>{
@@ -126,7 +150,7 @@ export function expressionVisitor({runtime,info,list,isList},update) {
           name==='Expression' || categories.has(name) ? name : undefined;
         if (isList(node)) {
           const type = required ?? (convert && node.length ? nodeKinds[info(node[0]).kind] : undefined);
-          return many(receiver,node,type);
+          return many(node,item=>visit(receiver,item,type));
         }
         if (!convert) return accept(receiver,node);
         if (node==null) return null;

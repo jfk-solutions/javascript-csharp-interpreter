@@ -12,13 +12,14 @@ const fields = {
   InvocationExpression:['Expression','Arguments'],
   LambdaExpression:['Body','Parameters'],
   MemberExpression:['Expression'],
+  MemberInitExpression:['NewExpression','Bindings'],
   MethodCallExpression:['Object','Arguments'],
   NewArrayExpression:['Expressions'],
   NewExpression:['Arguments'],
   TypeBinaryExpression:['Expression'],
   UnaryExpression:['Operand']
 };
-const sequences = new Set(['Variables','Expressions','Parameters','Arguments']);
+const sequences = new Set(['Variables','Expressions','Parameters','Arguments','Bindings']);
 export const supportsUpdate = kind=>Object.hasOwn(fields,nodeKinds[kind]);
 
 export function expressionUpdates(api,factories) {
@@ -26,9 +27,12 @@ export function expressionUpdates(api,factories) {
   function required(node,field) {
     if (node==null) throw new Thrown(makeException('ArgumentNullException',
       'Expected a non-null expression.',null,field));
-    info(node);
+    if (field==='Bindings') {
+      if (!api.bindings.has(node)) throw error('Expected a member binding from this session');
+    } else info(node);
   }
   function snapshot(source,field) {
+    if (source==null && field==='Bindings') required(source,field);
     if (source === null && field !== 'Expressions') return [];
     if (!isSequence(source) || typeof source === 'string') throw error('Expected an expression sequence');
     const items = [];
@@ -100,6 +104,7 @@ export function expressionUpdates(api,factories) {
       case 'Invoke': return factories.Invoke(a,b);
       case 'Block': return factories.Block(node.Type,a,b);
       case 'Conditional': return factories.Condition(a,b,c,node.Type);
+      case 'MemberInit': return factories.MemberInit(a,b);
       case 'MemberAccess': {
         if (!a || !node.Expression) throw error('Expected a matching instance member');
         if (a.Type !== node.Expression.Type) {
@@ -122,8 +127,10 @@ export function expressionUpdates(api,factories) {
         return make(kind,type,{Method:node.Method,Object:a,Arguments:argumentsFor(node,b)});
       }
       case 'Index': return factories.ArrayAccess(a,b);
-      case 'New': return make(kind,type,{Constructor:node.Constructor,Members:node.Members,
-        Arguments:argumentsFor(node,a)});
+      case 'New':
+        if (meta.constructorOwner || meta.zeroInitialize) return api.updateNew(node,a);
+        return make(kind,type,{Constructor:node.Constructor,Members:node.Members,
+          Arguments:argumentsFor(node,a)});
       case 'NewArrayInit': case 'NewArrayBounds':
         return factories[kind](node.Type.GetElementType(),a);
       case 'TypeIs': case 'TypeEqual': return factories[kind](a,node.TypeOperand);

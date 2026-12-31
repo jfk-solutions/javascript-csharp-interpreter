@@ -7,6 +7,7 @@ import {expressionFactories} from './expression-factories.js';
 import {dynamicInvoker} from './expression-invocation.js';
 import {expressionUpdates,supportsUpdate} from './expression-update.js';
 import {expressionVisitor} from './expression-visitor.js';
+import {MemberBindingType} from './expression-init.js';
 
 const binary = new Map(Object.entries({
   '+':'Add', '-':'Subtract', '*':'Multiply', '/':'Divide', '%':'Modulo',
@@ -44,6 +45,8 @@ export function expressionTrees(runtime) {
     return result;
   }
   function member(target,key,context) {
+    if (target===MemberBindingType && Object.hasOwn(target,key) || key==='BindingType' && api.bindings.has(target))
+      return {type:'System.Linq.Expressions.MemberBindingType',get:()=>target[key]};
     if (baseReceivers.has(target)) return inherited(target,key,context);
     if (key === 'DynamicInvoke' && compiled.has(target))
       return {get:()=>dynamicInvoker(runtime,target,compiled.get(target)),result:'object'};
@@ -210,9 +213,22 @@ export function expressionTrees(runtime) {
         case 'new': {
           if (expr.sizes) return make(expr.init ? 'NewArrayInit' : 'NewArrayBounds',name,
             {Expressions:list((expr.init ?? expr.sizes).map(x=>build(x,checked)))});
-          if (expr.init) break;
-          return make('New',name,{Arguments:list(expr.args.map(x=>build(x,checked))),
-            Constructor:immutable({Name:'.ctor',DeclaringType:describe(name)}),Members:null});
+          const args = expr.args.map(x=>build(x,checked));
+          const descriptor = describe(name);
+          const creation = api.sourceNew(descriptor,args);
+          if (expr.init) {
+            if (!creation) break;
+            const bindings = expr.init.map(item=>{
+              if (item.kind!=='assign' || item.op!=='=' || item.left.kind!=='name')
+                throw new TypeError('Expected an assignment in the object initializer');
+              const {Member} = Expression.PropertyOrField(creation,item.left.name);
+              const targetType = api.typeName(Member.PropertyType ?? Member.FieldType);
+              return Expression.Bind(Member,promote(build(item.right,checked,targetType),targetType));
+            });
+            return Expression.MemberInit(creation,bindings);
+          }
+          return creation ?? make('New',name,{Arguments:list(args),
+            Constructor:immutable({Name:'.ctor',DeclaringType:descriptor}),Members:null});
         }
       }
       throw new TypeError('Unsupported expression tree syntax: '+expr.kind);
@@ -244,5 +260,5 @@ export function expressionTrees(runtime) {
   }
   const inherited = expressionVisitor({...api,runtime:{...runtime,visitorReceiver,
     visitorOverride:runtime.invokeOverride}},update);
-  return {globals:{ExpressionType,Expression},expressionTree,member,inherited,baseView};
+  return {globals:{ExpressionType,MemberBindingType,Expression},expressionTree,member,inherited,baseView};
 }

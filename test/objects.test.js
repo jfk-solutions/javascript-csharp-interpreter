@@ -4,8 +4,81 @@ import { CSharpInterpreter } from '../src/index.js';
 import { scriptAssignable } from '../src/runtime/assignability.js';
 import { erasable } from '../src/runtime/conditional-targets.js';
 import { parse } from '../src/parser.js';
+import { metadata } from '../src/clr/metadata.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
+
+test('constructor metadata exposes public script signatures without initialization or invocation',()=>{
+  assert.equal(run(`
+    using System;
+    using System.Reflection;
+    class Parent {
+      public Parent() {}
+      public Parent(double extra) {}
+    }
+    class Child : Parent {
+      static Child() { throw new Exception(); }
+      private Child() {}
+      public Child(int id,string label = "default") { throw new Exception(); }
+      public Child(ref int source) {}
+    }
+    class Test {
+      bool Run() {
+        var type = typeof(Child);
+        ConstructorInfo[] all = type.GetConstructors();
+        all[0] = null;
+        ConstructorInfo ctor = type.GetConstructor(new Type[]{typeof(int),typeof(string)});
+        var args = ctor.GetParameters();
+        var byRef = type.GetConstructor(new [] { typeof(int).MakeByRefType() });
+        return all.Length == 2 && type.GetConstructors()[0] != null &&
+          type.GetConstructor(Type.EmptyTypes) == null && type.GetConstructor(new []{typeof(double)}) == null &&
+          type.GetConstructor(new []{typeof(int)}) == null && byRef.GetParameters()[0].ParameterType.IsByRef &&
+          ctor.Name == ".ctor" && ctor.IsConstructor && !ctor.IsStatic && ctor.IsPublic &&
+          ctor.DeclaringType == type && ctor.ReflectedType == type &&
+          ctor.GetType() == typeof(ConstructorInfo) && args[0].Member == ctor &&
+          args[0].Name == "id" && args[1].IsOptional && (string)args[1].DefaultValue == "default";
+      }
+    }`),true);
+});
+
+test('ctor metadata distinguishes primary, default, abstract, explicit and implicit value constructors',()=>{
+  assert.deepEqual(run(`
+    using System;
+    class Plain {}
+    class Primary<T>(T key);
+    abstract class Base(int id);
+    struct Empty {}
+    struct Explicit { public Explicit() {} }
+    record Sample<T>(T Value);
+    record struct Pair(int A,int B);
+    static class Utility {}
+    class Test {
+      int[] Run() => [
+        typeof(Plain).GetConstructor(Type.EmptyTypes).GetParameters().Length,
+        typeof(Primary<>).GetConstructors()[0].GetParameters()[0].ParameterType.GenericParameterPosition,
+        typeof(Primary<string>).GetConstructor(new []{typeof(string)}).GetParameters().Length,
+        typeof(Base).GetConstructors().Length, typeof(Empty).GetConstructors().Length,
+        typeof(Explicit).GetConstructors().Length, typeof(Sample<int>).GetConstructors().Length,
+        typeof(Pair).GetConstructors()[0].GetParameters().Length, typeof(Utility).GetConstructors().Length
+      ];
+    }`),[0,0,1,0,0,1,1,2,0]);
+});
+
+test('constructor descriptors are session-local and never accept forged type entries or invoke',()=>{
+  const {classes:[owner]} = parse('class Plain {}');
+  const first = metadata(), second = metadata();
+  const descriptor = first.describe(owner).GetConstructor([]);
+  assert.deepEqual(first.constructorInfo(descriptor),{owner,method:null,parameters:[]});
+  assert.equal(second.constructorInfo(descriptor),undefined);
+  assert.equal(first.constructorInfo({...descriptor}),undefined);
+  assert.equal(descriptor.Invoke,undefined);
+  let probes = 0;
+  const forged = [];
+  Object.defineProperty(forged,0,{get(){ probes++; return first.describe('int'); }});
+  assert.throws(()=>first.describe(owner).GetConstructor(forged),/type descriptor/);
+  assert.throws(()=>first.describe(owner).GetConstructor([second.describe('int')]),/type descriptor/);
+  assert.equal(probes,0);
+});
 
 test('partial generic signatures ignore annotation differences on class and unconstrained parameters',()=>{
   const instance = new CSharpInterpreter().create(`

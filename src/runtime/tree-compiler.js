@@ -35,7 +35,7 @@ export function compileExpression(p,body,parameters,delegateType,metadata) {
     for (let i=0;i<items.length;i++) {
       const item = Object.getOwnPropertyDescriptor(items,i);
       if (!item || !Object.hasOwn(item,'value')) throw new TypeError('Invalid expression list');
-      values.push(read(item.value));
+      values.push(read(item.value,i));
     }
     return values;
   }
@@ -152,6 +152,39 @@ export function compileExpression(p,body,parameters,delegateType,metadata) {
         },1);
         const target = {kind:'call',callee:{kind:'literal',value:guard},args:[array]};
         return wrap({kind:'index',target,args});
+      }
+      case 'New': {
+        if (entry.zeroInitialize && !entry.constructorOwner) return {kind:'default',name:type};
+        // Resolve the exact script declaration before emitting a normal new.
+        // A missing binding must never fall back to a host factory.
+        const owner = entry.constructorOwner;
+        if (!owner || owner.static) throw new TypeError('Expected a bound script constructor');
+        const name = 'global::'+p.isType.fullName(owner);
+        if (p.lookupType(name) !== owner) throw new TypeError('Unbound script constructor');
+        const signature = entry.constructorParameters;
+        const args = list(node.Arguments,(value,index)=>{
+          const arg = child(value);
+          const formal = signature?.[index];
+          // Keep the selected constructor when a more specific overload
+          // could otherwise win on the argument's original static type.
+          return formal && formal !== metadata.get(value).type ? {kind:'cast',name:formal,arg} : arg;
+        });
+        if (signature && signature.length !== args.length) throw new TypeError('Incorrect constructor argument count');
+        return wrap({kind:'new',name,args});
+      }
+      case 'MemberInit': {
+        if (metadata.get(node.NewExpression)?.kind !== 'New')
+          throw new TypeError('Expected a new expression');
+        const created = child(node.NewExpression);
+        const init = list(node.Bindings,binding=>{
+          const field = Object.getOwnPropertyDescriptor(binding,'Member')?.value;
+          const name = field && Object.getOwnPropertyDescriptor(field,'Name')?.value;
+          if (typeof name !== 'string' || !name || blocked.has(name))
+            throw new TypeError('Expected an instance field or property');
+          const right = child(Object.getOwnPropertyDescriptor(binding,'Expression')?.value);
+          return {kind:'assign',op:'=',left:{kind:'name',name},right};
+        });
+        return wrap({...created,init});
       }
       case 'NewArrayInit': case 'NewArrayBounds': {
         const items = list(node.Expressions,child);

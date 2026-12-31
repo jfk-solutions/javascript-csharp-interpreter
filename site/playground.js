@@ -480,6 +480,36 @@ class ChangeRate : ExpressionVisitor
             ? Expression.Constant(5)
             : base.VisitConstant(node);
 }`
+  },
+  {
+    title: 'Expression trees · build an object factory',
+    file: 'Factory.cs',
+    source: `using System;
+using System.Linq.Expressions;
+
+// Choose the constructor and bind the property once.
+var product = typeof(Product);
+var id = Expression.Parameter(typeof(int), "id");
+var ctor = product.GetConstructor(new[] { typeof(int) });
+var create = Expression.New(ctor!, id);
+var cost = Expression.Multiply(id, Expression.Constant(12));
+var price = Expression.Bind(product.GetProperty("Price")!, cost);
+var body = Expression.MemberInit(create, price);
+var factory = Expression.Lambda<Func<int, Product>>(body, id).Compile();
+
+Console.WriteLine(body.ToString());
+foreach (int number in new[] { 1, 3, 5 })
+{
+    var item = factory(number);
+    Console.WriteLine($"Item {item.Id}   {item.Price,3} EUR");
+}
+
+class Product
+{
+    public int Id { get; }
+    public int Price { get; set; }
+    public Product(int id) { Id = id; }
+}`
   }
 ];
 

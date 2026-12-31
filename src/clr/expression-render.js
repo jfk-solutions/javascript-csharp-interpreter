@@ -114,6 +114,21 @@ export function renderExpression(node,tick,descriptorType) {
       case 'New':
         write('new '); write(item.Type.Name); write('('); list(item.Arguments,0,item.Members); write(')');
         break;
+      case 'MemberInit': {
+        const created = item.NewExpression;
+        // .NET omits the generated type name for an empty anonymous constructor.
+        if (!created.Arguments.length && typeof created.Type.Name==='string' && created.Type.Name.startsWith('<'))
+          write('new');
+        else visit(created);
+        write(' {');
+        for (let i=0;i<item.Bindings.length;i++) {
+          if (i) write(', ');
+          const binding = item.Bindings[i];
+          write(binding.Member.Name); write(' = '); visit(binding.Expression);
+        }
+        write('}');
+        break;
+      }
       case 'TypeIs': case 'TypeEqual': case 'TypeAs':
         write('('); visit(kind==='TypeAs' ? item.Operand : item.Expression);
         write(kind==='TypeAs' ? ' As ' : kind==='TypeIs' ? ' Is ' : ' TypeEqual ');

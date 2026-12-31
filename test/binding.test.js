@@ -4,6 +4,78 @@ import { CSharpInterpreter } from '../src/index.js';
 import {decimal,isDecimal,decimalText} from '../src/decimal.js';
 import {extensionTypes,extensionBlockTypes} from '../src/runtime/extension-types.js';
 
+test('member initializers snapshot bindings and apply inherited setters only when invoked',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Base {
+      public int Total;
+      public int Item { set { Total = Total*10 + value; } }
+    }
+    class Model : Base {
+      public static int Calls;
+      public Model() { Calls++; }
+    }
+    class Sample {
+      int Run(bool reduce) {
+        Model.Calls = 0;
+        var create = Expression.New(typeof(Model));
+        var seed = Expression.Bind(typeof(Model).GetField("Total"),Expression.Constant(3));
+        var property = Expression.Property(create, "Item").Member;
+        var add = Expression.Bind(property,Expression.Constant(2));
+        if (add.Update(add.Expression) != add || add.BindingType != MemberBindingType.Assignment) return -1;
+        var changed = add.Update(Expression.Constant(7));
+        if (changed.Member != property || changed.ToString() != "Item = 7" || !(changed is MemberBinding)) return -2;
+        MemberBinding[] bindings = { seed, changed };
+        var body = Expression.MemberInit(create,bindings);
+        bindings[1] = add;
+        if (body.Bindings.Count != 2 || body.Bindings[1] != changed || body.Type != typeof(Model)) return -3;
+        var build = Expression.Lambda<Func<Model>>(reduce ? body.Reduce() : body).Compile();
+        if (Model.Calls != 0) return -4;
+        var result = build();
+        return result.Total*10 + Model.Calls;
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run',false),371);
+  assert.equal(script.invoke('Run',true),371);
+});
+
+test('member bindings reject readonly, static, incompatible and unrelated script members',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Model {
+      public readonly int Readonly;
+      public static int Shared;
+      public long Wide;
+      public int Computed => 3;
+    }
+    class Other { public int Value; }
+    class Sample {
+      int Run() {
+        int count = 0;
+        var one = Expression.Constant(1);
+        try { Expression.Bind(typeof(Model).GetField("Readonly"),one); }
+        catch (ArgumentException) { count++; }
+        try { Expression.Bind(typeof(Model).GetField("Shared"),one); }
+        catch (ArgumentException) { count++; }
+        try { Expression.Bind(typeof(Model).GetField("Wide"),one); }
+        catch (ArgumentException) { count++; }
+        try { Expression.Bind(typeof(Model).GetProperty("Computed"),one); }
+        catch (ArgumentException) { count++; }
+        var wrong = Expression.Bind(typeof(Other).GetField("Value"),one);
+        try { Expression.MemberInit(Expression.New(typeof(Model)),wrong); }
+        catch (ArgumentException) { count++; }
+        return count;
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),5);
+});
+
 test('block factories preserve variable identity, explicit void and reduction semantics',async t=>{
   const script = await new CSharpInterpreter().createAsync(`
     using System;
