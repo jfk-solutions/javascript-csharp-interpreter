@@ -27,6 +27,29 @@ test('Expression.Call compiles typed Math and string overloads, snapshotting the
   assert.equal(instance.invoke('Run'),'Abs:Int32:2:CD!');
 });
 
+test('Expression.Call only reuses method descriptors bound in the current session',async()=>{
+  const source = `
+    using System;
+    using System.Linq.Expressions;
+    class Test {
+      object Method() => Expression.Call(typeof(Math),"Abs",null,Expression.Constant(1)).Method;
+      bool Reject(object method) {
+        try { Expression.Call(method,Expression.Constant(-3)); }
+        catch (ArgumentException) { return true; }
+        return false;
+      }
+    }`;
+  const engine = new CSharpInterpreter();
+  const a = await engine.createAsync(source,'Test');
+  const b = await engine.createAsync(source,'Test');
+  const method = a.invoke('Method');
+  assert.equal(a.invoke('Reject',method),false);
+  assert.equal(b.invoke('Reject',method),true);
+  assert.equal(a.invoke('Reject',{...method}),true);
+  a.dispose();
+  b.dispose();
+});
+
 test('Expression.Call defers script method execution and supports generics and virtual dispatch',async()=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

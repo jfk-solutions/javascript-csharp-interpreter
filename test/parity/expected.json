@@ -991,6 +991,7 @@
   "TreeVisitors": {
     "LiveCaptureAfterRewrite": "55",
     "ReplaceBinary": "6",
+    "ReuseBoundMethods": "cd",
     "ReuseUnchangedChild": "True",
     "RewriteArray": "37",
     "RewriteConditional": "-291",

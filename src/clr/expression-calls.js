@@ -64,6 +64,8 @@ const absTypes = new Set(['sbyte','short','int','long','float','double','decimal
 export function expressionCalls(api) {
   const {runtime,make,info,immutable,typeName,list,error} = api;
   const stringStatics = strings(runtime.tick);
+  // Only descriptors already bound in this session may act as capabilities.
+  const methods = new WeakMap();
   function snapshot(array,read) {
     if (array == null) return [];
     if (!Array.isArray(array)) throw error('Expected an array');
@@ -131,22 +133,29 @@ export function expressionCalls(api) {
     Object.assign(info(node),{call,lowerCall});
     return node;
   }
-  api.updateCall = (node,instance,args)=>{
-    const call = info(node).call;
+  function bind(call,instance,args) {
     if (!call || !(call.Method.IsStatic ? instance == null : compatible(instance,call.Method.DeclaringType)) ||
         args.length !== call.parameters.length || !call.parameters.every((type,i)=>compatible(args[i],type)))
       throw error('Invalid call arguments');
     return create(call,instance,[...args]);
-  };
+  }
+  api.updateCall = (node,instance,args)=>bind(info(node).call,instance,args);
+  function argumentsOf(values) {
+    return snapshot(values.length === 1 && (Array.isArray(values[0]) || values[0] == null) ? values[0] : values,
+      node=>{ info(node); return node; });
+  }
   function Call(source,name,typeArguments,...rest) {
+    if (methods.has(source))
+      return bind(methods.get(source),null,argumentsOf(Array.prototype.slice.call(arguments,1)));
+    if (methods.has(name))
+      return bind(methods.get(name),source,argumentsOf(Array.prototype.slice.call(arguments,2)));
     if (typeof name !== 'string' || !name || blocked.has(name)) throw error('Expected a method name');
     const isStatic = runtime.descriptorType(source) !== undefined;
     if (!isStatic) info(source);
     const descriptor = isStatic ? source : source.Type;
     const owner = runtime.descriptorType(descriptor);
     const types = snapshot(typeArguments,typeName);
-    const args = snapshot(rest.length === 1 && (Array.isArray(rest[0]) || rest[0] == null) ? rest[0] : rest,
-      node=>{ info(node); return node; });
+    const args = argumentsOf(rest);
     const key = name.toUpperCase();
     const match = typeof owner === 'object' ? script(owner,key,isStatic,types,args)
       : !types.length && builtin(owner,key,isStatic,args);
@@ -155,7 +164,9 @@ export function expressionCalls(api) {
       IsStatic:isStatic,IsPublic:match.visible ?? true,ReturnType:match.result,IsGenericMethod:!!types.length,
       GetGenericArguments:()=>types.map(t=>runtime.describe(t)),
       GetParameters:()=>match.parameters.map((ParameterType,Position)=>immutable({ParameterType,Position}))});
-    return create({...match,Method,types,staticObject:runtime.staticObject},isStatic ? null : source,args);
+    const call = {...match,Method,types,staticObject:runtime.staticObject};
+    methods.set(Method,call);
+    return create(call,isStatic ? null : source,args);
   }
   return {Call};
 }

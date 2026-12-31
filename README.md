@@ -337,7 +337,7 @@ class ChangeRate : ExpressionVisitor
 }
 ```
 
-Captured locals appear as symbolic closure members. Closure names and constant folding can differ from Roslyn. `Expression.Call` binds by name for script methods, selected string operations and `Math.Abs`. Recompiling arbitrary rewritten source calls, binding via `MethodInfo` and translating queries for external providers remain outside this subset.
+Captured locals appear as symbolic closure members. Closure names and constant folding can differ from Roslyn. `Expression.Call` binds by name for script methods, selected string operations and `Math.Abs`. You can reuse the resulting `.Method` in another `Expression.Call` within the same session. Copied descriptors, arbitrary reflection metadata and methods from other sessions are rejected. Recompiling arbitrary rewritten source calls and translating queries for external providers remain outside this subset.
 
 If the delegate signature is known only at runtime, `Expression.Lambda(sum, x).Compile().DynamicInvoke(4)` returns a boxed result. This overload accepts individual arguments or an `object[]`. The interpreter supports it on delegates returned by expression tree compilation.
 

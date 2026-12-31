@@ -3,6 +3,16 @@ using System.Linq.Expressions;
 
 public class TreeVisitors
 {
+    public string ReuseBoundMethods()
+    {
+        var index = Expression.Constant(1);
+        var abs = Expression.Call(typeof(Math), "Abs", null, index);
+        var slice = Expression.Call(Expression.Constant("sample"), "Substring", null, index);
+        var offset = Expression.Call(abs.Method, Expression.Constant(-2));
+        var body = Expression.Call(Expression.Constant("abcd"), slice.Method, new[] { offset });
+        return Expression.Lambda<Func<string>>(body).Compile()();
+    }
+
     public int LiveCaptureAfterRewrite()
     {
         int offset = 2;
