@@ -598,6 +598,70 @@ test('await foreach and await using await explicit IAsyncDisposable implementati
   assert.deepEqual(calls,[1,2,3]);
 });
 
+test('await foreach dispatches explicit interface members through an awaited move and disposal',async t=>{
+  const instance = await create(`
+    interface ISource { ICursor GetAsyncEnumerator(); }
+    interface ICursor : IAsyncDisposable { int Current { get; } ValueTask<bool> MoveNextAsync(); }
+    class Explicit : ISource, ICursor {
+      public int Events;
+      ICursor ISource.GetAsyncEnumerator() { Events = 1; return this; }
+      async ValueTask<bool> ICursor.MoveNextAsync() {
+        await Task.Yield();
+        Events = Events*10 + 2;
+        return true;
+      }
+      int ICursor.Current => 3;
+      async ValueTask IAsyncDisposable.DisposeAsync() {
+        await Task.Yield();
+        Events = Events*10 + 4;
+      }
+    }
+    async Task<int> Run() {
+      var obj = new Explicit();
+      ISource source = obj;
+      await foreach (var x in source) {
+        obj.Events = obj.Events*10 + x;
+        break;
+      }
+      return obj.Events;
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run'),1234);
+});
+
+test('await foreach selects the declared source and cursor patterns when subclasses hide them',async t=>{
+  const instance = await create(`
+    class Cursor {
+      public int Events;
+      public int Current => 2;
+      public ValueTask<bool> MoveNextAsync() { Events = 1; return new ValueTask<bool>(true); }
+      public ValueTask DisposeAsync() { Events = Events*10 + 4; return default; }
+    }
+    class Other : Cursor {
+      public new int Current => 9;
+      public new ValueTask<bool> MoveNextAsync() { Events = 8; return new ValueTask<bool>(true); }
+      public new ValueTask DisposeAsync() { Events = Events*10 + 7; return default; }
+    }
+    class Source {
+      public Cursor cursor = new Other();
+      public Cursor GetAsyncEnumerator() => cursor;
+    }
+    class Child : Source {
+      public new Cursor GetAsyncEnumerator() => new Cursor();
+    }
+    async Task<int> Run(bool child) {
+      Source source = child ? new Child() : new Source();
+      await foreach (var x in source) {
+        source.cursor.Events = source.cursor.Events*10 + x;
+        break;
+      }
+      return source.cursor.Events;
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run',true),124);
+  assert.equal(await instance.invoke('Run',false),124);
+});
+
 test('await foreach disposes an async iterator on early break', async () => {
   const script = await create(`
     int count;

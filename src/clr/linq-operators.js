@@ -98,10 +98,10 @@ export function linqOperator(key,{
     const select = callback(selector,element), compare = orderingComparer(comparer);
     let found = false, best, bestKey;
     for (const item of items()) {
-      const key = orderingKey(select(item),compare);
+      const key = orderingKey(select(item),compare,tick);
       // Keep the first item on ties, including the all-null case. Otherwise
       // both MinBy and MaxBy prefer a non-null key over a null one.
-      if (!found || key != null && (bestKey == null || direction * compareOrdered(key,bestKey,compare) > 0)) {
+      if (!found || key != null && (bestKey == null || direction * compareOrdered(key,bestKey,compare,tick) > 0)) {
         found = true;
         best = item;
         bestKey = key;

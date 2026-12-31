@@ -14,6 +14,42 @@ async function report(body,...args) {
   finally { instance.dispose(); }
 }
 
+test('orderby compares nested tuple keys positionally before applying the next clause',async ()=>{
+  assert.deepEqual(await report(`
+    int[] Run() {
+      var numbers = new[]{15,3,7,22,12,2,9,5};
+      var rows = from n in numbers
+                 let tier = n % 3
+                 let rank = n < 6 ? (int?)null : n % 5
+                 orderby (tier,(rank,n % 2)) descending, n ascending
+                 select n;
+      return rows.ToArray();
+    }`),[5,2,7,22,9,12,15,3]);
+});
+
+test('tuple ordering is stable across equal keys and preserves the first MinBy and MaxBy matches',async ()=>{
+  assert.deepEqual(await report(`
+    int[] Run() {
+      var data = new[]{15,3,7,22,12,2,9,5};
+      var sorted = from n in data orderby (Tier:n % 3,Odd:n % 2) select n;
+      return sorted.Append(data.MinBy(n=>(n % 3,n % 2)))
+                   .Append(data.MaxBy(n=>(n % 3,n % 2))).ToArray();
+    }`),[12,15,3,9,22,7,2,5,12,5]);
+});
+
+test('tuple ordering rejects nested host values without invoking conversion hooks',async ()=>{
+  let touched = false;
+  const host = {
+    get Item1(){ touched = true; throw new Error('member'); },
+    valueOf(){ touched = true; throw new Error('conversion'); },
+    toString(){ touched = true; throw new Error('conversion'); },
+  };
+  await assert.rejects(report(`
+    int[] Run(object data) =>
+      (from n in new[]{2,1} orderby (0,data) select n).ToArray();`,host),/ordering key/);
+  assert.equal(touched,false);
+});
+
 test('compiled expression selectors retain delegate parameter types and captured cells across LINQ queries',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

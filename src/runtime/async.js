@@ -551,14 +551,14 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
     }
   }
 
-  function* disposeAsync(value,type,optional = false) {
+  function* disposeAsync(value,type,optional = false,owner) {
     tick();
     // Concrete resources use the accessible disposal pattern first. A
     // receiver typed as the interface dispatches its explicit implementation.
     const explicit = p.explicitDisposer(value,true);
     const viaInterface = ['IAsyncDisposable','IAsyncEnumerator'].includes(simple(type));
     const dispose = explicit && viaInterface ? explicit :
-      p.member(value,'DisposeAsync',{receiverType:type,call:true,optional:optional || !!explicit})?.get() ?? explicit;
+      p.member(value,'DisposeAsync',{receiverType:type,owner,call:true,optional:optional || !!explicit})?.get() ?? explicit;
     if (dispose) yield* awaitValue(dispose());
   }
 
@@ -683,19 +683,25 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         const hint = {receiverNode:node.source};
         const source = yield* expression(node.source,frame,undefined,hint);
         if (node.awaited) {
+          // Bind the pattern against the source's declared type and the
+          // return type of GetAsyncEnumerator. Hidden members of a derived
+          // object must not replace the selected pattern during suspension.
+          const owner = hint.typeOwner ?? frame.owner ?? p.scriptType(frame.receiver);
           const iteratorHint = {};
-          const it = p.call(p.member(source,'GetAsyncEnumerator',{call:true}).get(),[],[],iteratorHint);
+          const open = p.member(source,'GetAsyncEnumerator',{receiverType:hint.type,owner,call:true}).get();
+          const it = p.call(open,[],[],iteratorHint);
+          const cursor = {receiverType:iteratorHint.type,owner:iteratorHint.typeOwner ?? owner};
           const element = asyncElement(source) ??
             (simple(hint.type) === 'IAsyncEnumerable' ? typeArguments(hint.type)[0] : undefined);
           const restore = handlers.suspendSearch();
           let failed = false;
           try {
             for (;;) {
-              const next = yield* awaitValue(p.member(it,'MoveNextAsync',{call:true}).get()());
+              const next = yield* awaitValue(p.member(it,'MoveNextAsync',{...cursor,call:true}).get()());
               if (typeof next !== 'boolean') throw new TypeError('Expected boolean from MoveNextAsync');
               if (!next) break;
               const inner = scope(frame);
-              const current = p.member(it,'Current');
+              const current = p.member(it,'Current',cursor);
               const value = current.get();
               const declared = element ?? current.type;
               const type = node.type === 'var' && declared ? declared : node.type;
@@ -712,7 +718,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
           } finally {
             restore();
             if (it != null) {
-              try { yield* disposeAsync(it,iteratorHint.type,true); }
+              try { yield* disposeAsync(it,iteratorHint.type,true,cursor.owner); }
               catch (error) { if (!failed) throw error; }
             }
           }

@@ -94,20 +94,45 @@ function sequenceElement(value,declared) {
 
 function compareScalar(x,y) {
   if (x === y || Number.isNaN(x) && Number.isNaN(y)) return 0;
-  if (x == null || Number.isNaN(x)) return -1;
-  if (y == null || Number.isNaN(y)) return 1;
+  if (x == null) return -1;
+  if (y == null) return 1;
+  if (Number.isNaN(x)) return -1;
+  if (Number.isNaN(y)) return 1;
   if (isDecimal(x) || isDecimal(y))
     return decimalOp('==',x,y) ? 0 : decimalOp('<',x,y) ? -1 : 1;
   return x < y ? -1 : 1;
 }
 
-function orderingKey(value,compare) {
+function orderingKey(value,compare,tick,depth = 0) {
+  // ValueTuple.CompareTo uses positional, lexicographic order. Snapshot only
+  // branded tuple storage, never arrays or arbitrary Item1/Item2 getters.
+  if (!compare && isTuple(value)) {
+    if (depth >= 64) throw new RangeError('Ordering key nesting limit exceeded');
+    const fields = [];
+    for (let i=0;i<value.length;i++) {
+      tick();
+      const field = Object.getOwnPropertyDescriptor(value,i);
+      if (!field || !Object.hasOwn(field,'value')) throw new TypeError('Expected tuple data');
+      fields.push(orderingKey(field.value,compare,tick,depth+1));
+    }
+    return fields;
+  }
   if (!compare && value != null && !isDecimal(value) && !['string','number','bigint','boolean'].includes(typeof value))
     throw new TypeError('Expected a scalar ordering key');
   return normalized(value);
 }
 
-function compareOrdered(x,y,compare) {
+function compareOrdered(x,y,compare,tick) {
+  if (!compare && x != null && y != null && (Array.isArray(x) || Array.isArray(y))) {
+    if (!Array.isArray(x) || !Array.isArray(y) || x.length !== y.length)
+      throw error('InvalidOperationException','Incompatible tuple ordering keys');
+    for (let i=0;i<x.length;i++) {
+      tick();
+      const delta = compareOrdered(x[i],y[i],compare,tick);
+      if (delta) return delta;
+    }
+    return 0;
+  }
   const delta = compare ? compare(x,y) : compareScalar(x,y);
   if (!Number.isFinite(delta)) throw new TypeError('Expected numeric comparer result');
   return delta;
@@ -125,7 +150,7 @@ function* sorted(order, tick, box) {
     for (const row of rows) {
       tick();
       input.type = row.type;
-      row.keys.push(orderingKey(selector(row.item),compare));
+      row.keys.push(orderingKey(selector(row.item),compare,tick));
     }
   }
   rows.sort((a, b) => {
@@ -133,7 +158,7 @@ function* sorted(order, tick, box) {
       tick();
       const x = a.keys[i], y = b.keys[i];
       const { compare } = clauses[i];
-      const delta = compareOrdered(x,y,compare);
+      const delta = compareOrdered(x,y,compare,tick);
       if (!delta) continue;
       return clauses[i].descending ? -delta : delta;
     }
