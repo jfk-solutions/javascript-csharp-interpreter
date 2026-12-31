@@ -8,6 +8,9 @@ export { captureEnvironment } from './system/environment.js';
 // Literal imports allow browser bundlers to split these namespaces. A script
 // cannot supply a URL or module specifier.
 const loaders = new Map([
+  ['System.IO', async () => (await import('./io-errors.js')).ioErrors],
+  ['System.Net.NetworkInformation', async () => (await import('./network-information.js')).networkInformation],
+  ['System.Net.Http', async () => (await import('./http.js')).http],
   ['System.Runtime.InteropServices', async () => (await import('./interop.js')).interop],
   ['System.Net', async () => (await import('./ip-address.js')).ipAddress],
   ['System.Net.Sockets', async () => (await import('./ip-address.js')).sockets],
@@ -28,6 +31,7 @@ const loaders = new Map([
   ['System.Text.Json', async () => (await import('./json.js')).json],
   ['System.Globalization', async () => (await import('./globalization.js')).globalization],
   ['System.Xml.Linq', async () => (await import('./xml.js')).xml],
+  ['System.Xml.Serialization', async () => (await import('./xml-serializer.js')).xmlSerializer],
 ]);
 
 export async function loadNamespaces(unit) {
@@ -47,6 +51,7 @@ export function library(context, extra) {
   const globals = Object.create(null), classes = Object.create(null), defaults = Object.create(null);
   const staticNames = new WeakMap(), namespaces = new WeakMap();
   const modules = [];
+  const namespacePaths = new Map();
   const reflection = metadata(context);
   context.descriptorType = reflection.descriptorType;
   for (const [path, factory] of [['System',()=>reflection],['System',system],['System',array],
@@ -54,7 +59,12 @@ export function library(context, extra) {
     const module = factory(context);
     modules.push(module);
     let namespace = globals;
-    for (const key of path.split('.')) namespace = namespace[key] ??= Object.create(null);
+    let prefix = '';
+    for (const key of path.split('.')) {
+      namespace = namespace[key] ??= Object.create(null);
+      prefix += key + '.';
+      namespacePaths.set(prefix,namespace);
+    }
     Object.assign(namespace,module.globals);
     Object.assign(globals,module.globals);
     Object.assign(classes,module.classes);
@@ -68,6 +78,7 @@ export function library(context, extra) {
   }
   return {
     globals, classes, defaults, format, describe:reflection.describe,
+    namespace:path=>namespacePaths.get(path),
     deconstruct(value) {
       for (const module of modules) {
         const parts = module.deconstruct?.(value);
@@ -90,6 +101,12 @@ export function library(context, extra) {
       }
     },
     dispose() { for (const module of modules) module.dispose?.(); },
+    index(target,key) {
+      for (const module of modules) {
+        const ref = module.index?.(target,key);
+        if (ref) return ref;
+      }
+    },
     member(target,key,context) {
       for (const module of modules) {
         const ref = module.member?.(target,key,context);

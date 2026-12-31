@@ -6,6 +6,7 @@ import { stringComparerKey } from './system/strings.js';
 import { typeArguments } from '../runtime/types.js';
 import { decimalOp, isDecimal } from '../decimal.js';
 import { queueOperations } from './queue.js';
+import { linkedLists } from './linked-list.js';
 import { keyValuePairs } from './key-value-pair.js';
 import { equality } from './linq-equality.js';
 
@@ -138,6 +139,7 @@ export function collections(runtime) {
     throw new TypeError('Unsupported Contains overload');
   };
   const queues = queueOperations({tick, defaultValue, copyValue});
+  const linked = linkedLists(runtime, copyTo, contains);
   const isComparer = value => stringComparerKey(value) ||
     (runtime.scriptType?.(value) && isType(value, 'IEqualityComparer'));
   function keyIndex(comparer, sorted = false) {
@@ -202,6 +204,8 @@ export function collections(runtime) {
   }
 
   function member(value, key, context = {}) {
+    const link = linked.member(value, key, context);
+    if (link) return link;
     const pair = pairs.member(value,key,context);
     if (pair) return pair;
     if (stacks.has(value)) {
@@ -563,6 +567,7 @@ export function collections(runtime) {
       })
     },
     classes: {
+      ...linked.classes,
       List: input => list(contents(input), false, copyValue),
       Dictionary,
       HashSet,

@@ -7,6 +7,85 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('null selects the most specific reference target without running initializers', t=>{
+  const script = create(`
+    class Base { static Base() { Missing(); } }
+    class Derived : Base {}
+    string Choose(object arg) => "O";
+    string Choose(Base arg) => "B";
+    string Choose(Derived arg) => "D";
+    string Text(object arg) => "O";
+    string Text(string arg) => "S";
+    string Run() {
+      Base b = null;
+      object boxed = null;
+      return Choose(null) + Choose(b) + Choose(boxed) + Text(null) + Text(boxed);
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'DBOSO');
+  assert.equal(script.invoke('Choose',null),'D');
+});
+
+test('reference conversions follow class and interface hierarchy independently of declaration order', t=>{
+  const script = create(`
+    interface IRoot<T> {}
+    interface IDerived<T> : IRoot<T[]> {}
+    class Base : IDerived<int> {}
+    class Middle : Base {}
+    class Leaf : Middle {}
+    string Class(Middle arg) => "M";
+    string Class(Base arg) => "B";
+    string Interface(IRoot<int[]> arg) => "R";
+    string Interface(IDerived<int> arg) => "I";
+    string Mixed(IDerived<int> arg) => "I";
+    string Mixed(Base arg) => "B";
+    string Run() {
+      Leaf leaf = new();
+      IRoot<int[]> root = leaf;
+      return Class(leaf) + Interface(leaf) + Interface(null) + Mixed(leaf) + Mixed(null) + Interface(root);
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'MIIBBR');
+});
+
+test('unrelated interfaces stay ambiguous and declared base arguments cannot downcast', t=>{
+  const script = create(`
+    interface ILeft {}
+    interface IRight {}
+    class Base {}
+    class Child : Base, ILeft, IRight {}
+    string Choose(ILeft arg) => "L";
+    string Choose(IRight arg) => "R";
+    string Choose(object arg) => "O";
+    string Narrow(Child arg) => "C";
+    string Narrow(object arg) => "O";
+    string Ambiguous() => Choose(new Child());
+    string Run() { Base item = new Child(); return Narrow(item) + Choose(item); }
+  `);
+  t.after(()=>script.dispose());
+  assert.throws(()=>script.invoke('Ambiguous'),/Ambiguous/);
+  assert.throws(()=>script.invoke('Choose',null),/Ambiguous/);
+  assert.equal(script.invoke('Run'),'OO');
+});
+
+test('array and generic collection targets compare using their reference conversions', t=>{
+  const script = create(`
+    class Base {}
+    class Child : Base {}
+    string Pick(Base[] values) => "B";
+    string Pick(Child[] values) => "C";
+    string Pick(object[] values) => "O";
+    string Read(IEnumerable<int> values) => "E";
+    string Read(ICollection<int> values) => "C";
+    string Read(IList<int> values) => "L";
+    string Run() => Pick(null) + Read(new int[] {1}) + Read(null);
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'CLL');
+});
+
 test('implicit source operators run only for selected arguments and never for rejected overloads', t=>{
   const script = create(`
     class Amount {

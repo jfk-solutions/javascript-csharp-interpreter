@@ -1,9 +1,5 @@
 // Each member name covers the implemented overloads of that member.
 const type = (name, members, note = '') => ({name, members:members ? members.split(' ') : [], note});
-const unavailable = (name, description, note, names) => ({
-  name, description, note, unavailable:true,
-  types:names.map(label => ({...type(label, '', note), unavailable:true})),
-});
 
 const scalar = 'Parse TryParse Equals ToString';
 const comparisons = 'CurrentCulture CurrentCultureIgnoreCase InvariantCulture InvariantCultureIgnoreCase Ordinal OrdinalIgnoreCase';
@@ -38,6 +34,10 @@ export const catalog = [
       type('StringSplitOptions', 'None RemoveEmptyEntries TrimEntries',
         'Combine TrimEntries and RemoveEmptyEntries to drop whitespace-only fields.'),
       type('MemoryExtensions', 'AsSpan', 'AsSpan on a string returns a substring.'),
+      type('Span<T>', 'Length IsEmpty Slice Fill Clear ToArray GetEnumerator',
+        'Use stackalloc with primitive elements to create a managed span. Indexing and slicing share the backing storage. ToArray copies it. Unsafe pointer access is unavailable.'),
+      type('ReadOnlySpan<T>', 'Length IsEmpty Slice ToArray GetEnumerator',
+        'A read-only view over managed span storage. Changes to the original span remain visible.'),
       type('Console', 'Write WriteLine Out Error',
         'Use the write callback for output and writeError for Console.Error. Both writers support Write and WriteLine.'),
       type('Environment', 'NewLine MachineName OSVersion ProcessorCount TickCount TickCount64 GetEnvironmentVariable',
@@ -79,7 +79,8 @@ export const catalog = [
       type('DayOfWeek', 'Sunday Monday Tuesday Wednesday Thursday Friday Saturday'),
       type('TimeSpan', 'Zero MinValue MaxValue Ticks Parse TryParse ToString FromTicks FromDays FromHours FromMinutes FromSeconds FromMilliseconds FromMicroseconds Days Hours Minutes Seconds Milliseconds Microseconds Nanoseconds TotalDays TotalHours TotalMinutes TotalSeconds TotalMilliseconds TotalMicroseconds TotalNanoseconds',
         'Use the From methods to create a duration. Tick counts preserve 100 ns precision.'),
-      type('Guid', 'NewGuid Empty Parse TryParse ToString Equals', 'Values are strings. ToString("N") removes hyphens. NewGuid requires crypto.randomUUID in the host.'),
+      type('Guid', 'NewGuid Empty AllBitsSet Parse TryParse ParseExact TryParseExact Version Variant ToByteArray TryWriteBytes CompareTo Equals GetHashCode ToString',
+        'Supports D, N, B, P and X formats and 16-byte arrays. The host receives lowercase strings in D format. NewGuid requires crypto.randomUUID.'),
       type('Uri', 'TryCreate EscapeDataString IsWellFormedUriString OriginalString IsAbsoluteUri AbsoluteUri AbsolutePath Host HostNameType Scheme UserInfo Port IsDefaultPort Authority Query Fragment PathAndQuery ToString',
         'Parses URI text without network or file access. Host, scheme and path properties require an absolute URI.'),
       type('UriKind', 'RelativeOrAbsolute Absolute Relative'),
@@ -94,7 +95,7 @@ export const catalog = [
       type('BitConverter', 'IsLittleEndian GetBytes ToBoolean ToInt16 ToUInt16 ToInt32 ToUInt32 ToInt64 ToUInt64 ToDouble ToSingle',
         'Reads and writes little-endian values. Reads accept an optional byte offset.'),
       type('Object', 'GetType Equals ReferenceEquals', 'GetType describes a script or runtime type. Primitive boxing has partial support.'),
-      type('Type', 'GetTypeCode Name FullName Namespace Assembly BaseType DeclaringType IsArray IsEnum IsPrimitive IsValueType IsInterface IsClass IsGenericType IsConstructedGenericType IsGenericTypeDefinition IsGenericParameter ContainsGenericParameters GenericParameterPosition GenericTypeArguments GenericTypeParameters GetGenericArguments GetGenericTypeDefinition MakeGenericType GetTypeInfo AsType GetElementType GetArrayRank GetField GetFields GetProperty GetProperties GetEnumNames GetEnumValues GetEnumValuesAsUnderlyingType GetEnumUnderlyingType GetEnumName IsEnumDefined ToString Equals',
+      type('Type', 'EmptyTypes GetTypeCode Name FullName Namespace Assembly BaseType DeclaringType IsArray IsByRef IsEnum IsPrimitive IsValueType IsInterface IsClass IsGenericType IsConstructedGenericType IsGenericTypeDefinition IsGenericParameter ContainsGenericParameters GenericParameterPosition GenericTypeArguments GenericTypeParameters GetGenericArguments GetGenericTypeDefinition MakeGenericType MakeByRefType GetTypeInfo AsType GetElementType GetArrayRank GetField GetFields GetProperty GetProperties GetMethod GetMethods GetEnumNames GetEnumValues GetEnumValuesAsUnderlyingType GetEnumUnderlyingType GetEnumName IsEnumDefined ToString Equals',
         'Use typeof(T) or GetType() to inspect a type. Host object members are outside the metadata model.'),
       type('Enum', 'IsDefined GetName GetNames GetValues GetValuesAsUnderlyingType GetUnderlyingType GetTypeCode ToObject Format Parse TryParse HasFlag CompareTo ToString',
         'Script enums support numeric values, named values and comma-separated flags.'),
@@ -117,6 +118,9 @@ export const catalog = [
     types:[
       type('List<T>', listMembers,
         'Find and FindLast return the element type’s default value when no element matches. GetRange and Slice copy the selected range.'),
+      type('LinkedList<T>', 'Count First Last AddFirst AddLast AddBefore AddAfter Clear Contains CopyTo Find FindLast GetEnumerator Remove RemoveFirst RemoveLast',
+        'Add a value or reattach an existing detached node. Structural changes invalidate active enumerators.'),
+      type('LinkedListNode<T>', 'List Next Previous Value', 'A detached node retains its value and has no list or neighbors.'),
       type('Dictionary<TKey, TValue>', dictionaryMembers,
         'Supports indexing and string comparers. Keys and Values return snapshots.'),
       type('CollectionExtensions', 'GetValueOrDefault'),
@@ -162,8 +166,11 @@ export const catalog = [
     name:'System.Linq',
     description:'Queries such as Where and Select run when enumerated. ToList and ToArray collect the results immediately.',
     types:[
-      type('Enumerable', 'Empty Range Repeat Any All Count Contains First FirstOrDefault Last LastOrDefault Single SingleOrDefault ElementAt ElementAtOrDefault DefaultIfEmpty Where Select SelectMany Join GroupJoin Order OrderDescending OrderBy OrderByDescending ThenBy ThenByDescending OfType Cast GroupBy Skip SkipWhile SkipLast Take TakeWhile TakeLast Chunk Distinct DistinctBy Except ExceptBy Union UnionBy Intersect IntersectBy Concat Aggregate Sum Average Min MinBy Max MaxBy ToDictionary ToHashSet ToList ToArray',
+      type('Enumerable', 'Empty Range Repeat Any All Count Contains First FirstOrDefault Last LastOrDefault Single SingleOrDefault ElementAt ElementAtOrDefault DefaultIfEmpty Where Select SelectMany Join GroupJoin Order OrderDescending OrderBy OrderByDescending ThenBy ThenByDescending OfType Cast GroupBy Skip SkipWhile SkipLast Take TakeWhile TakeLast Chunk Distinct DistinctBy Except ExceptBy Union UnionBy Intersect IntersectBy Concat Aggregate Sum Average Min MinBy Max MaxBy ToDictionary ToHashSet ToLookup ToList ToArray',
         'Use Enumerable.Range to generate integers. Other operators such as Where work as static methods and as extensions on sequences.'),
+      type('ILookup<TKey, TElement>', 'Count Contains GetEnumerator',
+        'ToLookup groups elements immediately. Index by key to get a group or an empty sequence for a missing key.'),
+      type('IGrouping<TKey, TElement>', 'Key', 'Enumerate each group to read the elements associated with its key.'),
     ],
   },
   {
@@ -217,13 +224,16 @@ export const catalog = [
     name:'System.Text.RegularExpressions',
     description:'Match and replace text with bounded regular expressions. Patterns are limited to 1,024 characters.',
     types:[
-      type('Regex', 'IsMatch Match Replace',
-        'Static and instance methods support groups, alternatives, character classes and repetition. Backreferences and lookarounds are unavailable.'),
+      type('Regex', 'IsMatch Match Matches Split Replace',
+        'Replace accepts a replacement string or a callback. Split includes captured delimiters. Backreferences and lookarounds in patterns are unavailable.'),
       type('RegexOptions', 'None IgnoreCase Compiled', 'Compiled is accepted as a compatibility flag.'),
       type('RegexMatchTimeoutException', 'Name Message', 'Raised when a match exceeds the supplied TimeSpan.'),
-      type('Match', 'Success Value Index Length Groups'),
-      type('Group', 'Success Value Index Length'),
+      type('Match', 'Success Name Value Index Length Groups Captures ToString'),
+      type('MatchCollection', 'Count', 'Matches returns a collection in input order.'),
+      type('Group', 'Success Name Value Index Length Captures ToString'),
       type('GroupCollection', 'Count', 'Use a numeric index to select a group.'),
+      type('Capture', 'Value Index Length ToString'),
+      type('CaptureCollection', 'Count', 'A repeated group retains its individual captures in input order.'),
     ],
   },
   {
@@ -296,6 +306,11 @@ export const catalog = [
       type('FieldInfo', 'Name DeclaringType FieldType IsStatic IsPublic IsInitOnly GetValue', 'Obtained from GetField or GetFields on a script type.'),
       type('PropertyInfo', 'Name DeclaringType PropertyType IsStatic IsPublic CanRead CanWrite GetValue', 'Obtained from GetProperty or GetProperties on a script type.'),
       type('MethodBase', 'GetCurrentMethod Name', 'GetCurrentMethod returns a descriptor with the active method name.'),
+      type('MethodInfo', 'Name DeclaringType ReflectedType IsPublic IsPrivate IsFamily IsAssembly IsStatic IsAbstract IsFinal IsVirtual ReturnType IsGenericMethod IsGenericMethodDefinition ContainsGenericParameters GetGenericArguments GetParameters',
+        'Inspect script method signatures through Type.GetMethod and Type.GetMethods. Use parameter types to select an overload.'),
+      type('ParameterInfo', 'Name Position ParameterType IsIn IsOut IsOptional HasDefaultValue DefaultValue Member',
+        'DefaultValue supports literal defaults. Use ParameterType.IsByRef to identify parameters passed by reference.'),
+      type('AmbiguousMatchException', 'Name Message', 'GetMethod raises this exception if multiple signatures match.'),
       type('Assembly', 'GetAssembly GetExecutingAssembly Location GetName', 'In-memory metadata only. Location is empty.'),
       type('AssemblyName', 'Name Version', 'Script versions come from literal AssemblyVersion attributes.'),
     ],
@@ -310,15 +325,52 @@ export const catalog = [
       type('ElapsedEventArgs', 'SignalTime'),
     ],
   },
-  unavailable('System.IO', 'Files and paths are outside the built-in runtime.',
-    'Scripts cannot open local files or resolve host paths through this namespace.',
-    ['File','Directory','Path','FileInfo','DirectoryInfo','DriveInfo','FileStream','MemoryStream','StreamReader','StreamWriter','BinaryReader']),
+  {
+    name:'System.IO',
+    description:'Write text in memory and handle I/O errors. File, Directory and Path are unavailable.',
+    types:[
+      type('StringWriter','Encoding NewLine Write WriteLine Flush Close Dispose ToString GetStringBuilder'),
+      type('IOException','Message InnerException ToString'),
+      type('InvalidDataException','Message InnerException ToString'),
+    ],
+  },
+  {
+    name:'System.Xml.Serialization',
+    description:'Serialize script objects to an in-memory StringWriter. Reading objects from XML is unavailable.',
+    types:[type('XmlSerializer','Serialize')],
+  },
+  {
+    name:'System.Net.NetworkInformation',
+    description:'Inspect a snapshot supplied by the host through networkInterfaces. The interpreter cannot discover devices.',
+    types:[
+      type('NetworkInterface','GetAllNetworkInterfaces GetIsNetworkAvailable Id Name Description Speed NetworkInterfaceType OperationalStatus GetPhysicalAddress GetIPProperties'),
+      type('PhysicalAddress','None GetAddressBytes Equals ToString'),
+      type('IPInterfaceProperties','UnicastAddresses'),
+      type('UnicastIPAddressInformationCollection','Count'),
+      type('UnicastIPAddressInformation','Address'),
+      type('OperationalStatus','Up Down Testing Unknown Dormant NotPresent LowerLayerDown'),
+      type('NetworkInterfaceType','Unknown Ethernet Ppp Loopback Wireless80211 FastEthernetT FastEthernetFx GigabitEthernet Tunnel'),
+    ],
+  },
   {
     name:'System.Net',
-    description:'Parse, compare and map IPv4 and IPv6 addresses in memory. DNS and network access are unavailable.',
+    description:'Parse, compare and map IPv4 and IPv6 addresses in memory. Resolving host names through DNS is unavailable.',
     types:[
       type('IPAddress', 'Any None Loopback Broadcast IPv6Any IPv6None IPv6Loopback Parse TryParse IsLoopback Equals GetAddressBytes MapToIPv4 MapToIPv6 Address AddressFamily ScopeId IsIPv4MappedToIPv6 IsIPv6LinkLocal IsIPv6SiteLocal IsIPv6Multicast IsIPv6Teredo IsIPv6UniqueLocal ToString',
         'Use numeric scope IDs for IPv6. Interface names require an operating system lookup.'),
+    ],
+  },
+  {
+    name:'System.Net.Http',
+    description:'Requests require an explicit httpTransport callback supplied by the host. There is no built-in network transport. Without the callback, sending a request raises PlatformNotSupportedException.',
+    types:[
+      type('HttpClient', 'BaseAddress DefaultRequestHeaders GetAsync GetStringAsync DeleteAsync PostAsync PutAsync PatchAsync CancelPendingRequests Dispose',
+        'Set BaseAddress before sending relative URLs. Up to 32 requests can be pending. Dispose cancels outstanding requests.'),
+      type('HttpContent', 'Headers ReadAsStringAsync Dispose', 'Headers support Add, Clear, Remove, Contains and GetValues.'),
+      type('StringContent', 'Headers ReadAsStringAsync Dispose', 'Text bodies are limited to 1,048,576 UTF-16 code units.'),
+      type('HttpResponseMessage', 'StatusCode IsSuccessStatusCode EnsureSuccessStatusCode Content Headers Dispose',
+        'Status codes from 200 through 299 indicate success. Use ReadAsStringAsync on Content to read the body.'),
+      type('HttpRequestException', 'Name Message', 'Transport failures and unsuccessful calls to EnsureSuccessStatusCode raise this exception.'),
     ],
   },
   {

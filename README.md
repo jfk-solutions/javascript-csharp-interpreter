@@ -111,6 +111,10 @@ try {
 
 The filter applies only to the current external entry. Initializers, internal C# calls and ordinary `invoke` calls retain their usual behavior. Keep the instance private to the host when enforcing a policy.
 
+### Locate a runtime error
+
+Set `diagnostics: true` on the interpreter. Catch errors around `await script.invoke(...)` to cover synchronous and asynchronous failures. Where available, `error.location` contains `sourcePath`, `className`, `methodName`, `line` and `column`. Positions start at one and columns count UTF-16 code units. A single source string has a null path. Rethrowing preserves the original location. Frozen errors and thrown primitives can lack this property.
+
 ## Run a LINQ query
 
 Use `createAsync` to load `System.Linq`. Here `let` computes a value once per input element, `where` filters it and `ToArray()` enumerates the result.
@@ -313,9 +317,11 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | Namespace | Available examples |
 | --- | --- |
 | Core `System` | Strings, numeric parsing and conversions, `Math`, `Random`, `DateTime`, `TimeSpan`, `Guid`, `Console`, exceptions, `Array` and `BitConverter` |
-| `System.Collections.Generic`, `System.Linq` | `List<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`, sequence operators and aggregates |
+| `System.Collections.Generic`, `System.Linq` | `List<T>`, `LinkedList<T>`, `Dictionary<TKey,TValue>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`, `GroupBy`, `ToLookup`, sequence operators and aggregates |
 | `System.Text`, `System.Globalization` | `StringBuilder`, UTF-8, ASCII and `CultureInfo.InvariantCulture` |
-| `System.Text.Json`, `System.Text.RegularExpressions`, `System.Xml.Linq` | Selected `JsonSerializer` operations, a subset of `Regex.IsMatch`, in-memory `XDocument.Parse` and attribute updates |
+| `System.Text.Json`, `System.Text.RegularExpressions`, `System.Xml.Linq` | Selected `JsonSerializer` operations, bounded regex matching, splitting and replacement, in-memory `XDocument.Parse` and attribute updates |
+| `System.IO`, `System.Xml.Serialization` | `StringWriter`, `IOException`, `InvalidDataException` and writing script objects with `XmlSerializer.Serialize`. No file access or XML deserialization |
+| `System.Net.Http`, `System.Net.NetworkInformation` | Text requests through a host callback and read-only interface snapshots supplied by the host |
 | `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult` and `WhenAll` |
 | `System.Timers` | `Timer` with `Elapsed`, `Start`, `Stop`, `AutoReset` and instance cleanup. The `onError` option receives uncaught timer errors. |
 | `System.Reflection` | In-memory descriptions of script types, fields and properties |
@@ -357,12 +363,47 @@ Core types also include `Version` and `Uri`. URI parsing uses the JavaScript URL
 
 `DateTime` and `TimeSpan` preserve 100 ns ticks. The interpreter associates sub-millisecond digits with the original JavaScript `Date` object. Copying that object in host code loses these extra digits. Pass the original object or its tick count when you need the full precision.
 
+### Supply a virtual HTTP service
+
+`HttpClient` has no default transport. This example handles one route entirely in memory.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const engine = new CSharpInterpreter({
+  httpTransport({ method, url }) {
+    if (method === 'GET' && url === 'https://demo.invalid/status')
+      return { status: 200, body: 'ready' };
+    return { status: 403, body: 'Denied' };
+  }
+});
+const script = await engine.createAsync(`
+  using System.Net.Http;
+  using System.Threading.Tasks;
+  class Probe {
+    async Task<string> Run() {
+      using var client = new HttpClient();
+      return await client.GetStringAsync("https://demo.invalid/status");
+    }
+  }`, 'Probe');
+try {
+  console.log(await script.invoke('Run')); // ready
+} finally {
+  script.dispose();
+}
+```
+
+The callback also receives headers, an optional text body and an abort signal. It can return a promise. A real transport must validate destinations, methods, headers and redirects, apply timeouts and honor cancellation. Each instance allows 32 pending requests. Text bodies are limited to 1,048,576 UTF-16 code units.
+
+For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ id: 'demo', name: 'Virtual', networkInterfaceType: 6, operationalStatus: 1, addresses: ['192.0.2.1'] }]`. The numbers represent Ethernet and Up. Use an empty array for a machine with no adapters. Omitting the option makes discovery throw `PlatformNotSupportedException`.
+
 ### Compatibility limits
 
 `RuntimeInformation` reads the supplied `environment` options only. For example, set `{ platform: 'Unix', osPlatform: 'Linux', osArchitecture: 'Arm64' }` to distinguish Linux from other Unix systems. Additional options include `processArchitecture`, `osDescription`, `runtimeIdentifier` and `frameworkDescription`. Unspecified details can throw on access. Layout calculations assume default packing of 8 bytes and ANSI characters. Explicit layouts and native memory operations are unavailable.
 
 - Signed and unsigned 64-bit integer operations use exact integer arithmetic. Values inside the JavaScript safe integer range use `number`. Wider integers use `bigint`, including in host callbacks and literal syntax nodes. Supply a `bigint` for wide inputs because rounding that has already occurred in a JavaScript number cannot be undone. Native `JSON.stringify` requires a replacer for `bigint`. The interpreter's JSON module can write these values directly. Binary floating-point arithmetic uses JavaScript numbers.
-- Type checks, generic binding, overload resolution and metadata are incomplete. Attributes do not load assemblies. Unsafe pointer operations are rejected at execution.
+- The declared receiver type selects hidden methods and virtual calls follow overrides. Type checks, generic binding and overload resolution remain incomplete. `GetMethods` and `GetMethod` expose script metadata for inspection. Reflection cannot invoke methods or inspect arbitrary host objects.
+- Managed `stackalloc` supports explicit `Span<T>` and `ReadOnlySpan<T>` targets with primitive elements. Lifetime analysis is incomplete. Unsafe pointer operations are rejected at execution.
 - LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
 - The package supplies no filesystem, `System.IO.Path`, socket or process access. An application must explicitly register any external service it wants to expose.
 

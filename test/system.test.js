@@ -6,6 +6,68 @@ import { CSharpInterpreter } from '../src/index.js';
 const { globals, classes, member } = system();
 const method = (value, name) => member(value, name).get();
 
+test('Guid parses all standard formats and preserves canonical strings at the host boundary', () => {
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Probe {
+      Guid Read(string input,string spec) {
+        var id = Guid.ParseExact(input, spec);
+        if (!Guid.TryParseExact(id.ToString(spec), spec, out Guid again) || id != again) return Guid.Empty;
+        if (!Guid.TryParse(input, out var other) || other.CompareTo(id) != 0) return Guid.Empty;
+        return new Guid(input);
+      }
+      bool Invalid(string input,string spec) {
+        if (Guid.TryParseExact(input,spec,out var result) || result != default(Guid)) return false;
+        try { Guid.ParseExact(input,spec); } catch (FormatException) { return true; }
+        return false;
+      }
+      string Format(string input) {
+        var id = Guid.Parse(input);
+        return $"{id:N}/" + string.Format("{0:B}", id) + "/" + id.ToString("P");
+      }
+    }`, 'Probe');
+  const d = '00112233-4455-6677-8899-aabbccddeeff';
+  const n = d.replaceAll('-','');
+  const x = '{0x00112233,0x4455,0x6677,{0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff}}';
+  for (const [spec,input] of Object.entries({D:d,N:n,b:'{'+d+'}',P:'('+d+')',X:x}))
+    assert.equal(instance.invoke('Read',input.toUpperCase(),spec),d);
+  assert.equal(instance.invoke('Format',d),n+'/{'+d+'}/('+d+')');
+  for (const [input,spec] of [[d,'N'],[n,'D'],[d,''],[d,'Q'],[x.slice(1),'X'],['0'.repeat(2048),'N']])
+    assert.equal(instance.invoke('Invalid',input,spec),true);
+});
+
+test('Guid constructors, byte order, typed equality and empty defaults', () => {
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Probe {
+      byte[] Bytes(bool big) {
+        var id = new Guid(0x00112233,0x4455,0x6677,0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff);
+        var data = id.ToByteArray(big);
+        if (new Guid(data,big) != id || !(data is byte[])) return null;
+        var copy = new byte[16];
+        if (!id.TryWriteBytes(copy,big,out int written) || written != 16) return null;
+        return copy;
+      }
+      bool Defaults() {
+        var id = new Guid();
+        Guid[] ids = new Guid[2];
+        return id == default(Guid) && ids[1] == Guid.Empty && Guid.Empty.Equals(id)
+          && !id.Equals(id.ToString()) && !id.ToString().Equals(id) && id.CompareTo(Guid.AllBitsSet) < 0
+          && id is Guid && !(id is string) && id.GetType().Name == "Guid"
+          && id.GetHashCode() == 0 && !id.TryWriteBytes(new byte[15]);
+      }
+      bool New() {
+        var id = Guid.NewGuid();
+        return id.Version == 4 && id.Variant >= 8 && id.Variant <= 11 && id != Guid.Empty;
+      }
+    }`, 'Probe');
+  const ordered = Array.from({length:16},(_,i) => i*17);
+  assert.deepEqual(instance.invoke('Bytes',true),ordered);
+  assert.deepEqual(instance.invoke('Bytes',false),[51,34,17,0,85,68,119,102,...ordered.slice(8)]);
+  assert.equal(instance.invoke('Defaults'),true);
+  assert.equal(instance.invoke('New'),true);
+});
+
 test('CLR string lengths, literal replacements and ordinal comparisons', () => {
   const { string, StringComparison } = globals;
   assert.equal(string.IsNullOrEmpty(null), true);

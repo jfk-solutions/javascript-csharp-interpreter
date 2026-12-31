@@ -115,5 +115,6 @@ export function names(unit) {
     if (matches.length !== 1) throw new Error('Expected one matching class');
     return matches[0];
   }
-  return {root,lookupType,namespace,namespaceMember,nested,declaring,expand,imports,fullName};
+  return {root,lookupType,namespace,namespaceMember,nested,declaring,expand,imports,fullName,
+    namespacePath:node=>namespacePaths.get(node)};
 }

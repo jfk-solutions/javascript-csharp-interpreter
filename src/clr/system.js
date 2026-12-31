@@ -4,7 +4,7 @@ import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
 import { numbers, numericConstant, numericResult, math, BitConverter, conversions,
   decimalConstructor, MidpointRounding } from './system/numbers.js';
 import { Thrown, exceptionNames, isException, makeException } from '../runtime/errors.js';
-import { isReference } from '../runtime/references.js';
+import { Guid, guidMember, guidType, newGuid } from './system/guid.js';
 import { withArgumentTypes } from '../runtime/host.js';
 import { decimal, decimalKey, decimalOp, decimalParts, isDecimal } from '../decimal.js';
 import { format, composite, typedComposite, strings, StringComparison, StringSplitOptions,
@@ -17,7 +17,7 @@ export { format, composite };
 
 const emptyObject = () => Object.create(null);
 const classes = { Random: random, DateTime: newDate, TimeSpan: TimeSpan.FromTicks,
-  DateOnly:newDateOnly, TimeOnly:newTimeOnly,
+  Guid:newGuid, DateOnly:newDateOnly, TimeOnly:newTimeOnly,
   Decimal:decimalConstructor, decimal:decimalConstructor,
   object: emptyObject, Object: emptyObject };
 const messages = {
@@ -48,29 +48,6 @@ for (const name of exceptionNames) {
     return makeException(name,text,inner,parameter);
   };
 }
-
-const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function parseGuid(input) {
-  if (typeof input !== 'string') return;
-  const value = input.trim().toLowerCase().replace(/^\{(.+)\}$/, '$1')
-    .replace(/^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/, '$1-$2-$3-$4-$5');
-  if (guidPattern.test(value)) return value;
-}
-const Guid = {
-  NewGuid: () => globalThis.crypto.randomUUID(),
-  Empty: '00000000-0000-0000-0000-000000000000',
-  Parse(input) {
-    const value = parseGuid(input);
-    if (!value) throw new Thrown({ Name: 'FormatException', Message: 'Invalid GUID' });
-    return value;
-  },
-  TryParse(input, out) {
-    if (!isReference(out) || out.modifier !== 'out') throw new TypeError('Expected an out argument');
-    const value = parseGuid(input);
-    out.set(value ?? Guid.Empty);
-    return value !== undefined;
-  },
-};
 
 function decimalHash(value) {
   // Equal values with different scales share a hash. Fold the three 32-bit
@@ -103,6 +80,7 @@ function decimalMember(value,key) {
 
 function member(value, key, tick, receiverType, newLine) {
   if (typeof key !== 'string') return;
+  if (value === Guid || guidType(receiverType)) return guidMember(value,key);
   if (isDecimal(value)) return decimalMember(value,key);
   if (value === MidpointRounding && Object.hasOwn(value,key))
     return {type:'MidpointRounding', get:() => value[key]};
@@ -119,8 +97,6 @@ function member(value, key, tick, receiverType, newLine) {
   let result;
   if (key === 'ToString') result = (spec, provider) => {
     if (value instanceof Date && provider) return formatDate(value, spec, provider);
-    if (typeof value === 'string' && (spec === 'N' || spec === 'n') && guidPattern.test(value))
-      return value.replaceAll('-', '');
     return format(value, spec, receiverType);
   };
   else if (typeof value === 'string') result = stringMember(value, key, tick, newLine);

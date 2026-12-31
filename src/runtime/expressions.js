@@ -1,3 +1,4 @@
+import { located } from './locations.js';
 import { itemType, patterns } from './patterns.js';
 import { isReference, referenceArgument } from './references.js';
 import { composite } from './composites.js';
@@ -8,6 +9,7 @@ import {checked,narrow,arithmetic,arithmeticResult,promotion} from './integral.j
 import {simple} from './types.js';
 import {fit64} from '../integer.js';
 import {liftedOperators,requireValue} from './lifted.js';
+import {managedSpan,spanAccess,stackElement} from './spans.js';
 import {decimal,isDecimal,decimalParts,makeDecimal} from '../decimal.js';
 
 const skipped = Symbol('null chain');
@@ -51,6 +53,7 @@ function offset(key,length) {
 }
 
 export function expressions(p) {
+  const evaluate = p.diagnostics ? located(evaluateNode) : evaluateNode;
   const {tick,reference,scope,invokeBody,construct,convert,isType,declare,member,format,defaultValue} = p;
   const rowTypes = new WeakMap();
 
@@ -101,6 +104,15 @@ export function expressions(p) {
 
   function indexReference(node,locals,target,context = {}) {
     if (arguments.length < 3) ({target,context} = receiver(node.target,locals));
+    const span = spanAccess(target,context.receiverType);
+    if (span) {
+      if (node.args.length!==1) throw new TypeError('Expected one span index');
+      const key = evaluate(node.args[0],locals);
+      if (!key?.[range]) return span.at(key?.[fromEnd]!==undefined ? offset(key,span.length) : key);
+      const start = offset(key.left ?? 0,span.length);
+      const end = offset(key.right ?? span.length,span.length);
+      return {type:span.type,get:()=>span.slice(start,end-start)};
+    }
     if (node.args.length > 1 && !Array.isArray(target) && typeof target !== 'string') {
       const indices = argumentsList(node.args,locals);
       return member(target,indices[0],{...context,index:true,indices});
@@ -270,7 +282,7 @@ export function expressions(p) {
   }
 
   // Propagate null only through the remainder of an unbroken ?. chain.
-  function evaluate(node,locals,expectedType,context = {}) {
+  function evaluateNode(node,locals,expectedType,context = {}) {
     tick();
     const run = (n,type) => evaluate(n,locals,type);
     const skip = () => context.chain && !node.parenthesized ? skipped : null;
@@ -313,6 +325,8 @@ export function expressions(p) {
           if (nullable) return finish(nullableMember(target,nullable,node.name,context));
         }
         if (typeof target === 'function' && node.name === 'Invoke') return finish(target);
+        const spanMember = spanAccess(target,access.receiverType)?.member(node.name);
+        if (spanMember) return finish(read(spanMember));
         return finish(read(member(target,node.name,{...access,call:context.call,types:node.typeArgs ?? []})));
       }
       case 'new': {
@@ -334,7 +348,12 @@ export function expressions(p) {
         return initialize(value,node.init,locals);
       }
       case 'with': return initialize(p.clone(run(node.arg)),node.init,locals);
-      case 'stackalloc': case 'pointer': throw new Error('Unsafe memory access is unavailable');
+      case 'stackalloc': {
+        const element = stackElement(node,expectedType);
+        context.type = expectedType;
+        return managedSpan(p,makeArray(node,locals,element+'[]'),element,expectedType,!!node.init);
+      }
+      case 'pointer': throw new Error('Unsafe memory access is unavailable');
       case 'array': {
         if (node.queryRow) {
           // A transparent query row can contain values with different types

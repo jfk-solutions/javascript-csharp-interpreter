@@ -23,9 +23,12 @@ const parents = new Map(Object.entries({
 }));
 
 export const exceptionNames = Object.freeze(['Exception',...parents.keys()]);
-// These types belong to the optional threading module, not the System export list.
+// Exceptions from optional namespaces stay out of the System export list.
 parents.set('OperationCanceledException','SystemException');
 parents.set('TaskCanceledException','OperationCanceledException');
+parents.set('HttpRequestException','Exception');
+parents.set('IOException','SystemException');
+parents.set('InvalidDataException','SystemException');
 export const exceptionBase = name => parents.get(name);
 const traces = new WeakMap();
 export const isException = value => traces.has(value);
@@ -74,7 +77,10 @@ function describe(exception) {
     if (chain.length >= 64) throw new RangeError('Exception nesting limit');
     if (chain.length) append('\n ---> ');
     chain.push(e);
-    append((e.Name === 'InvalidEnumArgumentException' ? 'System.ComponentModel.' : 'System.') + e.Name);
+    const namespace = e.Name === 'InvalidEnumArgumentException' ? 'System.ComponentModel.'
+      : e.Name === 'InvalidDataException' || e.Name === 'IOException' ? 'System.IO.'
+      : e.Name === 'HttpRequestException' ? 'System.Net.Http.' : 'System.';
+    append(namespace + e.Name);
     if (e.Message) append(': ' + e.Message);
   }
   for (let i=chain.length-1;i>=0;i--) {

@@ -1,4 +1,5 @@
 import { Thrown } from '../runtime/errors.js';
+import { registerFormatter } from './system/strings.js';
 
 const RegexOptions = Object.freeze({ None:0, IgnoreCase:1, Compiled:8 });
 const word = ch => ch !== undefined && /[\p{L}\p{Mn}\p{Nd}\p{Pc}]/u.test(ch);
@@ -157,6 +158,7 @@ function search({ start }, input, offset, check, capture) {
       if (node.accept) {
         if (!capture) return true;
         best = slots.slice();
+        best.history = slots.history;
         best[1] = i;
         break;
       }
@@ -164,7 +166,14 @@ function search({ start }, input, offset, check, capture) {
         for (let j = node.edges.length - 1; j >= 0; j--) active.push({ node:node.edges[j], slots });
       } else if (node.save !== undefined) {
         const saved = capture ? slots.slice() : slots;
-        if (capture) saved[node.save] = i;
+        if (capture) {
+          saved[node.save] = i;
+          // Paths share immutable tails. Repeating a group must not copy all
+          // previous captures every time, or retain captures of losing paths.
+          if (capture === 'history') saved.history = node.save % 2
+            ? {group:node.save >> 1,start:saved[node.save-1],end:i,previous:slots.history}
+            : slots.history;
+        }
         active.push({ node:node.next, slots:saved });
       } else if (node.test) {
         if (i < input.length && node.test(input[i])) next.push({ node:node.next, slots });
@@ -181,30 +190,106 @@ function search({ start }, input, offset, check, capture) {
   return best;
 }
 
-function result(input, slots, count) {
-  const Groups = [];
-  for (let i = 0; i <= (slots ? count : 0); i++) {
-    const start = slots?.[2*i], end = slots?.[2*i+1];
-    Groups.push(Object.freeze(end === undefined
-      ? { Success:false, Value:'', Index:0, Length:0 }
-      : { Success:true, Value:input.slice(start,end), Index:start, Length:end-start }));
-  }
-  Object.defineProperty(Groups,'Count',{ value:Groups.length });
-  return Object.freeze({ ...Groups[0], Groups:Object.freeze(Groups) });
+function collection(items) {
+  Object.defineProperty(items,'Count',{value:items.length});
+  return Object.freeze(items);
 }
 
-function replace(program,input,replacement,check) {
-  if (typeof replacement !== 'string') throw new TypeError('Expected regex replacement string');
-  let output = '', offset = 0, copied = 0;
+function captureValue(input,start,end,fields) {
+  const Value = end === undefined ? '' : input.slice(start,end);
+  const value = Object.freeze({Value,Index:start ?? 0,Length:Value.length,ToString:()=>Value,...fields});
+  registerFormatter(value,()=>Value);
+  return value;
+}
+
+const captureTypes = ['Capture','System.Text.RegularExpressions.Capture'];
+const groupTypes = ['Group','System.Text.RegularExpressions.Group',...captureTypes];
+const matchTypes = ['Match','System.Text.RegularExpressions.Match',...groupTypes];
+
+function result(input, slots, count, check, tag) {
+  const Groups = [];
+  const history = [];
+  for (let item = slots?.history; item; item = item.previous) {
+    check();
+    (history[item.group] ??= []).push(captureValue(input,item.start,item.end));
+  }
+  if (slots) history[0] = [captureValue(input,slots[0],slots[1])];
+  for (let i = 0; i <= (slots ? count : 0); i++) {
+    check();
+    const start = slots?.[2*i], end = slots?.[2*i+1];
+    const Captures = collection((history[i] ?? []).reverse());
+    for (const capture of Captures) tag?.(capture,...captureTypes);
+    tag?.(Captures,'CaptureCollection','System.Text.RegularExpressions.CaptureCollection');
+    const group = captureValue(input,start,end,{Success:end !== undefined, Name:String(i), Captures});
+    tag?.(group,...groupTypes);
+    Groups.push(group);
+  }
+  tag?.(Groups,'GroupCollection','System.Text.RegularExpressions.GroupCollection');
+  const match = Object.freeze({...Groups[0],Groups:collection(Groups)});
+  tag?.(match,...matchTypes);
+  registerFormatter(match,()=>match.Value);
+  return match;
+}
+
+function position(input,start) {
+  if (!Number.isInteger(start) || start < 0 || start > input.length)
+    throw new RangeError('Invalid regex start position');
+  return start;
+}
+
+function* scan(program,input,check,start,count,mode) {
+  let offset = position(input,start);
+  if (!Number.isInteger(count) || count < -1 || count > 2147483647)
+    throw new RangeError('Invalid regex count');
+  while (offset <= input.length && count !== 0) {
+    const slots = search(program,input,offset,check,mode);
+    if (!slots) break;
+    yield slots;
+    if (count > 0) count--;
+    offset = slots[1] + (slots[0] === slots[1] ? 1 : 0);
+  }
+}
+
+function split(program,input,check,count = 0,start = 0) {
+  if (!Number.isInteger(count) || count < 0 || count > 2147483647)
+    throw new RangeError('Invalid regex split count');
+  const parts = [];
+  let copied = 0, total = 0;
+  function add(from,to) {
+    check();
+    total += to-from;
+    if (total > 1048576) throw new RangeError('String limit');
+    parts.push(input.slice(from,to));
+  }
+  // Captured delimiters are returned but do not consume the split count.
+  for (const slots of scan(program,input,check,start,count-1,true)) {
+    add(copied,slots[0]);
+    for (let i = 2; i < slots.length; i += 2)
+      if (slots[i+1] !== undefined) add(slots[i],slots[i+1]);
+    copied = slots[1];
+  }
+  add(copied,input.length);
+  Object.defineProperty(parts,Symbol.for('csharp.arrayType'),{value:'string[]'});
+  return parts;
+}
+
+function replace(program,input,replacement,check,tag,count = -1,startAt = 0) {
+  const evaluator = typeof replacement === 'function';
+  if (!evaluator && typeof replacement !== 'string') throw new TypeError('Expected regex replacement string or evaluator');
+  let output = '', copied = 0;
   function append(text) {
+    if (typeof text !== 'string') throw new TypeError('Expected a string from regex evaluator');
     if (output.length + text.length > 1048576) throw new RangeError('String limit');
     output += text;
   }
-  while (offset <= input.length) {
-    const slots = search(program,input,offset,check,true);
-    if (!slots) break;
+  for (const slots of scan(program,input,check,startAt,count,evaluator ? 'history' : true)) {
     const [start,end] = slots;
     append(input.slice(copied,start));
+    copied = end;
+    if (evaluator) {
+      append(replacement(result(input,slots,program.groups,check,tag)) ?? '');
+      continue;
+    }
     for (let i = 0; i < replacement.length; i++) {
       check();
       const ch = replacement[i];
@@ -222,14 +307,12 @@ function replace(program,input,replacement,check) {
       const a = slots[2*group], b = slots[2*group+1];
       if (b !== undefined) append(input.slice(a,b));
     }
-    copied = end;
-    offset = end + (start === end ? 1 : 0);
   }
   append(input.slice(copied));
   return output;
 }
 
-export function regex({ tick }) {
+export function regex({ tick, tag }) {
   function Regex(pattern,options = 0,timeout) {
     if (typeof pattern !== 'string' || !Number.isInteger(options) || ![0,1,8,9].includes(options))
       throw new TypeError('Expected regex pattern and supported RegexOptions');
@@ -248,14 +331,30 @@ export function regex({ tick }) {
       };
     }
     return Object.freeze({
-      IsMatch:input => Boolean(search(program,input,0,budget(input),false)),
-      Match:input => result(input,search(program,input,0,budget(input),true),program.groups),
-      Replace:(input,replacement) => replace(program,input,replacement,budget(input)),
+      IsMatch(input,start = 0) {
+        const check = budget(input);
+        return Boolean(search(program,input,position(input,start),check,false));
+      },
+      Match(input,start = 0) {
+        const check = budget(input);
+        return result(input,search(program,input,position(input,start),check,'history'),program.groups,check,tag);
+      },
+      Matches(input,start = 0) {
+        const check = budget(input);
+        const matches = collection(Array.from(scan(program,input,check,start,-1,'history'),
+          slots=>result(input,slots,program.groups,check,tag)));
+        tag?.(matches,'MatchCollection','System.Text.RegularExpressions.MatchCollection');
+        return matches;
+      },
+      Split:(input,count,start) => split(program,input,budget(input),count,start),
+      Replace:(input,replacement,count,start) => replace(program,input,replacement,budget(input),tag,count,start),
     });
   }
   const methods = Object.freeze({
     IsMatch:(input,pattern,options,timeout) => Regex(pattern,options,timeout).IsMatch(input),
     Match:(input,pattern,options,timeout) => Regex(pattern,options,timeout).Match(input),
+    Matches:(input,pattern,options,timeout) => Regex(pattern,options,timeout).Matches(input),
+    Split:(input,pattern,options,timeout) => Regex(pattern,options,timeout).Split(input),
     Replace:(input,pattern,replacement,options,timeout) => Regex(pattern,options,timeout).Replace(input,replacement),
   });
   return { globals:{ Regex:methods, RegexOptions }, classes:{ Regex } };

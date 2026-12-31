@@ -5,9 +5,11 @@ export function statements(p) {
     mark, reset, expression, pattern, parameters, methodBody} = p;
 
   function statement() {
+    const location = p.location?.();
     enter();
     try {
       const node = parseStatement();
+      if (location) node.location ??= location;
       if (node.kind === 'yield' || (node.kind !== 'function' && node.body?.iterator)
           || node.yes?.iterator || node.no?.iterator || node.items?.some(item => item.iterator)
           || node.sections?.some(section => section.body.items.some(item => item.iterator)))
@@ -218,7 +220,7 @@ export function statements(p) {
         if (take('default')) labels.push({fallback:true});
         else {
           expect('case');
-          labels.push({pattern:pattern(),guard:take('when') ? expression() : null});
+          labels.push({pattern:pattern(),guard:take('when') ? expression(1,1) : null});
         }
         expect(':');
       } while (peek() === 'case' || peek() === 'default');

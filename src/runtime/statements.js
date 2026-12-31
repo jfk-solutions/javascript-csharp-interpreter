@@ -1,3 +1,4 @@
+import { locatedGenerator } from './locations.js';
 import { isDeferred, iterate } from '../clr/sequence.js';
 import { Thrown } from './errors.js';
 import { aliasCell, bind as bindParameters, select } from './bindings.js';
@@ -8,6 +9,7 @@ import { deconstruction } from './deconstruction.js';
 // A statement returns undefined for ordinary fall-through. All other results
 // travel up the statement tree until consumed by their matching construct.
 export function statements(p) {
+  const execute = p.diagnostics ? locatedGenerator(executeNode) : executeNode;
   const {unpack,prepare} = deconstruction(p);
   const {tick, evaluate, match, scope, invokeBody, declare, member, isType, defaultValue} = p;
   const caught = [];
@@ -235,7 +237,7 @@ export function statements(p) {
     }
   }
 
-  function* execute(node, locals) {
+  function* executeNode(node, locals) {
     tick();
     switch (node.kind) {
       case 'empty': case 'function': break;

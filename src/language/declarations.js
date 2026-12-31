@@ -300,10 +300,17 @@ export function declarations(p) {
     return symbol;
   }
 
+  // Match the type parser's spelling for a global-qualified base interface.
+  // A verbatim @global identifier or a different extern alias is significant.
+  function interfaceQualifier() {
+    if (peek() === 'global' && peek(1) === '::') { next(); next(); }
+    return [];
+  }
+
   // The final type parameter list is a declaration. Earlier ones are type
   // arguments on an explicitly implemented interface or a containing type.
   function memberName() {
-    const qualifier = [];
+    const qualifier = interfaceQualifier();
     while (true) {
       const explicitInterface = qualifier.length ? qualifier.join('.') : undefined;
       if (take('operator')) {
@@ -355,7 +362,7 @@ export function declarations(p) {
     } else if (peek() === 'implicit' || peek() === 'explicit') {
       name = next() + ' operator ';
       if (peek() !== 'operator') {
-        const parts = [];
+        const parts = interfaceQualifier();
         do {
           let part = id();
           if (peek() === '<') part += '<' + p.typeArgs().join(',') + '>';

@@ -198,3 +198,65 @@ test('unsupported comparer objects fail before enumeration without invoking host
       /Unsupported equality comparer/);
   }
 });
+
+test('GroupBy buffers per enumeration and only invokes requested result selectors',async ()=>{
+  assert.deepEqual(await report(`
+    int keys, projections, results;
+    string Key(string value) { keys++; return value; }
+    int Project(string value) { projections++; return value.Length; }
+    string Result(string k, IEnumerable<int> group) { results++; return k + group.Sum(); }
+    object Run() {
+      var data = new[] { "a","b","A" };
+      var groups = data.GroupBy(Key, Project, Result, StringComparer.OrdinalIgnoreCase);
+      int before = keys;
+      var first = groups.First();
+      int after = results;
+      data[1] = "A";
+      return new object[] { before, first, after, groups.Single(), keys, projections, results };
+    }
+  `),[0,'a2',1,'a3',6,6,2]);
+});
+
+test('GroupBy selects element and result overloads with optional comparer',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      var data = new[] { "a","A","b" };
+      var cmp = StringComparer.OrdinalIgnoreCase;
+      var a = data.GroupBy(x => x, cmp);
+      var b = data.GroupBy(x => x, x => x.Length, cmp);
+      var c = data.GroupBy(x => x, (key,g) => key + g.Count(), cmp);
+      var d = Enumerable.GroupBy(data, x => x.Length, (key,g) => g.Count());
+      return new object[] { a.Count(), a.First().Key, b.First().Sum(), c.First(), c.Last(), d.Single() };
+    }
+  `),[2,'a',2,'a2','b1',3]);
+});
+
+test('ToLookup snapshots eagerly, keeps first keys and returns typed empty groups',async ()=>{
+  assert.deepEqual(await report(`
+    int calls;
+    string Key(string s) { calls++; return s; }
+    object Run() {
+      var data = new[] { "A","a","b","Count","__proto__" };
+      var lookup = Enumerable.ToLookup<string,string,long>(data,Key,x => (long)x.Length,StringComparer.OrdinalIgnoreCase);
+      var before = calls;
+      data[0] = "b";
+      return new object[] { before, lookup.Count, lookup.Count(), lookup.First().Key, lookup.Contains("B"),
+        lookup.Contains("c"), lookup["a"].Sum(), lookup["Count"].Single(), lookup["__proto__"].Single(),
+        lookup["missing"].DefaultIfEmpty().Single(), lookup.Select(g => g.Count()).Sum(), calls,
+        lookup is ILookup<string,long>, lookup.First() is IGrouping<string,long> };
+    }
+  `),[5,4,4,'A',true,false,2,5,9,0,5,5,true,true]);
+});
+
+test('ToLookup supports null and structural keys as data',async ()=>{
+  assert.deepEqual(await report(`
+    object Run() {
+      var data = new string[] { null, "a", null, "A" };
+      var lookup = data.ToLookup(s => s, StringComparer.OrdinalIgnoreCase);
+      var byPair = new[] {1,2,3}.ToLookup(i => (i % 2, "key"), i => i*2);
+      var plain = new[] {1,2}.ToLookup(i => i);
+      return new object[] { lookup.Contains(null), lookup[null].Count(), lookup["a"].Last(),
+        byPair[(1,"key")].Sum(), byPair.Contains((0,"key")), plain[4].Any(), plain[1].Single() };
+    }
+  `),[true,2,'A',8,true,false,1]);
+});

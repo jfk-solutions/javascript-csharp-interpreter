@@ -275,10 +275,37 @@ test('generic method parameter attributes and alias-qualified explicit conversio
     }
     class MarkerAttribute : System.Attribute;
   `);
-  assert.equal(converter.methods[0].explicitInterface,'global.Values.IConvert<Converter>');
+  assert.equal(converter.methods[0].explicitInterface,'Values.IConvert<Converter>');
   assert.equal(converter.methods[1].explicitInterface,'IConvert<Converter>');
   assert.deepEqual(converter.methods[1].generic,['K','V']);
   assert.throws(()=>parse('class Bad { void M<T, [A]>() {} }'),SyntaxError);
+});
+
+test('nested generic interface members share the exact type name of the base declaration', () => {
+  const {classes:[,contract,code]} = parse(`
+    namespace Ops;
+    public class Group<T> {
+      public interface I<TSelf> where TSelf : I<TSelf> {
+        T this[int index] { get; }
+        TResult Map<TResult>(T input, System.Func<T,TResult> fn) where TResult : notnull;
+        static abstract TSelf operator +(TSelf left, TSelf right);
+        static abstract explicit operator int(TSelf value);
+      }
+    }
+    public readonly record struct Code(int Value) : global::Ops.Group<int>.I<Code> {
+      int global::Ops.Group<int>.I<Code>.this[int index] => Value + index;
+      TResult global::Ops.Group<int>.I<Code>.Map<TResult>(int input, System.Func<int,TResult> fn) => fn(input);
+      static Code global::Ops.Group<int>.I<Code>.operator +(Code left,Code right) => new(left.Value + right.Value);
+      static explicit global::Ops.Group<int>.I<Code>.operator int(Code value) => value.Value;
+    }
+  `);
+  assert.deepEqual(contract.constraints,[{parameter:'TSelf',types:['I<TSelf>']}]);
+  assert.deepEqual(contract.methods[0].constraints,[{parameter:'TResult',types:['notnull']}]);
+  assert.equal(code.base,'Ops.Group<int>.I<Code>');
+  const members = [...code.fields,...code.methods].filter(m=>m.explicitInterface);
+  assert.deepEqual(members.map(m=>m.name),['this','Map','operator +','explicit operator int']);
+  assert.ok(members.every(m=>m.explicitInterface === code.base));
+  assert.deepEqual(members[1].generic,['TResult']);
 });
 
 test('qualified top-level resources and using aliases coexist with partial Program', () => {

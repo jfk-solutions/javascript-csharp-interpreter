@@ -1,4 +1,5 @@
 import { DateOnly, TimeOnly, isDateOnly, isTimeOnly } from '../clr/system/calendar.js';
+import { Guid, isGuidString } from '../clr/system/guid.js';
 import { isSequence } from '../clr/sequence.js';
 import {fit64} from '../integer.js';
 import {decimal,isDecimal,decimalInteger,decimalNumber} from '../decimal.js';
@@ -55,7 +56,7 @@ export function defaultValue(type) {
   if (name === 'DateTime') return newDate(0);
   if (name === 'DateOnly') return DateOnly.MinValue;
   if (name === 'TimeOnly') return TimeOnly.MinValue;
-  if (name === 'Guid') return '00000000-0000-0000-0000-000000000000';
+  if (name === 'Guid') return Guid.Empty;
   if (integers.has(name) || floating.has(name)) return 0;
   if (name === 'bool') return false;
   if (name === 'char') return '\0';
@@ -131,6 +132,8 @@ export function primitiveMatch(value,type,sourceType) {
       && !['bool','char','Guid','TimeSpan','DateTime','DateOnly','TimeOnly'].includes(element) && !element.endsWith('?');
   }
   const source = simple(sourceType);
+  if (source === 'Guid' && isGuidString(value)) return ['object','dynamic','Guid','ValueType'].includes(name);
+  if (name === 'Guid' && source === 'string') return false;
   if ((typeof value === 'number' || typeof value === 'bigint') &&
       (integers.has(source) || floating.has(source)) && (integers.has(name) || floating.has(name)))
     return source === name;

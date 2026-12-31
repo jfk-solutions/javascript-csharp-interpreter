@@ -62,3 +62,19 @@ test('failed TryCreate clears output and an invalid constructor throws a script 
   }
   assert.equal(instance.invoke('Strict','relative'),'invalid');
 });
+
+test('URI aliases, constructors and TryCreate results retain their runtime type',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using U = System.Uri;
+    class Test {
+      string Host(Uri value) => value.Host;
+      string Run(string text) {
+        if (!U.TryCreate(text, System.UriKind.Absolute, out var u)) return null;
+        if (!(u is System.Uri) || !(new Uri(text) is System.Uri)) return null;
+        return Host(u) + System.Uri.EscapeDataString(u.AbsolutePath);
+      }
+    }`);
+  assert.equal(instance.invoke('Run','https://unit.invalid/a'),'unit.invalid%2Fa');
+  assert.equal(instance.invoke('Run','relative'),null);
+});

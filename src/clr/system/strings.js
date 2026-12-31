@@ -1,5 +1,6 @@
 import { formatDate, isTimeSpan, formatTimeSpan } from './dates.js';
 import { formatCalendar } from './calendar.js';
+import { formatGuid, guidType, isGuidString } from './guid.js';
 import { Thrown, isException } from '../../runtime/errors.js';
 import { isDecimal, decimalParts, decimalText } from '../../decimal.js';
 import { formatVersion } from '../version.js';
@@ -238,7 +239,7 @@ export function format(value, spec, receiverType) {
   if (typeof spec !== 'string') spec = '';
   if (spec.length > 1024) throw new RangeError('Format string limit');
   if (value == null) return '';
-  if (typeof value === 'string') return checked(value);
+  if (typeof value === 'string') return guidType(receiverType) && isGuidString(value) ? formatGuid(value,spec) : checked(value);
   if (typeof value === 'boolean') return value ? 'True' : 'False';
   if (isDecimal(value)) return checked(formatDecimal(value,spec));
   if (typeof value === 'bigint') return formatInteger(value,spec,integerWidth(receiverType) ?? 64);
@@ -533,7 +534,8 @@ export function stringMember(s, key, tick, newLine = '\n') {
   const members = {
     Length: s.length,
     Clone: () => s,
-    Equals: (other, mode) => equals(s, other, mode),
+    Equals: withArgumentTypes((other, mode) => equals(s, other, mode),
+      ([type],other,mode) => !guidType(type) && equals(s, other, mode)),
     CompareTo: other => compare(s, other),
     Contains: (value, mode) => normalize(s, mode).includes(normalize(value, mode)),
     StartsWith: (value, mode) => normalize(s, mode).startsWith(normalize(value, mode)),

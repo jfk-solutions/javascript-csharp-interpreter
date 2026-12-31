@@ -2,6 +2,7 @@ import { Thrown, exceptionBase, exceptionNames, exceptionTypeName, isException }
 import { isReference } from '../runtime/references.js';
 import { withArgumentTypes } from '../runtime/host.js';
 import { assemblyMetadata } from './assembly.js';
+import { methodMetadata } from './methods.js';
 import { typeArguments } from '../runtime/types.js';
 import { isDecimal } from '../decimal.js';
 
@@ -102,7 +103,11 @@ export function metadata(context = {}) {
   const cache = new Map(), declarations = new WeakMap(), codes = new WeakMap(), enumValues = new WeakMap();
   const sourceNames = new WeakMap();
   let descriptionDepth = 0;
-  const Type = Object.freeze({GetTypeCode: value => value == null ? TypeCode.Empty : codes.get(value) ?? TypeCode.Object});
+  const Type = Object.freeze({
+    get EmptyTypes() { return methods.snapshot([], 'System.Type'); },
+    GetTypeCode: value => value == null ? TypeCode.Empty : codes.get(value) ?? TypeCode.Object
+  });
+  const methods = methodMetadata({tick,lookupType,describe,codes,BindingFlags,invalid});
   const MethodBase = Object.freeze({
     GetCurrentMethod: () => Object.freeze({Name:context.currentMethod?.() ?? ''})
   });
@@ -297,7 +302,8 @@ export function metadata(context = {}) {
     }
     const cls = array ? undefined : typeof type === 'object' ? type :
       aliases.has(element) ? undefined : lookupType?.(element,owner);
-    if (!cls && element === 'BindingFlags') element = 'System.Reflection.BindingFlags';
+    if (!cls && ['BindingFlags','MethodInfo','ParameterInfo','MethodBase'].includes(element))
+      element = 'System.Reflection.'+element;
     const item = array ? describe(element,owner) : null;
     const shape = array ? null : typeShape(element,cls);
     const names = shape?.parts.map(({name,params})=>name+(params.length ? '`'+params.length : ''));
@@ -372,6 +378,10 @@ export function metadata(context = {}) {
       GetTypeInfo:()=>descriptor, AsType:()=>descriptor, ToString:()=>fullname, Equals:other=>other === descriptor,
       GetElementType:()=>array ? describe(raw.slice(0,-array[0].length),owner) : null,
       GetArrayRank:()=>array ? array[0].length-1 : 0,
+      IsByRef:false,
+      MakeByRefType:()=>methods.byRef(descriptor),
+      GetMethod:(...args)=>methods.single(cls,...args),
+      GetMethods:flags=>methods.all(cls,flags),
       GetField:(name,flags)=>single(cls,false,name,flags),
       GetFields:flags=>members(cls,false,flags),
       GetProperty:(name,flags)=>single(cls,true,name,flags),
@@ -432,6 +442,7 @@ export function metadata(context = {}) {
       }
     }
     if (key === 'GetType' && value != null) {
+      if (methods.kind.has(value)) return read(()=>describe(methods.kind.get(value)));
       if (isDecimal(value)) return read(()=>describe('System.Decimal'));
       if (isException(value)) return read(()=>describe('System.'+exceptionTypeName(value)));
       if (codes.has(value)) return read(()=>describe('System.Type'));

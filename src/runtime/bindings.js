@@ -1,5 +1,6 @@
-import {convert, simple} from './types.js';
-import {canonical,nullableSyntax,scalarType,widening} from './generics.js';
+import {convert, simple, typeArguments} from './types.js';
+import {canonical,nullableSyntax,projection,scalarType,widening} from './generics.js';
+import {scriptAssignable} from './assignability.js';
 import {isReference} from './references.js';
 import {Thrown,makeException} from './errors.js';
 
@@ -7,7 +8,7 @@ export const blocked = new Set(['constructor','prototype','__proto__','caller','
 export const own = (o,k) => o != null && !blocked.has(k) && Object.hasOwn(o,k);
 export const read = value => ({get:()=>value});
 export function scope(parent,receiver = parent?.receiver) {
-  return {parent,receiver,owner:parent?.owner,bindings:new Map(),result:parent?.result,
+  return {parent,receiver,owner:parent?.owner,declaring:parent?.declaring,bindings:new Map(),result:parent?.result,
     referenceResult:parent?.referenceResult,yields:parent?.yields,checked:parent?.checked};
 }
 export function cell(value,type,convertValue = convert) {
@@ -79,6 +80,27 @@ function betterNumericTarget(a,b) {
     : widening.get(a.type)?.has(b.type) || signedPreference.get(a.type)?.includes(b.type);
 }
 
+function collectionTarget(source,target) {
+  if (!source || !target.includes('<')) return false;
+  const parts = projection(simple(target),source);
+  return parts && parts.join(',') === typeArguments(target).join(',');
+}
+
+// For two applicable reference conversions C# prefers the target convertible
+// to the other target. A shared subtype alone cannot order two interfaces.
+function referenceTarget(x,y,isType) {
+  if (x.definition || y.definition)
+    return scriptAssignable(x.definition,y.definition,isType.lookupType);
+  if (x.type.endsWith('[]') && y.type.endsWith('[]')) {
+    const a = x.target.slice(0,-2), b = y.target.slice(0,-2);
+    if (valueType(a,isType)) return false;
+    if (simple(b) === 'object') return true;
+    const lookup = isType.lookupType;
+    return lookup && scriptAssignable(lookup(a),lookup(b),lookup);
+  }
+  return collectionTarget(x.type,y.type);
+}
+
 // simple() deliberately returns the open type name for CLR dispatch. Binding
 // also needs the arguments, including those of nested constructed types.
 function bindingType(name) {
@@ -94,6 +116,12 @@ function bindingType(name) {
 
 const valueTypes = new Set([...widening.keys(),'bool','Guid','DateTime','DateTimeOffset','TimeSpan',
   'DateOnly','TimeOnly','ValueTuple','KeyValuePair','Index','Range']);
+const builtins = new Set([...valueTypes,'object','dynamic','string']);
+function referenceDeclaration(name,isType,owner) {
+  if (builtins.has(name) || name.endsWith(']') || name.startsWith('(')) return;
+  const cls = isType.lookupType?.(name,owner);
+  if (cls && !cls.recordStruct && ['class','record','interface'].includes(cls.kind)) return cls;
+}
 function valueType(name,isType) {
   if (!name || /\]\??$/.test(name)) return false;
   if (valueTypes.has(simple(name)) || name.startsWith('(')) return true;
@@ -114,12 +142,23 @@ function argumentType(value,declared,scriptType,isType) {
 
 // Lower ranks are better. Unknown wrapper types are opaque, so a host can
 // keep passing untyped objects to methods declared against its interfaces.
-function conversion(value,source,target,isType,hint,nullableSource,nullableTarget) {
+function conversion(value,source,target,isType,hint,nullableSource,nullableTarget,definition) {
   const declared = hint?.type;
   const type = bindingType(target);
   const allowed = isType.hostTypes?.get(value);
   if (allowed?.includes(target.replace(/\?$/,'')))
     return allowed[0] === target.replace(/\?$/,'') ? 0 : 1;
+  if (definition && source && !nullableSource) {
+    // A variable declared as Base is not implicitly convertible to Derived,
+    // even if its current value happens to be an instance of Derived.
+    const from = isType.lookupType(declared && !['dynamic','var'].includes(declared) ? declared : source);
+    if (from) {
+      if (from === definition) return nullableTarget ? 1 : 0;
+      if (scriptAssignable(from,definition,isType.lookupType)) return 1;
+      return;
+    }
+    if (source === 'string' || valueTypes.has(source)) return;
+  }
   // Distinct closed instantiations of the same generic type are not
   // interchangeable. In particular, both may be backed by JS arrays.
   if (source?.includes('<') && type.includes('<') && simple(source) === simple(type) &&
@@ -136,6 +175,7 @@ function conversion(value,source,target,isType,hint,nullableSource,nullableTarge
     if (!nullableTarget && valueType(target,isType)) return;
     if (source && !nullableSource && nullableTarget) return;
     if (nullableSource && !(nullableTarget && widening.get(source)?.has(type))) return;
+    if (type === 'string' && source && isType.lookupType?.(declared ?? source)) return;
     return 1;
   }
   if (widening.has(type)) {
@@ -152,6 +192,7 @@ function conversion(value,source,target,isType,hint,nullableSource,nullableTarge
     return;
   }
   if (type === 'string' && source === 'char') return;
+  if (!definition && collectionTarget(source,type)) return 1;
   if (isType(value,target)) return 1;
   if (type === 'string' || type === 'bool' || type === 'DateTime' || type.endsWith('[]')) return;
   // A concrete script conversion target must not fall through as an erased
@@ -207,7 +248,8 @@ export function candidate(method,args,names,isType,scriptType) {
     if (method.generic?.includes(target) && source) target = source;
     const nullableTarget = target.endsWith('?') && valueType(target,isType);
     if (byRef && source && (source !== bindingType(target) || nullableSource !== nullableTarget)) return;
-    let rank = byRef ? 0 : conversion(value,source,target,isType,hint,nullableSource,nullableTarget);
+    const definition = byRef ? undefined : referenceDeclaration(target,isType,method.lexical);
+    let rank = byRef ? 0 : conversion(value,source,target,isType,hint,nullableSource,nullableTarget,definition);
     if (rank == null) {
       // Probe applicability only. The selected method's local bindings run
       // conversions, so rejected or ambiguous calls cannot trigger user code.
@@ -224,8 +266,10 @@ export function candidate(method,args,names,isType,scriptType) {
       else sourceTypes[index] = sourceType;
     }
     const type = bindingType(target);
-    conversions.push({rank,type,nullable:nullableTarget,implicitIn:readOnly && !mode});
+    conversions.push({rank,type,target,definition,nullable:nullableTarget,implicitIn:readOnly && !mode});
     let bound = value;
+    if (readOnly && !mode && source === type && nullableSource === nullableTarget && isReference(hint?.location))
+      bound = hint.location;
     if (source === 'char' && typeof value === 'string' && widening.get('char').has(type)) {
       bound = value.charCodeAt(0);
     }
@@ -243,7 +287,7 @@ export function candidate(method,args,names,isType,scriptType) {
     supplied.add(last);
   }
   if (params.some((p,i)=>!supplied.has(i) && !p.init)) return;
-  return {method,values,supplied,conversions,expanded,sourceTypes,defaults:supplied.size < params.length};
+  return {method,values,supplied,conversions,expanded,sourceTypes,isType,defaults:supplied.size < params.length};
 }
 
 // Compare each argument independently. A better conversion on one argument
@@ -252,13 +296,15 @@ function better(a,b) {
   let wins = false, equivalent = true, betterMode = false, worseMode = false;
   for (let i=0;i<a.conversions.length;i++) {
     const x = a.conversions[i], y = b.conversions[i];
-    const distinct = x.type !== y.type || x.nullable !== y.nullable;
+    const distinct = x.type !== y.type || x.nullable !== y.nullable || x.definition !== y.definition;
     if (distinct) equivalent = false;
     if (x.rank > y.rank) return false;
     if (x.rank < y.rank) wins = true;
     else if (distinct) {
-      if (betterNumericTarget(y,x)) return false;
-      if (betterNumericTarget(x,y)) wins = true;
+      const xy = betterNumericTarget(x,y) || referenceTarget(x,y,a.isType);
+      const yx = betterNumericTarget(y,x) || referenceTarget(y,x,a.isType);
+      if (yx && !xy) return false;
+      if (xy && !yx) wins = true;
     }
     if (x.implicitIn && !y.implicitIn) worseMode = true;
     if (y.implicitIn && !x.implicitIn) betterMode = true;

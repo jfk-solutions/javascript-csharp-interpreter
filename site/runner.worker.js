@@ -40,7 +40,7 @@ self.onmessage = async ({data:source}) => {
   }
   try {
     const {className,name,args} = entryPoint(source);
-    const engine = new CSharpInterpreter({write, cooperativeSleep:true, globals:{args:[]}});
+    const engine = new CSharpInterpreter({write, diagnostics:true, cooperativeSleep:true, globals:{args:[]}});
     instance = await engine.createAsync(source,className);
     const result = await instance.invoke(name,...args);
     if (['string','number','boolean'].includes(typeof result))
@@ -51,8 +51,10 @@ self.onmessage = async ({data:source}) => {
     flush();
     const message = (error instanceof Error ? error.message : 'Execution failed').slice(0,1024);
     const offset = error instanceof SyntaxError && / at offset (\d+)$/.exec(message);
-    const path = Array.isArray(source) && source.some(file=>file.path === error?.path) ? error.path : undefined;
-    self.postMessage({kind:'error',message,path,offset:offset ? Number(offset[1]) : null});
+    const location = error instanceof Error ? error.location : undefined;
+    const label = location?.sourcePath ?? error?.path;
+    const path = Array.isArray(source) && source.some(file=>file.path === label) ? label : undefined;
+    self.postMessage({kind:'error',message,path,location,offset:offset ? Number(offset[1]) : null});
   } finally {
     instance?.dispose();
   }

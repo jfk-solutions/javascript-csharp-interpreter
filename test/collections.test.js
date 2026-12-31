@@ -10,6 +10,102 @@ const runtime = library({ tick, isType: (value, type) => typeof value === type }
 const get = (value, key) => runtime.member(value, key).get();
 const call = (value, key, ...args) => runtime.member(value, key, {call: true}).get()(...args);
 
+test('LinkedList nodes preserve identity through removal and insertion at either end', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    using System.Collections.Generic;
+    class Example {
+      int[] Run() {
+        var items = new LinkedList<int>(new[] {2, 4});
+        var three = items.AddAfter(items.First, 3);
+        var one = new LinkedListNode<int>(1);
+        items.AddBefore(three.Previous, one);
+        var five = items.AddLast(5);
+        items.Remove(one);
+        if (one.List != null || one.Next != null || one.Previous != null) return null;
+        items.AddFirst(one);
+        if (one != items.First || five != items.Last || three.List != items) return null;
+        if (items.First() != 1 || items.Last() != 5 || items.Count() != 5) return null;
+        three.Value = 7;
+        items.RemoveFirst();
+        items.RemoveLast();
+        var output = new int[items.Count + 2];
+        items.CopyTo(output, 1);
+        return output;
+      }
+    }`);
+  assert.deepEqual(instance.invoke('Run'), [0, 2, 7, 4, 0]);
+});
+
+test('LinkedList preserves the element type for LINQ defaults on an empty list', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Linq;
+    class Example {
+      object Run() {
+        var items = new LinkedList<int>();
+        return items.FirstOrDefault();
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 0);
+});
+
+test('LinkedList finds repeated values and invalidates enumerators on structural changes', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Example {
+      int Run() {
+        var items = new LinkedList<string>(new[] {"x", "y", "x"});
+        var other = new LinkedList<string>();
+        var head = items.Find("x");
+        var tail = items.FindLast("x");
+        if (head == tail || !items.Contains("y") || items.Find("z") != null) return -1;
+        int failures = 0;
+        try { other.AddFirst(head); } catch (InvalidOperationException) { failures++; }
+        try { other.Remove(tail); } catch (InvalidOperationException) { failures++; }
+        try { other.RemoveFirst(); } catch (InvalidOperationException) { failures++; }
+        try { items.AddAfter(null, "bad"); } catch (ArgumentNullException) { failures++; }
+        var it = items.GetEnumerator();
+        it.MoveNext();
+        if (!items.Remove("x") || items.Remove("bad")) return -2;
+        try { it.MoveNext(); } catch (InvalidOperationException) { failures++; }
+        if (items.First.Previous != null || head.List != null) return -3;
+        items.Clear();
+        if (tail.List != null || tail.Previous != null || items.Last != null) return -4;
+        other.AddLast(tail);
+        return failures * 10 + other.Count;
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 51);
+});
+
+test('LinkedList traversal observes step limits and copies structs without exposing host handles', async () => {
+  const code = `
+    using System.Collections.Generic;
+    struct Point { public int X; public void Move() { X++; } }
+    class Example {
+      int Read() {
+        var point = new Point { X = 3 };
+        var cells = new LinkedList<Point>();
+        var node = cells.AddLast(point);
+        point.X++;
+        node.Value.Move();
+        return cells.Find(new Point { X = 3 }).Value.X;
+      }
+      bool Search(int[] values) => new LinkedList<int>(values).Contains(-1);
+      void Inject() {
+        var cells = new LinkedList<int>();
+        cells.AddAfter(Fake, 4);
+      }
+    }`;
+  const Fake = {get List() { assert.fail('Unexpected host node access'); }};
+  const instance = await new CSharpInterpreter({globals: {Fake}, maxSteps:200}).createAsync(code, 'Example');
+  assert.equal(instance.invoke('Read'), 3);
+  assert.throws(() => instance.invoke('Search', Array(150).fill(1)), /Step limit/);
+  assert.throws(() => instance.invoke('Inject'), /does not belong/);
+});
+
 test('List range insertion snapshots its own source and copies sliced storage', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;

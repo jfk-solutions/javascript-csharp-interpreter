@@ -5,6 +5,8 @@ import { integer, isArray, itemAt } from './sequence.js';
 
 const limit = 1048576;
 const indexers = new WeakMap();
+const owners = new WeakMap();
+export const isStringBuilder = (value,context) => owners.has(value) && owners.get(value) === context;
 
 function character(value) {
   if (typeof value !== 'string' || value.length !== 1) throw new TypeError('Expected a character');
@@ -164,12 +166,17 @@ function StringBuilder(args, tick, join, newLine = '\n') {
   return Object.freeze(result);
 }
 
-export function text({ tick = () => {}, environment } = {}) {
+export function text(context = {}) {
+  const { tick = () => {}, environment } = context;
   const Encoding = encodings(tick);
   const { Join } = strings(tick);
   return {
     globals: { Encoding },
-    classes: { StringBuilder: (...args)=>StringBuilder(args,tick,Join,environment?.newLine) },
+    classes: { StringBuilder: (...args) => {
+      const builder = StringBuilder(args,tick,Join,environment?.newLine);
+      owners.set(builder,context);
+      return builder;
+    } },
     member(value,key,context) {
       if (context?.index) return indexers.get(value)?.(key);
     }

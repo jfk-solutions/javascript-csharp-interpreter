@@ -1,6 +1,8 @@
+import { locatedGenerator } from './locations.js';
 import { Thrown } from './errors.js';
 import { simple } from './types.js';
 import { preserveTask, taskValue } from './tasks.js';
+import { referenceArgument } from './references.js';
 
 // Only branches that can suspend require a continuation. Ordinary subtrees
 // still use the synchronous evaluator (including its access checks).
@@ -41,11 +43,103 @@ function suspended(task,signal) {
 }
 
 export function asyncBody(p, body, locals) {
+  const execute = p.diagnostics ? locatedGenerator(executeNode) : executeNode;
+  const expression = p.diagnostics ? locatedGenerator(expressionNode) : expressionNode;
   const {evaluate,statement,scope,tick,capture} = p;
   const caught = [];
 
   function* condition(node,frame) {
     return p.condition(yield* expression(node,frame),frame);
+  }
+
+  function fieldOf(target,name) {
+    let owner = p.scriptType(target);
+    while (owner) {
+      tick();
+      const field = owner.fields.find(item=>item.name === name);
+      if (field) return field;
+      owner = owner.base && p.lookupType(owner.base,owner);
+    }
+  }
+
+  function checkField(target,name) {
+    const field = fieldOf(target,name);
+    if (field?.refReturn) throw new TypeError('Cannot preserve a ref return across await');
+    if (field?.property) throw new TypeError('Expected a field, not a property');
+  }
+
+  // Capture storage before evaluating subsequent arguments. Location reads
+  // happen inside the callee, so an awaited mutation of that storage is visible.
+  function* location(arg,frame,later) {
+    const readonly = arg.modifier === 'in';
+    if (arg.modifier === 'out' && arg.name === '_') return {type:arg.type,get:()=>null,set:()=>{}};
+    if (arg.kind === 'out') return p.declare(frame,arg.name,null,arg.type);
+    if (arg.kind === 'call') {
+      if (later) throw new TypeError('Cannot preserve a ref return across await');
+      const result = {requestReference:true,readonly};
+      yield* expression(arg,frame,undefined,result);
+      if (!result.reference) throw new TypeError('Expected a ref return');
+      return result.reference;
+    }
+    if (arg.kind === 'name') {
+      let owner = frame;
+      while (owner && !owner.bindings.has(arg.name)) owner = owner.parent;
+      if (!owner && later) checkField(frame.receiver,arg.name);
+      const ref = p.reference(arg,frame,readonly);
+      if (ref.fork) throw new TypeError('Cannot preserve a ref local across await');
+      if (later && (['Span','ReadOnlySpan'].includes(simple(ref.type)) ||
+        ref.type && p.lookupType(ref.type,frame.owner)?.modifiers?.includes('ref')))
+        throw new TypeError('Cannot preserve a ref struct across await');
+      return ref;
+    }
+    if (arg.kind !== 'index' && arg.kind !== 'member' || arg.optional)
+      throw new TypeError('Expected a referenceable location');
+    const hint = {};
+    const target = yield* expression(arg.target,frame,undefined,hint);
+    if (arg.kind === 'member') {
+      if (later) checkField(target,arg.name);
+      return p.member(target,arg.name,{receiverType:hint.type,owner:frame.owner});
+    }
+    if (later && !Array.isArray(target)) throw new TypeError('Cannot preserve an indexer reference across await');
+    const args = [];
+    for (const index of arg.args) args.push(literal(yield* expression(index,frame)));
+    return p.indexReference({...arg,args},frame,target,{receiverType:hint.type,owner:frame.owner});
+  }
+
+  function* argumentsFor(nodes,frame) {
+    const args = [], hints = [], references = [];
+    const lastAwait = nodes.findLastIndex(asynchronous);
+    for (const [i,arg] of nodes.entries()) {
+      const hint = {modifier:arg.modifier};
+      if (arg.modifier) {
+        const ref = yield* location(arg,frame,i < lastAwait);
+        if (ref.property || !ref.set && arg.modifier !== 'in') throw new TypeError('Expected writable argument');
+        hint.type = ref.type;
+        references.push({i,ref,modifier:arg.modifier});
+        args.push(undefined);
+      } else {
+        // The compiler can bind an omitted "in" to storage too. Retain the
+        // ordinary value independently for overloads that take it by value.
+        if (i < lastAwait && ['name','member','index'].includes(arg.kind)) hint.receiverNode = arg;
+        args.push(yield* expression(arg,frame,undefined,hint));
+        if (hint.receiverRef?.type && !hint.receiverRef.fork &&
+            !(arg.kind === 'name' && fieldOf(frame.receiver,arg.name)?.refReturn))
+          references.push({i,ref:hint.receiverRef,modifier:'in',implicit:true});
+        delete hint.receiverNode;
+        delete hint.receiverRef;
+        if (asynchronous(arg)) hint.constant = false;
+      }
+      hints.push(hint);
+    }
+    // Expose branded arguments only when no suspension remains before the call.
+    for (const {i,ref,modifier,implicit} of references) {
+      const write = modifier === 'in' ? ()=>{ throw new TypeError('Read-only argument'); } : ref.set;
+      const location = referenceArgument(ref.type ?? 'var',modifier,ref.get,write,p.signal);
+      if (implicit) hints[i].location = location;
+      else args[i] = location;
+    }
+    Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints});
+    return {args,hints,names:nodes.map(arg=>arg.argName)};
   }
 
   function* awaitValue(value,context = {}) {
@@ -68,7 +162,7 @@ export function asyncBody(p, body, locals) {
     return p.call(p.member(awaiter,'GetResult',{call:true}).get(),[],[],context);
   }
 
-  function* expression(node, frame, type, context = {}) {
+  function* expressionNode(node, frame, type, context = {}) {
     if (!asynchronous(node)) return evaluate(node,frame,type,context);
     tick();
     const run = child => expression(child,frame);
@@ -180,24 +274,22 @@ export function asyncBody(p, body, locals) {
         const fn = yield* expression(node.callee,frame,undefined,callee);
         if (fn == null && node.callee.optional) return null;
         if (typeof fn !== 'function') throw new TypeError('Expected callable');
-        const args = [], hints = [];
-        for (const arg of node.args) {
-          if (arg.modifier) throw new Error('By-reference argument across await');
-          const hint = {};
-          args.push(yield* expression(arg,frame,undefined,hint));
-          if (asynchronous(arg)) hint.constant = false;
-          hints.push(hint);
-        }
-        Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints});
+        const {args,hints,names} = yield* argumentsFor(node.args,frame);
         context.type = typeof callee.result === 'function' ? callee.result(hints,node.types) : callee.result;
         context.types = node.types;
         context.cooperative = node.cooperative;
-        const result = p.call(fn,args,node.args.map(arg=>arg.argName),context);
+        const result = p.call(fn,args,names,context);
         return node.cooperative && p.suspended(result) ? yield result : result;
       }
       case 'new': case 'with': {
+        let constructed;
         if (node.arg) reduced.arg = yield* snapshot(node.arg);
-        if (node.args) reduced.args = yield* sequence(node.args);
+        if (node.args?.some(arg=>arg.modifier)) {
+          const {args,names} = yield* argumentsFor(node.args,frame);
+          context.type = node.name || type;
+          constructed = p.construct(context.type,args,frame,names);
+          if (!asynchronous(node.init)) return p.initialize(constructed,node.init,frame);
+        } else if (node.args) reduced.args = yield* sequence(node.args);
         if (node.sizes) reduced.sizes = yield* sequence(node.sizes);
         if (!asynchronous(node.init)) break;
         if (node.sizes) {
@@ -212,7 +304,7 @@ export function asyncBody(p, body, locals) {
           reduced.init = yield* elements(node.init);
           break;
         }
-        const value = evaluate({...reduced,init:[]},frame,type,context);
+        const value = constructed ?? evaluate({...reduced,init:[]},frame,type,context);
         for (let item of node.init) {
           if (asynchronous(item)) {
             if (item.kind === 'assign') {
@@ -282,7 +374,7 @@ export function asyncBody(p, body, locals) {
     }
   }
 
-  function* execute(node,frame) {
+  function* executeNode(node,frame) {
     if (node.kind === 'throw' && !node.expr && caught.length) throw caught.at(-1);
     // Keep catch context through nested blocks even when they don't suspend.
     if (!asynchronous(node) && !(caught.length && node.kind === 'block')) return statement(node,frame);

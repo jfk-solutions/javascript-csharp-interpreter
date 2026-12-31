@@ -4,6 +4,16 @@ import { parse } from '../src/parser.js';
 import { loadNamespaces } from '../src/clr/index.js';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('script namespaces augment core and optional CLR namespaces', async () => {
+  const app = await new CSharpInterpreter().createAsync(`
+    namespace System.Net.Tools { class Label { public static string Text => "a#"; } }
+    class App {
+      string Run() => System.Uri.EscapeDataString(System.Net.Tools.Label.Text)
+        + System.Net.IPAddress.Loopback.ToString();
+    }`, 'App');
+  assert.equal(app.invoke('Run'), 'a%23127.0.0.1');
+});
+
 test('loader selects only the closest namespace, skips literals, comments and inactive code', async ()=>{
   const unit=parse(`
     using System.Text.Json;

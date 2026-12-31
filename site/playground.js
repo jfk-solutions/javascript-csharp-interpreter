@@ -394,9 +394,13 @@ export async function initPlayground() {
     worker = undefined;
     state(kind,label);
   }
-  function report(message,offset,path) {
+  function report(message,offset,path,location) {
     const index = drafts[current].files.findIndex(file=>file.path === path);
     if (index >= 0) openFile(index);
+    if (location) {
+      offset = active.model.getOffsetAt({lineNumber:location.line,column:location.column});
+      message = [location.className,location.methodName].filter(Boolean).join('.') + ' · ' + message;
+    }
     if (Number.isInteger(offset)) {
       const {model} = active;
       const {lineNumber,column} = model.getPositionAt(offset);
@@ -428,7 +432,7 @@ export async function initPlayground() {
         } else if (data.kind === 'done') {
           if (!output.textContent) output.textContent = 'No console output.';
           finish('success','Completed in ' + data.ms + ' ms');
-        } else if (data.kind === 'error') report(data.message,data.offset,data.path);
+        } else if (data.kind === 'error') report(data.message,data.offset,data.path,data.location);
       };
       job.onerror = event => {
         if (worker === job) report(event.message || 'The execution worker failed to load.');

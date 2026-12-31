@@ -6,17 +6,21 @@ const operators = new Map([
   '|', '^', '&', '== !=', '< > <= >= is as', '<< >> >>>', '+ -', '* / %',
   'switch with', '..',
 ].flatMap((ops, rank) => ops.split(' ').map(op => [op, rank])));
-const primitive = /^(?:bool|byte|sbyte|char|short|ushort|int|uint|long|ulong|nint|nuint|float|double|decimal|object|string)$/;
+// nint and nuint are contextual identifiers during syntax disambiguation.
+const primitive = /^(?:bool|byte|sbyte|char|short|ushort|int|uint|long|ulong|float|double|decimal|object|string)$/;
+const unaryStarts = new Set(['-', '+', '++', '--', '&', '*', '^']);
+const operandStarts = new Set(['(', '!', '~', 'this', 'new', 'default', 'true', 'false', 'null',
+  'stackalloc', 'typeof', 'sizeof', 'delegate', 'unsafe']);
 const literal = value => ({kind:'literal', value});
 // After a speculative type argument list, these tokens distinguish a
 // method group or generic name from a sequence of relational operators.
 const genericFollowers = new Set([
-  '', '(', ')', ']', '}', ':', ';', ',', '.', '?.', '?', '==', '!=', '|', '^',
+  '', '(', ')', '[', ']', '}', ':', ';', ',', '.', '?.', '?', '==', '!=', '|', '^',
   '&', '&&', '||', '??', '..', '=>', 'is', 'as', 'switch', 'with',
 ]);
 
 export function expressions(p) {
-  const {peek, take, expect, fail, enter, leave, id, identifier, type, typeArgs, mark, reset, next} = p;
+  const {peek, take, expect, fail, enter, leave, id, identifier, type, mark, reset, next} = p;
 
   // Commit ambiguous prefixes only after seeing the distinguishing token.
   function attempt(read) {
@@ -70,10 +74,14 @@ export function expressions(p) {
       return expression();
     }, true);
   }
-  function arraySuffix(name, nullableElements) {
+  function arraySuffix(name, nullableElements, beforeColon) {
     while (true) {
-      if (nullableElements && peek() === '?' && peek(1) === '[' && [',',']'].includes(peek(2)))
+      if (nullableElements && peek() === '?' && peek(1) === '[' && [',',']'].includes(peek(2))) {
+        // "value is T?[]" tests the array type. "value is T ? [] : ..."
+        // starts a conditional whose first operand is an empty collection.
+        if (peek(2) === ']' && beforeColon !== undefined && !enclosingColon(3, beforeColon)) return name;
         name += next();
+      }
       if (peek() !== '[' || ![',',']'].includes(peek(1))) return name;
       name += next();
       while (take(',')) name += ',';
@@ -183,7 +191,36 @@ export function expressions(p) {
     if (!anonymous && !take('=>')) return null;
     return {kind:'lambda', params, async, static:isStatic, result, defaults, variadic, types, modifiers, scoped};
   }
+  function anonymousMethod() {
+    let n = 0;
+    if (peek(n) === 'static') n++;
+    if (peek(n) === 'async') n++;
+    if (n === 1 && peek(n) === 'static') n++;
+    return peek(n) === 'delegate' && peek(n + 1) !== '*';
+  }
+  function startsOperand() {
+    return identifier() || /^(?:[0-9"'@$]|\.\d)/.test(peek()) || operandStarts.has(peek()) || anonymousMethod();
+  }
+  function genericArguments() {
+    expect('<');
+    let definite = false;
+    const values = [];
+    do {
+      // A type keyword, function pointer, nullable type or array cannot be
+      // either operand of a relational expression. Inspect the token before
+      // type() strips @ from identifiers such as @int.
+      if (primitive.test(peek()) || peek() === 'delegate') definite = true;
+      const name = type();
+      if (/[?\]]$/.test(name)) definite = true;
+      values.push(name);
+    } while (take(','));
+    expect('>');
+    return definite || genericFollowers.has(peek()) || queryKeyword(p) ? values : null;
+  }
   function castType(inPattern = false) {
+    const first = peek();
+    // A::T<X> is unambiguously a type, but A::T<X>.Value may be a value.
+    const alias = peek(1) === '::' && peek(peek(3) === '<' ? afterSpeculation(3, genericArguments) : 3) === ')';
     const name = type();
     expect(')');
     const t = peek();
@@ -191,11 +228,12 @@ export function expressions(p) {
     if (t === '!' && ['.', '?.', ')', ']', '}', ',', ';', ':', '?', '??', '==', '!='].includes(peek(1)))
       return null;
     // A simple name may instead denote a value, as in (rows)[i] or (n)-1.
-    const definite = primitive.test(name) || /[?*\]>]$/.test(name);
-    if (identifier() || /^(?:[0-9"'@$]|\.\d)/.test(t) ||
-        ['(', '!', '~', 'this', 'new', 'default', 'true', 'false', 'null', 'stackalloc', 'typeof', 'sizeof', 'delegate'].includes(t) ||
-        (t === '[' && (definite || peek(1) === ']')) ||
-        (definite && ['-', '+', '++', '--', '&', '*', '^'].includes(t))) return name;
+    const definite = primitive.test(first) || first === 'delegate' || alias || /[?*\]]$/.test(name);
+    // Generic names and tuples can be values before binary operators,
+    // but C# reads a following collection expression as a cast operand.
+    if (startsOperand() ||
+        (t === '[' && (definite || /[>)]$/.test(name) || peek(1) === ']')) ||
+        (definite && unaryStarts.has(t))) return name;
     return null;
   }
   function parens() {
@@ -288,7 +326,7 @@ export function expressions(p) {
       const result = query(p,beforeColon);
       if (result) return result;
     }
-    if (min === 1 && (['(', '[', 'ref', 'async', 'static', 'delegate'].includes(t) ||
+    if (anonymousMethod() || min === 1 && (['(', '[', 'ref', 'async', 'static', 'delegate'].includes(t) ||
         peek(1) === '=>' || identifier() && ['(', '<', '[', '.', '?', '::', '*'].includes(peek(1)))) {
       const start = mark();
       const head = attempt(lambdaHead);
@@ -397,7 +435,8 @@ export function expressions(p) {
 
   function range(left) {
     expect('..');
-    const right = queryKeyword(p) || [']',')',',',';','}'].includes(peek()) ? null : expression(16);
+    const hasRight = !queryKeyword(p) && (startsOperand() || unaryStarts.has(peek()) || peek() === '[');
+    const right = hasRight ? expression(16) : null;
     return {kind:'range', left, right};
   }
   function switchArm() {
@@ -422,13 +461,23 @@ export function expressions(p) {
 
   function optionalIndex(colons) {
     if (peek() !== '?' || peek(1) !== '[') return false;
-    const n = bracketEnd(1);
-    return peek(n) !== ':' || enclosingColon(n,colons);
+    // A collection in the true branch may have a suffix such as [1][0],
+    // [1] switch { ... } or [] ?? fallback before the matching colon.
+    return enclosingColon(bracketEnd(1), colons);
   }
+
+  function afterSpeculation(n, read) {
+    const start = mark();
+    reset({...start, i:start.i + n});
+    const result = attempt(read);
+    const end = mark().i - start.i;
+    reset(start);
+    return result ? end : n;
+  }
+
   function enclosingColon(n,colons) {
     // a ? b?[0] : c  vs.  a ? b ? [0] : [1] : [2]
     // The true branch may itself start another collection conditional.
-    if (!colons) return false;
     let nesting = 0;
     for (; peek(n); n++) {
       const token = peek(n);
@@ -438,6 +487,13 @@ export function expressions(p) {
         nesting--;
       } else if (!nesting) {
         if (token === ',' || token === ';') break;
+        // A generic invocation can contain commas, and the type following
+        // "as" can contain nullable suffixes. Neither delimits a branch.
+        if (token === '<' && identifier(peek(n - 1))) {
+          const end = afterSpeculation(n, genericArguments);
+          if (end > n) n = end - 1;
+        }
+        if (token === 'as') n = afterSpeculation(n + 1, asType) - 1;
         if (token === '?') colons++;
         if (token === ':' && --colons < 0) return false;
       }
@@ -446,18 +502,21 @@ export function expressions(p) {
   }
 
   function asType() {
-    const start = mark();
     const name = type();
     // A '?' followed by an expression starts the conditional operator.
-    if (name.endsWith('?') && !queryKeyword(p) && (identifier() || /^(?:[0-9"'@$]|\.\d)/.test(peek()) ||
-        ['(', '!', '~', 'this', 'new', 'default', 'true', 'false', 'null', 'throw'].includes(peek()))) {
-      reset(start);
-      return type({nullable:false});
+    // Rewind only this suffix so "T?[] ? -a : b" retains nullable elements.
+    const suffix = /\?\**$/.exec(name)?.[0];
+    if (suffix && !queryKeyword(p) && (suffix.length > 1 || startsOperand() || unaryStarts.has(peek()) ||
+        ['throw','static','ref','..'].includes(peek()))) {
+      const end = mark();
+      reset({...end, i:end.i - suffix.length});
+      return name.slice(0,-suffix.length);
     }
     return name;
   }
 
   function expression(min = 1, beforeColon = 0) {
+    const location = p.location?.();
     enter();
     let left = primary(min,beforeColon);
     for (let chain = 0; ; chain++) {
@@ -471,10 +530,7 @@ export function expressions(p) {
       }
       if (peek() === '<' && !left.typeArgs && ['name','member','pointer'].includes(left.kind) &&
           (identifier(peek(1)) || peek(1) === '(' || peek(1) === 'delegate')) {
-        const types = attempt(() => {
-          const values = typeArgs();
-          return genericFollowers.has(peek()) || queryKeyword(p) ? values : null;
-        });
+        const types = attempt(genericArguments);
         if (types) { left.typeArgs = types; continue; }
       }
       if (peek() === '(') { left = {kind:'call', callee:left, args:args(), types:left.typeArgs}; continue; }
@@ -506,7 +562,7 @@ export function expressions(p) {
       } else if (op === 'as') {
         left = {kind:'cast', arg:left, name:asType(), soft:true};
       } else if (op === 'is') {
-        left = {kind:'is', arg:left, pattern:pattern(1, true)};
+        left = {kind:'is', arg:left, pattern:pattern(1, true, beforeColon)};
       } else if (op === 'switch') {
         expect('{');
         left = {kind:'switch', arg:left, arms:list('}', switchArm, true)};
@@ -521,6 +577,7 @@ export function expressions(p) {
       }
     }
     leave();
+    if (location) left.location ??= location;
     return left;
   }
 
@@ -542,7 +599,7 @@ export function expressions(p) {
     }, true);
     return {kind:'list', items, binding:binding()};
   }
-  function simplePattern(isTest) {
+  function simplePattern(isTest, beforeColon) {
     if (take('_')) return {kind:'discard'};
     if (peek() === 'nameof' && peek(1) === '(') return {kind:'constant',expr:expression(11)};
     if (peek() === '(') {
@@ -554,17 +611,17 @@ export function expressions(p) {
       reset(start);
       if (cast) return {kind:'constant',expr:expression(11)};
       const tuple = attempt(() => {
-        const name = arraySuffix(type({nullable:false}),true);
+        const name = arraySuffix(type({nullable:false}),true,beforeColon);
         return name.endsWith(']') ? name : null;
       });
       if (tuple) return {kind:'type',name:tuple,binding:binding()};
     }
-    if (take('not')) return {kind:'not', pattern:pattern(3, isTest)};
+    if (take('not')) return {kind:'not', pattern:pattern(3, isTest, beforeColon)};
     if (peek() === 'var' && (identifier(peek(1)) || peek(1) === '(')) { next(); return designation(); }
     if (['<', '>', '<=', '>='].includes(peek())) return {kind:'relational', op:next(), expr:expression(11)};
     if (take('[')) return listPattern();
     const prefix = mark();
-    const name = identifier() ? attempt(() => arraySuffix(type({nullable:false}),true)) : null;
+    const name = identifier() ? attempt(() => arraySuffix(type({nullable:false}),true,beforeColon)) : null;
     if (take('{')) {
       const properties = list('}', () => {
         let key = id();
@@ -589,7 +646,8 @@ export function expressions(p) {
     }
     if (name) {
       const key = binding();
-      if (key || isTest || primitive.test(name)) return {kind:'type', name, binding:key};
+      if (key || isTest || primitive.test(name) || name === 'nint' || name === 'nuint')
+        return {kind:'type', name, binding:key};
     }
     reset(prefix);
     return {kind:'constant', expr:expression(11)};
@@ -603,14 +661,14 @@ export function expressions(p) {
     leave();
     return {kind:'positional',items};
   }
-  function pattern(min = 1, isTest = false) {
+  function pattern(min = 1, isTest = false, beforeColon) {
     enter();
-    let left = simplePattern(isTest);
+    let left = simplePattern(isTest, beforeColon);
     for (let chain = 0; ; chain++) {
       if (chain > 256) fail('Pattern length limit exceeded');
       const rank = peek() === 'and' ? 2 : peek() === 'or' ? 1 : 0;
       if (rank < min) break;
-      left = {kind:next(), left, right:pattern(rank + 1, isTest)};
+      left = {kind:next(), left, right:pattern(rank + 1, isTest, beforeColon)};
     }
     leave();
     return left;

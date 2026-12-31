@@ -21,6 +21,7 @@ export function createRectangularArray<T>(elementType: string, dimensions: reado
 export function createRectangularArray(elementType: string, dimensions: readonly number[], values?: Iterable<unknown>): unknown[];
 export function arrayDimensions(value: unknown): readonly number[] | undefined;
 export interface SyntaxNode {
+  readonly location?: ScriptLocation;
   readonly kind: string;
   readonly [key: string]: unknown;
 }
@@ -101,7 +102,40 @@ export function hostEvent<T extends unknown[]>(
   subscribe: (handler: (...args: T) => void) => () => void
 ): object;
 export type HostConverter = (targetType: string, mode: 'explicit' | 'implicit') => unknown;
+export interface HttpTransportRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly headers: Readonly<Record<string,string>>;
+  readonly body?: string;
+  readonly signal: AbortSignal;
+}
+export interface HttpTransportResponse {
+  status: number;
+  headers?: Readonly<Record<string,string>>;
+  body?: string;
+}
+export interface ScriptLocation {
+  readonly sourcePath: string | null;
+  readonly className: string;
+  readonly methodName: string;
+  readonly line: number;
+  readonly column: number;
+}
 export interface InterpreterOptions {
+  /** Virtual network interfaces. Uses numeric .NET enum values. */
+  networkInterfaces?: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly description?: string;
+    readonly networkInterfaceType?: number;
+    readonly operationalStatus?: number;
+    readonly speed?: number;
+    readonly physicalAddress?: string;
+    readonly addresses?: readonly string[];
+  }[];
+  diagnostics?: boolean;
+  /** No HTTP requests are made without an explicit host callback. */
+  httpTransport?: (request: HttpTransportRequest) => HttpTransportResponse | Promise<HttpTransportResponse>;
   /** Virtual System.Environment values. Undefined machine and platform properties throw when accessed. */
   environment?: {
     osPlatform?: string;

@@ -1,6 +1,5 @@
 import { collections, list } from './collections.js';
 import { deferred, isSequence, iterate, method, read } from './sequence.js';
-import { makeKeySelector } from '../runtime/keys.js';
 import { stringComparerKey } from './system/strings.js';
 import { Thrown } from '../runtime/errors.js';
 import { compact, fit64 } from '../integer.js';
@@ -50,7 +49,7 @@ function sequenceElement(value,declared) {
   if (typeof listType === 'string') return listType;
   const type = typeof actual === 'string' ? actual : declared;
   if (type?.endsWith(']')) return type.replace(/\[,*\]$/,'');
-  return /^(?:[\w.]+\.)?(?:List|IEnumerable|IList|HashSet|IReadOnlyList|Stack|Queue|ConcurrentQueue|BlockingCollection)<(.+)>$/.exec(type)?.[1];
+  return /^(?:[\w.]+\.)?(?:List|LinkedList|IEnumerable|IList|HashSet|IReadOnlyList|Stack|Queue|ConcurrentQueue|BlockingCollection)<(.+)>$/.exec(type)?.[1];
 }
 
 function compareScalar(x,y) {
@@ -111,7 +110,7 @@ function* flatten(value, tick, rank) {
 
 export function linq(runtime) {
   const { tick, isType, typedLambda = identity, resume = fn => fn(), capture, running, member: resolve, scriptType,
-    defaultValue = () => null, lookupType, copyValue = identity, structKey } = runtime;
+    defaultValue = () => null, lookupType, copyValue = identity } = runtime;
   const generic = collections(runtime);
   runtime.linqContains = (source,item,comparer) => methods(source,{}).Contains(item,comparer);
   function keySet(comparer,element) {
@@ -128,6 +127,11 @@ export function linq(runtime) {
     };
   }
   const elementTypes = new WeakMap();
+  const lookups = new WeakMap();
+  function index(target,key) {
+    const lookup = lookups.get(target);
+    if (lookup) return read(lookup.find(key) ?? lookup.empty);
+  }
   // Reading T copies value types. Preserve the declared source type so boxed
   // values in object and interface sequences can keep their reference identity.
   function* values(source, element = elementTypes.get(source) ?? sequenceElement(source)) {
@@ -137,10 +141,9 @@ export function linq(runtime) {
       else yield copyValue(item,element);
     }
   }
-  function group(items, selector, canonical, element, project = identity, skipNullKeys = false) {
+  function group(items, selector, canonical, element, project = identity, skipNullKeys = false,
+    keyType = selectorType(selector,element), groupType = selectorType(project,element)) {
     const groups = new Map();
-    const keyType = selectorType(selector,element);
-    const groupType = selectorType(project,element);
     selector = typedLambda(selector,element);
     project = typedLambda(project,element);
     for (const item of items) {
@@ -154,6 +157,13 @@ export function linq(runtime) {
         groups.set(key,members);
       }
       groups.get(key).push(project === identity ? item : copyValue(project(item),groupType));
+    }
+    for (const members of groups.values()) {
+      if (!skipNullKeys && keyType && groupType) {
+        const type = 'IGrouping<' + keyType + ',' + groupType + '>';
+        runtime.tag?.(members,type,'System.Linq.' + type,'IEnumerable<' + groupType + '>');
+      }
+      Object.freeze(members);
     }
     return groups;
   }
@@ -199,6 +209,11 @@ export function linq(runtime) {
       return;
     }
     if (!isSequence(value)) return;
+    const lookup = lookups.get(value);
+    if (lookup) {
+      if (key === 'Count' && !context.call) return read(lookup.groups.size);
+      if (key === 'Contains') return read(key => lookup.find(key) !== undefined);
+    }
     const call = {...context};
     const ref = generic.member(value,key,context) ?? method(methods(value,call),key);
     if (ref && extensions.has(key)) ref.result = hints => {
@@ -226,6 +241,42 @@ export function linq(runtime) {
     const element = type ?? sourceType;
     const items = () => values(value,sourceType ?? type);
     const fallbackValue = () => element ? defaultValue(element) : null;
+
+    function grouping(eager,selector,args) {
+      if (selector == null) throw error('ArgumentNullException','Missing key selector');
+      if (typeof selector !== 'function') throw new TypeError('Expected key selector');
+      const comparer = typeof args.at(-1) !== 'function' ? args.pop() : undefined;
+      const compare = equality(comparer,runtime);
+      // Only the result selector receives two arguments (key, elements).
+      const result = !eager && (args.length === 2 || typeof args[0] === 'function' && args[0].length === 2)
+        ? args.pop() : undefined;
+      if (args.length > 1 || args.some(fn => typeof fn !== 'function') ||
+          result !== undefined && typeof result !== 'function')
+        throw new TypeError('Invalid grouping selectors');
+      const project = args[0] ?? identity;
+      const keyType = context.types?.[1] ?? selectorType(selector,element);
+      const groupType = args.length ? context.types?.[2] ?? selectorType(project,element) : element;
+      const groupingType = keyType && groupType && 'IGrouping<' + keyType + ',' + groupType + '>';
+      const build = canonical => group(items(),selector,canonical,element,project,false,keyType,groupType);
+      if (eager) {
+        const canonical = compare.keys();
+        const groups = build(canonical);
+        const lookup = typed(query(function* () { yield* groups.values(); }),groupingType);
+        if (groupingType) {
+          const type = 'ILookup<' + keyType + ',' + groupType + '>';
+          runtime.tag?.(lookup,type,'System.Linq.' + type,'IEnumerable<' + groupingType + '>');
+        }
+        const find = key => groups.get(canonical(normalized(key),false));
+        lookups.set(lookup,{groups,find,empty:Object.freeze(typed([],groupType))});
+        return lookup;
+      }
+      const combine = result && typedLambda(result,keyType,groupType && 'IEnumerable<' + groupType + '>');
+      const output = result ? context.types?.[2+args.length] ?? selectorType(result,keyType) : groupingType;
+      return typed(query(function* () {
+        for (const members of build(compare.keys()).values())
+          yield combine ? copyValue(combine(members.Key,members),output) : members;
+      }),output);
+    }
 
     function orderingComparer(comparer) {
       if (comparer == null) return;
@@ -423,9 +474,8 @@ export function linq(runtime) {
         if (item != null && !isType(item, type)) throw error('InvalidCastException','Invalid cast to ' + type);
         return item;
       }, false,type),
-      GroupBy: (selector, project) => query(function* () {
-        yield* group(items(),selector,makeKeySelector(tick,structKey),element,project).values();
-      }),
+      GroupBy: (selector,...args) => grouping(false,selector,args),
+      ToLookup: (selector,...args) => grouping(true,selector,args),
       Skip(count) {
         if (!Number.isSafeInteger(count)) throw new TypeError('Invalid count');
         return transform((item, index) => index >= count, true);
@@ -516,5 +566,5 @@ export function linq(runtime) {
   }
   const extensions = new Set(Object.keys(methods([],{})));
   for (const key of extensions) Enumerable[key] = staticMethod(key,{});
-  return { globals: { Enumerable: Object.freeze(Enumerable) }, member };
+  return { globals: { Enumerable: Object.freeze(Enumerable) }, member, index };
 }

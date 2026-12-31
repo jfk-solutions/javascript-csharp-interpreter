@@ -576,3 +576,107 @@ test('awaiter notifications share the original budget and stop on disposal', asy
   await assert.rejects(wait,/disposed/);
   assert.deepEqual(calls,[11]);
 });
+
+test('ref, in and out argument locations remain live across later awaits', async () => {
+  const script = await create(`
+    int number = 10;
+    int[] cells = [10,20];
+    int Add(ref int target, int n) => target += n;
+    int Read(in int target, int n) => target + n;
+    int Copy(int value, int n) => value + n;
+    int Write(out int value, int n) => value = n * 2;
+    async Task<int> Change() {
+      await Task.Yield();
+      number = 100;
+      cells[0] = 100;
+      return 5;
+    }
+    async Task<int> Local() {
+      int n = 1;
+      Add(ref n, await Task.FromResult(5));
+      return n;
+    }
+    async Task<int> ReadField() {
+      number = 10;
+      return Read(in number,await Change());
+    }
+    async Task<int> ReadImplicit() {
+      number = 10;
+      return Read(number,await Change());
+    }
+    async Task<int> CopyField() {
+      number = 10;
+      return Copy(number,await Change());
+    }
+    async Task<int> ReadArray() {
+      cells[0] = 10;
+      return Read(in cells[0],await Change());
+    }
+    async Task<int> Update() {
+      cells[0] = 10;
+      Add(ref cells[await Task.FromResult(0)],await Change());
+      return cells[0];
+    }
+    async Task<int> WriteOut() {
+      Write(out var output,await Change());
+      return output + Write(out _,await Change());
+    }`);
+  assert.equal(await script.invoke('Local'),6);
+  assert.equal(await script.invoke('ReadField'),105);
+  assert.equal(await script.invoke('ReadImplicit'),105);
+  assert.equal(await script.invoke('CopyField'),15);
+  assert.equal(await script.invoke('ReadArray'),105);
+  assert.equal(await script.invoke('Update'),105);
+  assert.equal(await script.invoke('WriteOut'),20);
+});
+
+test('suspended constructors and calls capture receiver and index exactly once', async () => {
+  const log = [];
+  const script = await create(`
+    class Sample {
+      public Sample(ref int target, int value) { target += value; }
+    }
+    int[] cells = [4];
+    int[] Locate() { Trace("receiver"); return cells; }
+    int Index() { Trace("index"); return 0; }
+    async Task<int> Replace() {
+      Trace("before");
+      await Task.Yield();
+      cells = new int[] {100};
+      Trace("after");
+      return 5;
+    }
+    void Set(out int target, int n) { target = n; }
+    async Task<int> Read() {
+      var first = cells;
+      var item = new Sample(ref Locate()[Index()], await Replace());
+      var second = cells;
+      Set(out Locate()[Index()], await Replace());
+      return first[0] + second[0] + cells[0];
+    }`,{globals:{Trace:step=>log.push(step)}});
+  assert.equal(await script.invoke('Read'),114);
+  assert.deepEqual(log,['receiver','index','before','after','receiver','index','before','after']);
+});
+
+test('ref returns after await are valid but unsafe references cannot cross a suspension', async () => {
+  const script = await create(`
+    int n = 10;
+    ref int Get() => ref n;
+    ref int Cell => ref n;
+    int Add(ref int value,int other) => value += other;
+    int Reverse(int other,ref int value) => value += other;
+    async Task<int> Safe() => Reverse(await Task.FromResult(5),ref Get());
+    async Task<int> Returned() => Add(ref Get(),await Task.FromResult(1));
+    async Task<int> Property() => Add(ref Cell,await Task.FromResult(1));
+    async Task<int> Local() {
+      ref int alias = ref n;
+      return Add(ref alias,await Task.FromResult(1));
+    }
+    async Task<int> Earlier() {
+      ref int alias = ref n;
+      return Reverse(await Task.FromResult(1),ref alias);
+    }`);
+  assert.equal(await script.invoke('Safe'),15);
+  for (const name of ['Returned','Property','Local','Earlier'])
+    await assert.rejects(script.invoke(name),/Cannot preserve a ref/);
+});

@@ -238,6 +238,55 @@ test('unsafe expressions fail before evaluating side effects',()=>{
     assert.throws(()=>run(body,{globals:{Get:()=>assert.fail('unexpected side effect')}}),/Unsafe/);
 });
 
+test('managed stackalloc views share storage, while ToArray detaches the copy',()=>{
+  assert.equal(run(`
+    int calls = 0;
+    System.Span<int> buffer = stackalloc int[++calls + 3];
+    buffer.Fill(2);
+    var window = buffer[1..^1];
+    var snapshot = window.ToArray();
+    ref int first = ref window[0];
+    first = 5;
+    window.Slice(1).Clear();
+    buffer[^1] = 3;
+    int sum = 0;
+    foreach (var n in buffer) sum += n;
+    return $"{calls} {buffer.Length} {buffer[1]} {window[1]} {snapshot[0]} {sum}";
+  `),'1 4 5 0 2 10');
+});
+
+test('managed stackalloc supports primitive initializers and read-only views',()=>{
+  assert.equal(run(`
+    ReadOnlySpan<long> numbers = stackalloc[] { 7L, long.MaxValue };
+    Span<byte> bytes = stackalloc byte[2] { 255, 3 };
+    ReadOnlySpan<byte> view = bytes;
+    bytes[1]++;
+    return $"{numbers[0]/2} {numbers[^1]} {view[1]} {view[2..].IsEmpty}";
+  `),'3 9223372036854775807 4 True');
+  for (const update of ['view[0] = 7;', 'view.Slice(0).Fill(8);','view[..].Clear();'])
+    assert.throws(()=>run(`Span<int> a=stackalloc int[1]; ReadOnlySpan<int> view=a; ${update}`),
+      /Invalid assignment|Read-only/);
+});
+
+test('stackalloc bounds and step limits apply before exposing the managed view',()=>{
+  for (const size of ['-1','100001','2.5'])
+    assert.throws(()=>run(`Span<int> values=stackalloc int[${size}];`),/Invalid array size/);
+  assert.throws(()=>run('Span<int> a=stackalloc int[2] {1};'),/Inconsistent array size/);
+  assert.throws(()=>run('Span<byte> a=stackalloc byte[4096];',{maxSteps:100}),/step/i);
+  assert.equal(run(`
+    Span<int> a = stackalloc int[0];
+    try { return a[0]; } catch (IndexOutOfRangeException) { return a.IsEmpty; }
+  `),true);
+});
+
+test('pointer, untyped and incompatible stackalloc targets reject side effects',()=>{
+  for (const body of [
+    'int* p = stackalloc int[Get()];','var p = stackalloc int[Get()];',
+    'Span<string> s = stackalloc string[Get()];','Span<int> p = stackalloc int*[Get()];',
+    'Span<int> s = stackalloc long[Get()];','unsafe { Span<int> s = stackalloc int[Get()]; }'
+  ]) assert.throws(()=>run(body,{globals:{Get:()=>assert.fail('unexpected side effect')}}),/unsafe|Incompatible/i);
+});
+
 test('script-defined operators apply to direct and compound operations',()=>{
   const instance = new CSharpInterpreter().create(`
     class Demo {

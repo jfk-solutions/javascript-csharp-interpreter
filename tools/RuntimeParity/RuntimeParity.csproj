@@ -24,5 +24,6 @@
     <Compile Include="../../test/parity/Tuples.cs" Link="Tuples.cs" />
     <Compile Include="../../test/parity/References.cs" Link="References.cs" />
     <Compile Include="../../test/parity/Deconstruction.cs" Link="Deconstruction.cs" />
+    <Compile Include="../../test/parity/Dispatch.cs" Link="Dispatch.cs" />
   </ItemGroup>
 </Project>

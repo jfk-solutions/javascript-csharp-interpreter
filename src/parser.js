@@ -7,7 +7,47 @@ import { compilation } from './language/compilation.js';
 
 const reserved = new Set(('return if else while for foreach do break continue goto switch case try catch finally throw lock unsafe using namespace class struct interface delegate new true false null as is out ref in default typeof sizeof stackalloc public private protected internal static abstract sealed override const enum operator params readonly this').split(' '));
 
-export function parse(source, symbols, retainTupleNames = false) {
+// Match the lexer's physical line endings. Columns count UTF-16 code units.
+function sourcePositions(text) {
+  const starts = [0];
+  for (const match of text.matchAll(/\r\n|[\r\n\u0085\u2028\u2029]/g))
+    starts.push(match.index + match[0].length);
+  return offset => {
+    let lo = 0, hi = starts.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (starts[mid] <= offset) lo = mid;
+      else hi = mid;
+    }
+    return {line:lo + 1,column:offset - starts[lo] + 1};
+  };
+}
+
+// Resolve ownership after partial declarations and file scopes are merged.
+// Store only the diagnostic fields so a thrown error retains no syntax tree.
+function labelLocations(classes) {
+  const seen = new WeakSet();
+  for (const cls of classes) {
+    const className = [cls.namespace,cls.declaringType,cls.name].filter(Boolean).join('.');
+    for (const member of [...cls.methods,...cls.fields]) {
+      const sourcePath = member.sourcePath ?? null;
+      const pending = [[member,member.name]];
+      while (pending.length) {
+        const [node,owner] = pending.pop();
+        if (seen.has(node)) continue;
+        seen.add(node);
+        const methodName = node.kind === 'function' ? node.name : owner;
+        if (node.location) node.location = {...node.location,sourcePath,className,methodName};
+        for (const [key,value] of Object.entries(node)) {
+          if (key !== 'location' && key !== 'lexical' && value && typeof value === 'object')
+            pending.push([value,methodName]);
+        }
+      }
+    }
+  }
+}
+
+export function parse(source, symbols, retainTupleNames = false, diagnostics = false) {
   let remaining = 100000;
   const qualified = new Set();
   // Interpolation expressions get fresh tokens and contextual keywords,
@@ -22,8 +62,9 @@ export function parse(source, symbols, retainTupleNames = false) {
     try { return read(); }
     finally { asynchronous = previous; }
   }
-  function parser(text, initialDepth = 0) {
+  function parser(text, initialDepth = 0, position, base = 0) {
     const tokens = tokenize(text,symbols);
+    if (diagnostics) position ??= sourcePositions(text);
     remaining -= tokens.length - 1;
     if (remaining < 0) throw new SyntaxError('Token limit exceeded');
     // Keep dotted names from real tokens, excluding strings and comments.
@@ -125,7 +166,7 @@ export function parse(source, symbols, retainTupleNames = false) {
       const {source,format,span} = part;
       const literalStart = tokens[i - 1].index;
       try {
-        const nested = parser(source,depth + 1);
+        const nested = parser(source,depth + 1,position,base + literalStart + span.start);
         const expr = nested.expression();
         const alignment = nested.take(',') ? nested.expression() : part.alignment;
         if (nested.peek()) nested.fail('Unexpected token in interpolation');
@@ -151,6 +192,7 @@ export function parse(source, symbols, retainTupleNames = false) {
     // Late binding keeps mutually recursive grammar productions in separate modules.
     const p = {peek,take,expect,fail,enter,leave,id,identifier,type,typeArgs,mark,reset,next,parseExpression,parseInterpolation,
       withAsync,isAsync:()=>asynchronous,queryContext,inQuery:false};
+    if (diagnostics) p.location = () => position(base + tokens[i].index);
     for (const key of ['statement','parameters','methodBody','expression','args','pattern'])
       p[key] = (...args) => p[key](...args);
     for (const build of [expressions, statements, declarations]) Object.assign(p,build(p));
@@ -159,5 +201,6 @@ export function parse(source, symbols, retainTupleNames = false) {
   const unit = Array.isArray(source)
     ? compilation(source,text=>parser(text).unit())
     : parser(source).unit();
+  if (diagnostics) labelLocations(unit.classes);
   return {...unit,qualified};
 }

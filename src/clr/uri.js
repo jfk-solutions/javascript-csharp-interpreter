@@ -91,28 +91,33 @@ function parse(OriginalString,kind) {
   });
 }
 
-const Uri = Object.freeze({
-  EscapeDataString:escapeDataString,
-  IsWellFormedUriString(text,kind) {
-    if (typeof text !== 'string' || /[\s\\<>"\x60{}|^\u0000-\u001f]|%(?![\da-f]{2})/i.test(text)) return false;
+function isWellFormedUriString(text,kind) {
+  if (typeof text !== 'string' || /[\s\\<>"\x60{}|^\u0000-\u001f]|%(?![\da-f]{2})/i.test(text)) return false;
+  const value = parse(text,kind);
+  return !!value && (value.IsAbsoluteUri || (!text.includes('#') && !/^[^/?#]*:/.test(text)));
+}
+
+export function uri({tag} = {}) {
+  // TryCreate bypasses the constructor path. Tag either result so it can
+  // participate in type tests and overload resolution after an out var.
+  function create(text,kind) {
     const value = parse(text,kind);
-    return !!value && (value.IsAbsoluteUri || (!text.includes('#') && !/^[^/?#]*:/.test(text)));
-  },
-  TryCreate(text,kind,result) {
+    if (value) tag?.(value,'Uri','System.Uri');
+    return value;
+  }
+  function TryCreate(text,kind,result) {
     if (!isReference(result) || result.modifier !== 'out') throw new TypeError('Expected an out argument');
-    const value = parse(text,kind);
+    const value = create(text,kind);
     result.set(value);
     return value !== null;
-  },
-});
-
-export function uri() {
+  }
+  const Uri = Object.freeze({EscapeDataString:escapeDataString,IsWellFormedUriString:isWellFormedUriString,TryCreate});
   return {
     globals:{Uri,UriKind,UriHostNameType},
     classes:{
       Uri(text,kind = UriKind.Absolute) {
         if (text == null) exception('ArgumentNullException','Expected a URI');
-        return parse(text,kind) ?? exception('UriFormatException','Invalid URI');
+        return create(text,kind) ?? exception('UriFormatException','Invalid URI');
       },
       UriFormatException: (Message='Invalid URI')=>({Name:'UriFormatException',Message}),
     },

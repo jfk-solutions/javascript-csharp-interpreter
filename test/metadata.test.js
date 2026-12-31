@@ -93,6 +93,81 @@ test('script metadata exposes only declared fields and properties', () => {
       class Example : Parent { private string hidden; public int Count { get; set; } = 7; }`),true);
 });
 
+test('method metadata resolves exact overload signatures and snapshots parameters',()=>{
+  assert.equal(run(`
+    var type = typeof(Service);
+    try { type.GetMethod("Read"); return false; }
+    catch (AmbiguousMatchException) {}
+    MethodInfo method = type.GetMethod("Read", new Type[] { typeof(int) });
+    ParameterInfo[] args = method.GetParameters();
+    ParameterInfo value = args[0];
+    args[0] = null;
+    return type.GetMethods().Length == 2 && type.GetMethod("Absent") == null
+      && type.GetMethod("Read", Type.EmptyTypes).ReturnType == typeof(void)
+      && method.Name == "Read" && method.ReturnType == typeof(string)
+      && method.GetType() == typeof(MethodInfo) && value.GetType() == typeof(ParameterInfo)
+      && method.GetParameters()[0] == value && value.Member == method
+      && value.Position == 0 && value.Name == "id" && value.ParameterType == typeof(int)
+      && value.IsOptional && value.HasDefaultValue && value.DefaultValue == 7;
+  `,`class Service {
+    public Service() {}
+    public void Read() {}
+    public string Read(int id = 7) => "ok";
+  }`),true);
+});
+
+test('method filters honor visibility, static inheritance, overrides and by-reference signatures',()=>{
+  assert.equal(run(`
+    var type = typeof(Child);
+    var mask = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.IgnoreCase;
+    var method = type.GetMethod("fill", mask, null, new [] {typeof(int).MakeByRefType()}, null);
+    var p = method.GetParameters()[0];
+    return type.GetMethods().Length == 2 && type.GetMethods(mask).Length == 1
+      && type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly).Length == 1
+      && type.GetMethod("Start").IsVirtual && type.GetMethod("Start").DeclaringType == type
+      && type.GetMethod("Help").DeclaringType == typeof(Parent) && type.GetMethod("Help").ReflectedType == type
+      && type.GetMethod("Count", BindingFlags.Static | BindingFlags.Public | BindingFlags.FlattenHierarchy).IsStatic
+      && method.IsPrivate && p.IsOut && p.ParameterType.IsByRef && p.ParameterType.GetElementType() == typeof(int);
+  `,`class Parent {
+    public static int Count() => 5;
+    public virtual void Start() {}
+    public void Help() {}
+    private void Hide() {}
+  }
+  class Child : Parent {
+    public override void Start() {}
+    private void Fill(out int id) { id = 3; }
+  }`),true);
+});
+
+test('generic method signatures expose method and class parameters without invocation',()=>{
+  assert.equal(run(`
+    var method = typeof(Box<int>).GetMethod("Choose");
+    var t = method.GetGenericArguments()[0];
+    return method.IsGenericMethodDefinition && method.ReturnType == t
+      && t.IsGenericParameter && t.DeclaringMethod == method
+      && method.GetParameters()[0].ParameterType == typeof(int)
+      && method.GetParameters()[1].ParameterType == t;
+  `,'class Box<T> { public U Choose<U>(T key, U item) => item; }'),true);
+});
+
+test('method metadata neither calls host getters nor exposes invocation',()=>{
+  let touched = false;
+  const forged = Object.defineProperty([],0,{get(){ touched=true; return null; }});
+  const options = {globals:{External:{get Run() { touched=true; return 0; }},forged}};
+  assert.equal(run('return External.GetType().GetMethods().Length;', '', options),0);
+  assert.throws(()=>run('return typeof(Fixture).GetMethod("Run").Invoke(External, null);','', options),/Unavailable/);
+  assert.throws(()=>run('return typeof(Fixture).GetMethod("Run", new [] {External});','', options),/type descriptor/);
+  assert.throws(()=>run('return typeof(Fixture).GetMethod("Run", forged);','', options),/type descriptor/);
+  assert.equal(touched,false);
+});
+
+test('method lookup counts filtered declarations against the step budget',()=>{
+  const declarations = Array.from({length:150},(_,i)=>'private void M'+i+'() {}').join(' ');
+  assert.throws(()=>run('return typeof(Many).GetMethod("Missing");','class Many { '+declarations+' }',
+    {maxSteps:80}),/limit/i);
+});
+
 test('synthetic reflection cannot inspect host members or call matching getters', () => {
   let touched = false;
   const options = {globals:{External:{get Count() { touched = true; return 3; }}}};

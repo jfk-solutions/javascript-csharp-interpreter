@@ -20,10 +20,11 @@ import {extensions} from './extensions.js';
 import {scriptValues} from './values.js';
 import {isTuple,makeTuple,tupleField,tupleFields} from './tuples.js';
 import {conditions} from './conditions.js';
+import {dispatchTable} from './dispatch.js';
 
 export function instantiate(unit,className,options,extra) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
-  const {root,lookupType:definition,namespace,namespaceMember,nested,declaring,expand,imports,fullName} = names(unit);
+  const {root,lookupType:definition,namespace,namespaceMember,namespacePath,nested,declaring,expand,imports,fullName} = names(unit);
   const generic = generics(tick,declaring);
   const lookupType = (name,owner)=>generic.close(definition(name,owner),name && expand(name,owner),owner);
   const entry = root(className);
@@ -119,7 +120,8 @@ export function instantiate(unit,className,options,extra) {
   const {copyValue,structKey,clone,valueEquals} = scriptValues(objects,lookupType,coerce,tick);
   const execution = {tick,run,resume,capture,copyValue,structKey,valueEquals,running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
-    assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,
+    assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,httpTransport:options.httpTransport,
+    networkInterfaces:options.networkInterfaces,
     registerSleep:options.cooperativeSleep ? (thread,delay)=>{
       sleepCall = host.bind(thread.Sleep,thread);
       wait = delay;
@@ -150,7 +152,7 @@ export function instantiate(unit,className,options,extra) {
     const apply = userConversion?.(value,type,'implicit',false,sourceType);
     return apply ? apply() : copyValue(local ? clr.convert(value,type) ?? value : value,sourceType);
   }
-  const p = {...execution,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,userConversion,callback,
+  const p = {...execution,diagnostics:options.diagnostics,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,userConversion,callback,
     defaultValue,format:clr.format,deconstruct:clr.deconstruct,clone,call,operator,statement:(...args)=>statement(...args)};
   p.scriptType = value=>objects.get(value)?.chain[0];
   p.suspended = result=>suspensions.has(result);
@@ -186,6 +188,7 @@ export function instantiate(unit,className,options,extra) {
     if (closed && satisfiesConstraints(closed,owner,lookupType,tick)) return closed;
   }
   p.resolveMethod = resolveMethod;
+  const dispatch = dispatchTable(p,lookupType);
   const extension = extensions(unit.classes,p,callback,(selection,result)=>
     run(()=>execute(staticObject(selection.owner),selection,result)),fullName,imports);
   p.hasLogicalOperator = (value,op,hint,owner)=>
@@ -196,23 +199,26 @@ export function instantiate(unit,className,options,extra) {
     declaredOperator(op,checked,false,[a,b],[left,right]) ?? extension.operator(op,checked,[a,b],[left,right],scope);
   p.unaryOperator = (op,checked,value,type,scope)=>
     declaredOperator(op,checked,false,[value],[type]) ?? extension.operator(op,checked,[value],[type],scope);
-  function invoke(receiver,methods,args,names,context = {}) {
+  function invoke(receiver,methods,args,names,context = {},declaring) {
     return run(()=>{
-      const owner = p.scriptType(receiver);
+      const owner = declaring ?? p.scriptType(receiver);
       methods = methods.map(m=>resolveMethod(m,args,names,context.types,owner)).filter(Boolean);
-      return execute(receiver,select(methods,args,names,isType,p.scriptType),context);
+      const selection = select(methods,args,names,isType,p.scriptType);
+      selection.owner = owner;
+      return execute(receiver,selection,context);
     });
   }
   function execute(receiver,selection,context) {
     const {method} = selection;
-    context.type = method.result;
+    context.type = selection.returnType ?? method.result;
     const frame = scope(null,receiver);
     if (context.requestReference) {
       if (!method.refReturn || method.readonlyReturn && !context.readonly)
         throw new TypeError('Expected a writable ref return');
       frame.referenceResult = context;
     }
-    frame.owner = method.lexical;
+    frame.declaring = selection.owner ?? p.scriptType(receiver);
+    frame.owner = method.lexical ?? frame.declaring;
     frame.result = method.result;
     bind(frame,selection,evaluate,local);
     const previous = currentMethod;
@@ -265,20 +271,30 @@ export function instantiate(unit,className,options,extra) {
     callbacks.set(fn,dispatch);
     return fn;
   }
-  function methodGroup(info,key,methods) {
+  function methodGroup(info,levels) {
+    const methods = levels[0].methods;
+    const key = methods[0];
     if (!info.methods.has(key)) {
-      const dispatch = (args,names,context)=>invoke(info.receiver,methods,args,names,context);
+      const callGroup = (args,names,context={})=>run(()=>{
+        const selected = dispatch.selectMethod(info,levels,args,names,context.types);
+        const receiver = info.static ? staticObject(selected.owner) : info.receiver;
+        return execute(receiver,selected,context);
+      });
       const arity = methods[0].params.length;
-      info.methods.set(key,callback(dispatch,methods.every(m=>m.params.length === arity) ? arity : undefined));
+      info.methods.set(key,callback(callGroup,methods.every(m=>m.params.length === arity) ? arity : undefined));
     }
     return read(info.methods.get(key));
   }
-  function scriptMember(info,key,indices) {
-    for (const type of info.chain) {
-      if (info.static && type !== info.chain[0])
-        return scriptMember(objects.get(staticObject(type)),key,indices);
-      const field = type.fields.find(f=>f.name === key && !!f.static === info.static);
-      if (field) {
+  function scriptMember(info,key,indices,context) {
+    const levels = [];
+    const visible = dispatch.visible(info,context);
+    for (const type of visible) {
+      const declared = dispatch.field(type,key,info.static,indices);
+      if (declared) {
+        if (levels.length) break;
+        if (info.static && type!==info.chain[0])
+          return scriptMember(objects.get(staticObject(type)),key,indices);
+        const {member:field,owner} = dispatch.implementation(info,type,declared,'fields');
         const storage = info.fields.get(field);
         if (field.refReturn && !field.property) {
           if (field.readonly && !info.initializing)
@@ -290,7 +306,8 @@ export function instantiate(unit,className,options,extra) {
         function accessor(body,value,referenceResult) {
           const frame = scope(null,info.receiver);
           frame.referenceResult = referenceResult;
-          frame.owner = field.lexical;
+          frame.declaring = owner;
+          frame.owner = field.lexical ?? owner;
           field.params?.forEach((param,i)=>local(frame,param,indices?.[i],field.parameters?.[i]?.type));
           if (body === field.set || body === field.add || body === field.remove)
             local(frame,'value',value,field.type);
@@ -312,15 +329,22 @@ export function instantiate(unit,className,options,extra) {
           get:field.get ? ()=>accessor(field.get) : ()=>copyValue(storage.get(),field.type),
           set:field.set ? v=>accessor(field.set,v) : field.readonly && !info.initializing ? undefined : storage.set};
       }
-      const methods = type.methods.filter(m=>m.name === key && !!m.static === info.static && m.body);
-      if (methods.length) return methodGroup(info,key,methods);
+      const methods = type.methods.filter(m=>!m.explicitInterface && m.name === key && !!m.static === info.static &&
+        (m.body || type.kind==='interface' || m.modifiers?.includes('abstract')));
+      if (methods.length) levels.push({owner:type,methods});
     }
-    if (!info.static) return scriptMember(objects.get(staticObject(info.chain[0])),key,indices);
+    if (levels.length) return methodGroup(info,levels);
+    if (!info.static) return scriptMember(objects.get(staticObject(visible[0])),key,indices);
   }
 
   function member(target,key,context = {}) {
     if (context.index && target instanceof Map)
       return {get:()=>target.get(key),set:v=>target.set(key,v)};
+    // Registered CLR indexers receive data keys, never JS property names.
+    if (context.index && !context.indices) {
+      const ref = clr.index(target,key);
+      if (ref) return ref;
+    }
     if (!['string','number'].includes(typeof key) || blocked.has(key))
       throw new Error('Unavailable member');
     if (isTuple(target) && typeof key === 'string') {
@@ -332,6 +356,8 @@ export function instantiate(unit,className,options,extra) {
     if (namespace) {
       const child = namespaceMember(namespace,key,context.types,context.owner);
       if (child) return namespaceRef(generic.specialize(child,context.types));
+      const libraryNamespace = clr.namespace(namespacePath(namespace));
+      if (libraryNamespace && own(libraryNamespace,key)) return read(libraryNamespace[key]);
     }
     const info = objects.get(target);
     if (context.index && (Array.isArray(target) || typeof target === 'string')) {
@@ -339,7 +365,7 @@ export function instantiate(unit,className,options,extra) {
       if (typeof target === 'string') return read(target[key]);
     }
     if (info) {
-      const ref = context.index ? scriptMember(info,'this',context.indices ?? [key]) : scriptMember(info,key);
+      const ref = context.index ? scriptMember(info,'this',context.indices ?? [key],context) : scriptMember(info,key,undefined,context);
       if (ref) return ref;
       if (info.static) {
         const child = nested(info.chain[0],key,context.types);
@@ -382,16 +408,18 @@ export function instantiate(unit,className,options,extra) {
       return member(target,key,{...context,types:node.typeArgs});
     }
     if (node.kind !== 'name' || blocked.has(key)) throw new Error('Unavailable member: ' + key);
-    if (node.receiver && key === 'this') return read(locals.receiver);
+    if (node.receiver && key === 'this') return {get:()=>locals.receiver,type:locals.declaring && fullName(locals.declaring)};
     for (let frame=locals;frame;frame=frame.parent)
       if (frame.bindings.has(key)) return frame.bindings.get(key);
     const info = objects.get(locals.receiver);
     if (info && node.receiver && key === 'base' && info.chain.length > 1) {
       const base = Object.create(null);
-      objects.set(base,{...info,chain:info.chain.slice(1),methods:new Map()});
+      const start = Math.max(0,info.chain.indexOf(locals.declaring))+1;
+      if (start>=info.chain.length) throw new Error('Missing base type');
+      objects.set(base,{...info,chain:info.chain.slice(start),methods:new Map(),nonVirtual:true});
       return read(base);
     }
-    const ref = info && scriptMember(info,key);
+    const ref = info && scriptMember(info,key,undefined,locals);
     if (ref) return ref;
     for (let outer=info?.chain[0].enclosing; outer; outer=outer.enclosing) {
       const parentRef = scriptMember(objects.get(staticObject(outer)),key);
@@ -462,11 +490,13 @@ export function instantiate(unit,className,options,extra) {
     const cls = info.chain[level];
     if (!cls) return;
     const frame = scope(null,info.receiver);
+    frame.declaring = cls;
+    frame.owner = cls;
     const ctors = cls.methods.filter(m=>m.name === cls.name && !!m.static === info.static);
     let ctor;
     if (ctors.length) {
       const selection = select(ctors,args,names,isType,p.scriptType);
-      frame.owner = selection.method.lexical;
+      frame.owner = selection.method.lexical ?? cls;
       bind(frame,selection,evaluate,local);
       ctor = selection.method;
     } else if (args.length) throw new Error('Wrong constructor argument count');
@@ -551,7 +581,7 @@ export function instantiate(unit,className,options,extra) {
         const allowed = group.filter(method=>allow(method,owner)===true);
         if (!allowed.length) throw new Error('No approved overload: '+name);
         if (disposed) throw new Error('Instance disposed');
-        return invoke(isStatic ? staticObject(type) : instance,allowed,args);
+        return invoke(isStatic ? staticObject(type) : instance,allowed,args,undefined,undefined,type);
       }
     }
     throw new Error('Unknown method: '+name);

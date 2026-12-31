@@ -410,6 +410,109 @@ test('target typed collections, nested conditionals and nullable array element t
   assert.equal(f.pattern.name,'List<int?>?[]');
 });
 
+test('collection conditionals can continue with members, indexing, operators or a switch', () => {
+  const methods = parse(`class C {
+    object A() => flag ? [1][0] : other;
+    object B() => flag ? [1].Select<int,int>(x => x) : [];
+    object Cc() => flag ? [] ?? value as int?[] : [];
+    object D() => outer ? flag ? [1] switch { _ => [2] } : [] : [3];
+    object E() => outer ? rows?[0] ?? fallback : [3];
+    object F() => outer ? rows?[0].Select<int,int>(x => x) : [3];
+  }`).classes[0].methods.map(m => m.body.expr);
+  for (const expr of methods) assert.equal(expr.kind,'conditional');
+  const [a,b,c,d,e,f] = methods;
+  assert.equal(a.yes.target.kind,'array');
+  assert.equal(a.yes.optional,false);
+  assert.equal(b.yes.callee.target.kind,'array');
+  assert.deepEqual(b.yes.types,['int','int']);
+  assert.equal(c.yes.left.kind,'array');
+  assert.equal(c.yes.right.name,'int?[]');
+  assert.equal(d.yes.yes.arg.kind,'array');
+  assert.equal(e.yes.left.optional,true);
+  assert.equal(f.yes.callee.target.optional,true);
+  // Keep the existing guard syntax when a case label supplies the final colon.
+  const [guard] = parse(`class C {
+    void Check(object value) {
+      switch (value) {
+        case int[] xs when xs?[0] == 1: break;
+        case bool b when b ? [1] is int[] : false: break;
+      }
+    }
+  }`).classes[0].methods[0].body.items;
+  assert.equal(guard.sections[0].labels[0].guard.left.optional,true);
+  assert.equal(guard.sections[1].labels[0].guard.yes.arg.kind,'array');
+});
+
+test('is and as distinguish nullable types from conditional collection and unary operands', () => {
+  const [a,b,c,d,e,f] = parse(`class C {
+    int[] A(object x) => x is int ? [] : [1];
+    int[] B(object x) => x is int?[] ? [] : [1];
+    int[] Cc(object x) => x is (int a, int b) ? [] : [1];
+    object D() => x as T?[] ? -y : z;
+    object E() => x as T ? typeof(T) : null;
+    object F() => x as T ? *p : y;
+  }`).classes[0].methods.map(m => m.body.expr);
+  assert.equal(a.test.pattern.name,'int');
+  assert.equal(a.yes.kind,'array');
+  assert.equal(b.test.pattern.name,'int?[]');
+  assert.equal(c.test.pattern.kind,'positional');
+  assert.equal(d.test.name,'T?[]');
+  assert.equal(d.yes.op,'-');
+  assert.equal(e.yes.kind,'typeof');
+  assert.equal(f.yes.op,'*');
+});
+
+test('casts distinguish contextual names, tuples and generic operands from grouped values', () => {
+  const [a,b,c,d,e,f,g,h,i,j,k] = parse(`class C {
+    object A() => ((A a, B b))[item];
+    object B() => (global::Value)-n;
+    object Cc() => (@int)-n;
+    object D() => (nint)-n;
+    object E() => (F<int>)-n;
+    object Ff() => (F<int>)[1];
+    object G() => (T)unsafe(x);
+    object H() => (System.Func<int>)delegate { return 1; };
+    object I() => (rows)[0];
+    object J() => (global::Value<int>)++n;
+    object K() => (D)static async delegate { await Work(); };
+  }`).classes[0].methods.map(m => m.body.expr);
+  assert.equal(a.name,'(A,B)');
+  assert.equal(a.arg.kind,'array');
+  assert.equal(b.arg.op,'-');
+  for (const expr of [c,d,e]) assert.equal(expr.op,'-');
+  assert.deepEqual(e.left.typeArgs,['int']);
+  assert.equal(f.arg.kind,'array');
+  assert.equal(g.arg.op,'unsafe');
+  assert.equal(h.arg.kind,'lambda');
+  assert.equal(i.kind,'index');
+  assert.equal(j.arg.op,'++');
+  assert.equal(k.arg.static,true);
+  assert.equal(k.arg.async,true);
+});
+
+test('generic argument lists and open ranges can precede more expression operators', () => {
+  const [a,b,c,d,e,f,g,h] = parse(`class C {
+    object A() => F<int>!();
+    object B() => F<T>[0];
+    object Cc() => F<T[]> + y;
+    object D() => F<A,B?> + y;
+    object E() => a < b > -c;
+    object Ff() => flag ? 1.. : ..;
+    object G() => 1.. switch { _ => 2 };
+    object H() => 1.. == value;
+  }`).classes[0].methods.map(m => m.body.expr);
+  assert.deepEqual(a.types,['int']);
+  assert.deepEqual(b.target.typeArgs,['T']);
+  assert.deepEqual(c.left.typeArgs,['T[]']);
+  assert.deepEqual(d.left.typeArgs,['A','B?']);
+  assert.equal(e.op,'>');
+  assert.equal(e.left.op,'<');
+  assert.equal(f.yes.right,null);
+  assert.equal(f.no.left,null);
+  assert.equal(g.arg.kind,'range');
+  assert.equal(h.left.right,null);
+});
+
 test('a conditional lambda branch is distinct from an explicitly nullable result', () => {
   const [cls] = parse(`class C {
     static System.Func<string?> F = string? () => null;

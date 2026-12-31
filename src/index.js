@@ -1,4 +1,5 @@
 import { parse } from './parser.js';
+import { captureNetworkInterfaces } from './clr/network-profile.js';
 import { captureEnvironment, loadNamespaces } from './clr/index.js';
 import { instantiate } from './runtime/instance.js';
 import { markCooperative } from './runtime/cooperative.js';
@@ -18,7 +19,12 @@ function limit(n, fallback) {
 
 export class CSharpInterpreter {
   constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
-    hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap() } = {}) {
+    hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
+    diagnostics = false, httpTransport, networkInterfaces } = {}) {
+    this.networkInterfaces = captureNetworkInterfaces(networkInterfaces);
+    if (httpTransport !== undefined && typeof httpTransport !== 'function') throw new TypeError('Expected an HTTP transport callback');
+    this.httpTransport = httpTransport;
+    this.diagnostics = diagnostics === true;
     this.hostScalarTypes = hostScalarTypes;
     this.hostTypes = hostTypes;
     this.hostConversions = hostConversions;
@@ -39,15 +45,15 @@ export class CSharpInterpreter {
   }
 
   parse(source) {
-    return parse(source,this.symbols);
+    return parse(source,this.symbols,false,this.diagnostics);
   }
 
   create(source, className) {
-    return instantiate(parse(source,this.symbols,true), className, this, []);
+    return instantiate(parse(source,this.symbols,true,this.diagnostics), className, this, []);
   }
 
   async createAsync(source, className) {
-    const unit = parse(source,this.symbols,true);
+    const unit = parse(source,this.symbols,true,this.diagnostics);
     const modules = await loadNamespaces(unit);
     if (this.cooperativeSleep && modules.some(([name])=>name==='System.Threading')) markCooperative(unit);
     return instantiate(unit, className, this, modules);
