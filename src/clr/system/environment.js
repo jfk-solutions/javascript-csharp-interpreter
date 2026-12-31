@@ -3,6 +3,40 @@ import { Thrown,makeException } from '../../runtime/errors.js';
 
 export const EnvironmentVariableTarget = Object.freeze({Process:0,User:1,Machine:2});
 
+const SpecialFolder = Object.freeze({
+  Desktop:0, Programs:2, MyDocuments:5, Personal:5, Favorites:6, Startup:7, Recent:8,
+  SendTo:9, StartMenu:11, MyMusic:13, MyVideos:14, DesktopDirectory:16, MyComputer:17,
+  NetworkShortcuts:19, Fonts:20, Templates:21, CommonStartMenu:22, CommonPrograms:23,
+  CommonStartup:24, CommonDesktopDirectory:25, ApplicationData:26, PrinterShortcuts:27,
+  LocalApplicationData:28, InternetCache:32, Cookies:33, History:34, CommonApplicationData:35,
+  Windows:36, System:37, ProgramFiles:38, MyPictures:39, UserProfile:40, SystemX86:41,
+  ProgramFilesX86:42, CommonProgramFiles:43, CommonProgramFilesX86:44, CommonTemplates:45,
+  CommonDocuments:46, CommonAdminTools:47, AdminTools:48, CommonMusic:53, CommonPictures:54,
+  CommonVideos:55, Resources:56, LocalizedResources:57, CommonOemLinks:58, CDBurning:59
+});
+const SpecialFolderOption = Object.freeze({None:0,DoNotVerify:16384,Create:32768});
+const folderIds = new Set(Object.values(SpecialFolder));
+
+function folderReader(source) {
+  if (!source || typeof source !== 'object' || Array.isArray(source))
+    throw new TypeError('Expected environment.specialFolders to be a string dictionary');
+  const paths = new Map();
+  for (const key of Object.keys(source)) {
+    const path = Object.getOwnPropertyDescriptor(source,key)?.value;
+    if (!Object.hasOwn(SpecialFolder,key) || typeof path !== 'string' || path.length > 1048576 ||
+        path.includes('\0') || paths.has(SpecialFolder[key]) && paths.get(SpecialFolder[key]) !== path)
+      throw new TypeError('Invalid entry in environment.specialFolders');
+    paths.set(SpecialFolder[key],path);
+  }
+  return (folder,option = SpecialFolderOption.None) => {
+    if (!folderIds.has(folder) || !Object.values(SpecialFolderOption).includes(option))
+      throw new Thrown(makeException('ArgumentException','Invalid special folder or option'));
+    if (option === SpecialFolderOption.Create)
+      throw new Thrown(makeException('PlatformNotSupportedException','Folder creation is unavailable'));
+    return paths.get(folder) ?? '';
+  };
+}
+
 function variableReader(source,windows) {
   if (!source || typeof source!=='object' || Array.isArray(source))
     throw new TypeError('Expected environment.variables to be a string dictionary');
@@ -68,6 +102,8 @@ export function captureEnvironment(options = {}) {
     throw new TypeError('Expected a PlatformID name for environment.platform');
   const newLine = platform !== undefined && PlatformID[platform] <= PlatformID.WinCE ? '\r\n' : '\n';
   const result = {machineName,platform,newLine,processorCount:processorCount ?? 1,tickCount64};
+  if (Object.hasOwn(options,'specialFolders') && options.specialFolders !== undefined)
+    result.readFolder = folderReader(options.specialFolders);
   if (Object.hasOwn(options,'variables') && options.variables!==undefined)
     result.readVariable = variableReader(options.variables,newLine==='\r\n');
   for (const key of ['osPlatform','osDescription','osArchitecture','processArchitecture','frameworkDescription','runtimeIdentifier']) {
@@ -83,10 +119,12 @@ export function captureEnvironment(options = {}) {
   return Object.freeze(result);
 }
 
-export function environmentMembers({ machineName, platform, newLine, processorCount, tickCount64, readVariable }) {
+export function environmentMembers({ machineName, platform, newLine, processorCount, tickCount64, readVariable, readFolder }) {
   const osVersion = platform === undefined ? undefined : Object.freeze({ Platform: PlatformID[platform] });
   return Object.freeze({
     NewLine: newLine,
+    SpecialFolder, SpecialFolderOption,
+    ...(readFolder && {GetFolderPath:readFolder}),
     ...(readVariable && {GetEnvironmentVariable:readVariable}),
     ProcessorCount: processorCount,
     get TickCount64() { return tickCount64(); },

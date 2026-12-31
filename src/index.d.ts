@@ -151,6 +151,8 @@ export interface InterpreterOptions {
     tickCount64?: () => number | bigint;
     /** Explicit virtual process variables. No host variables are inherited. */
     variables?: Readonly<Record<string, string>>;
+    /** Virtual labels keyed by Environment.SpecialFolder names. No filesystem access. */
+    specialFolders?: Readonly<Record<string, string>>;
     /** Windows platforms use CRLF. Unspecified and other platforms use LF. */
     platform?: 'Win32S' | 'Win32Windows' | 'Win32NT' | 'WinCE' | 'Unix' | 'Xbox' | 'MacOSX' | 'Other';
   };

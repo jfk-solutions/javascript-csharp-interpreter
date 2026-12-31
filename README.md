@@ -363,6 +363,8 @@ Core types also include `Version` and `Uri`. URI parsing uses the JavaScript URL
 
 `DateTime` and `TimeSpan` preserve 100 ns ticks. The interpreter associates sub-millisecond digits with the original JavaScript `Date` object. Copying that object in host code loses these extra digits. Pass the original object or its tick count when you need the full precision.
 
+Pass `environment: { specialFolders: { LocalApplicationData: '/virtual/local' } }` to enable `Environment.GetFolderPath`. The interpreter returns the supplied string or an empty string for an unmapped folder. It never checks the filesystem. The `Create` option throws `PlatformNotSupportedException`.
+
 ### Supply a virtual HTTP service
 
 `HttpClient` has no default transport. This example handles one route entirely in memory.

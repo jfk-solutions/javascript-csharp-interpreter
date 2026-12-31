@@ -2,6 +2,34 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('virtual special folders are snapshots with aliases and no create capability',()=>{
+  const source = `using System; class App {
+    string Local() => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    string Docs() => Environment.GetFolderPath(Environment.SpecialFolder.Personal,
+      Environment.SpecialFolderOption.DoNotVerify);
+    string Other() => Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+    bool Create() {
+      try { Environment.GetFolderPath(Environment.SpecialFolder.Desktop,Environment.SpecialFolderOption.Create); }
+      catch (PlatformNotSupportedException) { return false; }
+      return true;
+    }
+  }`;
+  const specialFolders = Object.assign(Object.create({ProgramFiles:'hidden'}),{
+    LocalApplicationData:'/virtual/local',MyDocuments:'/virtual/docs'
+  });
+  const engine = new CSharpInterpreter({environment:{specialFolders}});
+  specialFolders.LocalApplicationData = 'changed';
+  const script = engine.create(source);
+  assert.equal(script.invoke('Local'),'/virtual/local');
+  assert.equal(script.invoke('Docs'),'/virtual/docs');
+  assert.equal(script.invoke('Other'),'');
+  assert.equal(script.invoke('Create'),false);
+  assert.throws(()=>new CSharpInterpreter().create(source).invoke('Local'),/GetFolderPath/);
+  for (const invalid of [{get Desktop(){throw Error('getter called');}}, {constructor:'x'},
+      {Personal:'a',MyDocuments:'b'}, {Desktop:'a\0b'}])
+    assert.throws(()=>new CSharpInterpreter({environment:{specialFolders:invalid}}),/Invalid entry/);
+});
+
 test('virtual process variables are opt-in snapshots and never inherit machine values',()=>{
   const source = `using System; class App {
     string Read(string key) => Environment.GetEnvironmentVariable(key);
