@@ -4,6 +4,18 @@ import { CSharpInterpreter } from '../src/index.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
 
+test('synchronous bodies can use await as an identifier, including nested lambdas and interpolation', () => {
+  assert.equal(run(`
+    class Test {
+      int await(int x) => x + 1;
+      string Run() {
+        int F(int await) { await++; return await; }
+        Func<int,int> increment = await => await + 1;
+        return $"{await(1)} {F(2)} {increment(3)}";
+      }
+    }`),'2 3 4');
+});
+
 test('type checks preserve arity, enclosing arguments and namespace identity', () => {
   assert.equal(run(`
     class Box {}

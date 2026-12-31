@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using System.Text.Json;
 
 // Only syntax trees are constructed. No references are bound and the inputs
 // are never compiled, loaded as assemblies or executed.
@@ -13,6 +14,27 @@ var concrete = syntaxAssembly.ExportedTypes
 var seen = new HashSet<Type>();
 var kinds = new HashSet<SyntaxKind>();
 var failed = false;
+// Exercise contextual names inside several unrelated productions. Keep these
+// separate from the hand-authored fixture inventory and its node counts.
+using var matrix = JsonDocument.Parse(File.ReadAllText("test/syntax/contextual.json"));
+var root = matrix.RootElement;
+int cases = 0;
+foreach (var group in root.GetProperty("groups").EnumerateArray())
+foreach (var context in group.GetProperty("contexts").EnumerateArray())
+foreach (var word in root.GetProperty("words").GetString()!.Split(' '))
+{
+    var escape = group.GetProperty("escape").EnumerateArray().Any(e => e.GetString() == word);
+    var code = context.GetString()!.Replace("$", escape ? "@" + word : word);
+    var tree = CSharpSyntaxTree.ParseText(code, options);
+    var error = tree.GetDiagnostics().FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error);
+    if (error is not null)
+    {
+        Console.Error.WriteLine($"{error} in {code}");
+        failed = true;
+    }
+    cases++;
+}
+Console.WriteLine($"Checked {cases} contextual identifier cases.");
 var files = Directory.EnumerateFiles("test/syntax")
     .Where(file => Path.GetExtension(file) is ".cs" or ".csx").Order().ToArray();
 if (files.Length == 0) throw new InvalidOperationException("No syntax fixtures found");

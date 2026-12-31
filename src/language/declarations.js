@@ -31,16 +31,22 @@ export function declarations(p) {
     return result;
   }
 
-  function prefix() {
+  function prefix(owner) {
     const flags = new Set();
     flags.attributes = attributes();
     while (modifiers.has(peek())) {
       // Contextual keywords can also be the member's type, e.g. "async x;".
-      if (['async','scoped','safe'].includes(peek()) && (['.', '::', '<', '[', '?', '*'].includes(peek(1)) ||
+      if (['async','scoped','safe','partial','file','closed','required'].includes(peek()) &&
+          !startsDeclarationAfterModifier(owner) && (['.', '::', '<', '[', '?', '*'].includes(peek(1)) ||
           (p.identifier(peek(1)) && [';', '=', ',', '(', '=>', '{'].includes(peek(2))))) break;
       flags.add(next());
     }
     return flags;
+  }
+
+  function startsDeclarationAfterModifier(owner) {
+    return kinds.has(peek(1)) ||
+      (peek() === 'partial' && peek(1) === owner && peek(2) === '(');
   }
 
   function metadata(flags) {
@@ -271,7 +277,7 @@ export function declarations(p) {
   }
 
   function member(cls) {
-    const flags = prefix();
+    const flags = prefix(cls.name);
     if (startsType()) return declaration(cls.namespace, flags, cls);
     if (peek() === 'extension' && ['(', '<'].includes(peek(1))) return extensionBlock(cls);
     const event = take('event');
@@ -312,7 +318,7 @@ export function declarations(p) {
       constraints();
       if ((cls.kind === 'interface' || flags.has('abstract') || flags.has('extern') || flags.has('partial')) && take(';'))
         method.body = null;
-      else method.body = methodBody(result);
+      else method.body = p.withAsync(flags.has('async'),()=>methodBody(result));
       if (method.body && flags.has('async')) method.body.async = true;
       cls.methods.push(method);
       return;
@@ -422,7 +428,7 @@ export function declarations(p) {
         assemblyAttributes.push(...attributes(true));
       } else {
         const start = mark(), flags = prefix();
-        if (startsType()) declaration(namespace,flags);
+        if (startsType()) p.withAsync(false,()=>declaration(namespace,flags));
         else if (root && !namespace && !classes.length) {
           reset(start);
           topLevel.push(p.statement());

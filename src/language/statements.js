@@ -128,7 +128,7 @@ export function statements(p) {
   // A qualified name or a generic invocation may look like a type.
   // Speculate only up to the declarator, never through an initializer/body.
   function declaration(allowFunction = false) {
-    if (peek() === 'await' || (!identifier() && !['(', '[', 'static', 'const', 'delegate','ref','unsafe'].includes(peek()))) return null;
+    if ((peek() === 'await' && p.isAsync()) || (!identifier() && !['(', '[', 'static', 'const', 'delegate','ref','unsafe'].includes(peek()))) return null;
     const start = mark();
     if (followsTuple('=') || (peek() === 'var' && peek(1) === '(')) {
       const inferred = take('var'), steps = [];
@@ -159,7 +159,8 @@ export function statements(p) {
     if (allowFunction && peek() === '(') {
       const signature = parameters();
       p.constraints();
-      const body = modifiers.includes('extern') && take(';') ? null : methodBody(result);
+      const body = modifiers.includes('extern') && take(';') ? null :
+        p.withAsync(modifiers.includes('async'),()=>methodBody(result));
       if (body && modifiers.includes('async')) body.async = true;
       return {kind:'function',name,result,generic,attributes,modifiers,...signature,body,modifier};
     }

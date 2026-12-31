@@ -182,6 +182,8 @@ The [C# 15 fixture suite](test/syntax) checks parser acceptance and selected syn
 
 Closed script types such as `Box<int>` and `Box<string>` have separate static storage. Generic methods support explicit arguments and inference from common primitive, array and constructed types.
 
+The same syntax command checks a separate [contextual keyword matrix](test/syntax/contextual.json) with both parsers. It places 49 identifiers in 14 positions, including pattern variables, method calls and local declarations. The matrix uses the `@` prefix where the surrounding grammar requires an escaped identifier.
+
 Set `environment: { machineName: 'demo', platform: 'Unix' }` in the interpreter options to supply virtual values for `Environment.MachineName` and `Environment.OSVersion.Platform`. Reading either value without its corresponding option throws. The interpreter never queries the operating system. Windows platform names select CRLF for `Environment.NewLine`, `Console.WriteLine` and `StringBuilder.AppendLine`. The default is LF.
 
 The [parser](src/language) and [evaluator](src/runtime) implement a growing subset of modern C#. Parsing a construct does not guarantee full execution semantics or access to the APIs it references.

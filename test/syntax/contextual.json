@@ -1,0 +1,52 @@
+{
+  "words": "add alias allows and ascending args async await by closed descending dynamic equals extension field file from get global group init into join let managed nameof nint not notnull nuint on or orderby partial record remove required safe scoped select set unmanaged value var when where with yield union",
+  "groups": [
+    {
+      "escape": [],
+      "contexts": [
+        "class App { int $ = 3; int Read() => $; }",
+        "class App { int $(int n) => n; int Read()=>$(1); }",
+        "class App { int Read(int $) { return $ + 1; } }",
+        "class App { int Read() { int $ = 0; $++; return $; } }",
+        "class App { int Read() { int $ = 0; return F($); } int F(int x)=>x; }",
+        "class App { int Read() { int $ = 0; return F($: $); } int F(int $)=>$; }",
+        "class App { object Read(object o) => o is int $ ? $ : null; }",
+        "class App { object Read() { System.Func<int,int> f = $ => $ + 1; return f; } }",
+        "class App { object Read() { int $ = 0; return new { $ }; } }",
+        "class App { object Read() { foreach(var $ in new int[1]) return $; return null; } }",
+        "class App { object Read() { int $ = 0; return ($, $); } }"
+      ]
+    },
+    {
+      "escape": [
+        "when"
+      ],
+      "contexts": [
+        "class App { object Read(object o) => o switch { int $ => $, _ => null }; }"
+      ]
+    },
+    {
+      "escape": [
+        "extension",
+        "record",
+        "union",
+        "closed",
+        "file",
+        "required"
+      ],
+      "contexts": [
+        "class $ {} class App { $ x; $ Read()=>new $(); }"
+      ]
+    },
+    {
+      "escape": [
+        "extension",
+        "record",
+        "union"
+      ],
+      "contexts": [
+        "class $ {} class App { $ Read($ v){ $ x = v; return x; } }"
+      ]
+    }
+  ]
+}

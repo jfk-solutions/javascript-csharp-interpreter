@@ -6,6 +6,17 @@ import { parse } from '@jfk-solutions/javascript-csharp-interpreter/parser';
 const directory = new URL('./syntax/',import.meta.url);
 const files = (await readdir(directory)).filter(file=>/\.csx?$/.test(file)).sort();
 
+test('contextual words in declarations, patterns and expressions', async ()=>{
+  const {words,groups} = JSON.parse(await readFile(new URL('contextual.json',directory),'utf8'));
+  for (const {contexts,escape} of groups) for (const context of contexts) for (const word of words.split(' ')) {
+    const source = context.replaceAll('$',escape.includes(word) ? '@'+word : word);
+    const app = parse(source).classes.find(c=>c.name === 'App');
+    assert.ok(app?.methods.some(m=>m.name === 'Read'),source);
+    if (source.startsWith('class App { int '+word+'('))
+      assert.equal(app.methods[1].body.expr.kind,'call',source);
+  }
+});
+
 // Roslyn inventories the source grammar. The interpreter lowers some forms,
 // e.g. queries and extension members, into ordinary calls and methods.
 // Check the resulting declarations and representative nodes independently.

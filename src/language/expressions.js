@@ -221,7 +221,7 @@ export function expressions(p) {
         peek(1) === '=>' || identifier() && ['(', '<', '[', '.', '?', '::'].includes(peek(1)))) {
       const head = attempt(lambdaHead);
       if (head) {
-        head.body = peek() === '{' ? p.statement() : {kind:'return', expr:expression()};
+        head.body = p.withAsync(head.async,()=>peek() === '{' ? p.statement() : {kind:'return', expr:expression()});
         if (head.async) head.body.async = true;
         return head;
       }
@@ -287,7 +287,7 @@ export function expressions(p) {
       expect(')');
       return {kind:'unary', op:t, arg};
     }
-    if (t === 'await' && (operators.has(peek(1)) || [';',')',']','}',',',':','.','?.','['].includes(peek(1))))
+    if (t === 'await' && !p.isAsync())
       return {kind:'name',name:id()};
     if (['!', '~', '+', '-', '++', '--', '^', 'await', 'ref', '&', '*'].includes(t))
       return {kind:'unary', op:next(), arg:expression(16)};
