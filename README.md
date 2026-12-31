@@ -312,7 +312,32 @@ var formula = Expression.Lambda<Func<int, int>>(sum, x);
 Console.WriteLine(formula.Compile()(4)); // 14
 ```
 
-The [factory examples](test/parity/TreeFactories.cs) and [operator examples](test/parity/TreeOperators.cs) cover binding, invocation, arithmetic, conversions, conditions and one-dimensional arrays. The runtime validates node identity and translates supported operations to interpreter instructions. Captured locals appear as symbolic closure members when inspected. The delegate reads their live values. Closure names and constant folding can differ from Roslyn. Rewriting with `ExpressionVisitor` and query-provider translation remain outside this subset.
+The [factory examples](test/parity/TreeFactories.cs), [operators](test/parity/TreeOperators.cs) and [blocks](test/parity/TreeBlocks.cs) show how to build a tree with local variables, assignments and conditional branches. `Compile()` translates supported factory nodes into interpreter instructions. The delegate runs under the same execution limits. It generates no JavaScript or native code.
+
+Use an [ExpressionVisitor](test/parity/TreeVisitors.cs) to change part of a formula. Unchanged branches keep their identity. Both delegates below read the current value of the captured fee.
+
+```csharp
+using System;
+using System.Linq.Expressions;
+
+int fee = 2;
+Expression<Func<int, int>> price = hours => hours * 3 + fee;
+var revised = (Expression<Func<int, int>>)new ChangeRate().Visit(price);
+var before = price.Compile();
+var after = revised.Compile();
+fee = 4;
+Console.WriteLine($"{before(8)} → {after(8)}"); // 28 → 44
+
+class ChangeRate : ExpressionVisitor
+{
+    protected override Expression VisitConstant(ConstantExpression node)
+        => node.Value is int n && n == 3
+            ? Expression.Constant(5)
+            : base.VisitConstant(node);
+}
+```
+
+Captured locals appear as symbolic closure members. Closure names and constant folding can differ from Roslyn. `Expression.Call` binds by name for script methods, selected string operations and `Math.Abs`. Recompiling arbitrary rewritten source calls, binding via `MethodInfo` and translating queries for external providers remain outside this subset.
 
 If the delegate signature is known only at runtime, `Expression.Lambda(sum, x).Compile().DynamicInvoke(4)` returns a boxed result. This overload accepts individual arguments or an `object[]`. The interpreter supports it on delegates returned by expression tree compilation.
 
@@ -724,7 +749,7 @@ An alias matches the first complete segment of a relative path, including case. 
 
 For lazy traversal, use `Directory.EnumerateFiles`, `EnumerateDirectories` or `EnumerateFileSystemEntries`. Their `DirectoryInfo` counterparts yield typed entries.
 
-By default, `Directory.CreateDirectory` returns metadata for an existing directory and throws `UnauthorizedAccessException` for a missing one. Set `virtualWritable: true` alongside `virtualFiles` to allow directory creation and `File.WriteAllText(path, text)` inside the session. Changes stay in memory and disappear on disposal. They never reach the host files or another session.
+By default, `Directory.CreateDirectory` returns metadata for an existing directory and throws `UnauthorizedAccessException` for a missing one. Set `virtualWritable: true` alongside `virtualFiles` to allow directory creation and the session-local file operations `WriteAllText`, `WriteAllLines`, `AppendAllText` and `AppendAllLines`. Changes stay in memory and disappear on disposal. They never reach the host files or another session.
 
 ### Compatibility limits
 

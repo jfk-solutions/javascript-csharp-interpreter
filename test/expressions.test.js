@@ -67,6 +67,77 @@ test('Index and Range retain type identity when boxed and have zero-valued defau
   `),true);
 });
 
+test('compiled expression blocks keep variables local and evaluate writable indexes once', async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Demo {
+      int Update(int[] items) {
+        var array = Expression.Parameter(typeof(int[]), "v");
+        var index = Expression.Variable(typeof(int), "v");
+        var element = Expression.ArrayAccess(array, Expression.PostIncrementAssign(index));
+        var body = Expression.Block(new[] { index },
+          Expression.AddAssign(element, Expression.Constant(3)),
+          Expression.AddAssign(element, Expression.Constant(2)),
+          index);
+        return Expression.Lambda<Func<int[], int>>(body, array).Compile()(items);
+      }
+      int Invalid() {
+        var n = Expression.Variable(typeof(int), "n");
+        var inner = Expression.Block(new[] { n }, Expression.PreIncrementAssign(n));
+        return Expression.Lambda<Func<int>>(Expression.Block(inner,n)).Compile()();
+      }
+      int Checked(int start) {
+        var n = Expression.Parameter(typeof(int), "n");
+        var update = Expression.AddAssignChecked(n, Expression.Constant(1));
+        return Expression.Lambda<Func<int,int>>(update, n).Compile()(start);
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  const items = [4,5];
+  assert.equal(instance.invoke('Update',items),2);
+  assert.deepEqual(items,[7,7]);
+  assert.throws(()=>instance.invoke('Invalid'),/unbound|not bound|not defined/i);
+  assert.equal(instance.invoke('Checked',4),5);
+  assert.throws(()=>instance.invoke('Checked',2147483647),/overflow/i);
+});
+
+test('compiled assignments use a single getter and setter for each compound property update',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Counter {
+      int storage;
+      public int Reads, Writes;
+      public int Value {
+        get { Reads++; return storage; }
+        set { Writes++; storage = value; }
+      }
+    }
+    class Demo {
+      Func<Counter,int> Build() {
+        var input = Expression.Parameter(typeof(Counter), "counter");
+        var value = Expression.Property(input, "Value");
+        var body = Expression.Block(
+          Expression.Assign(value,Expression.Constant(1)),
+          Expression.AddAssign(value,Expression.Constant(5)),
+          Expression.PostIncrementAssign(value));
+        return Expression.Lambda<Func<Counter,int>>(body,input).Compile();
+      }
+      string Run() {
+        var counter = new Counter();
+        int previous = Build()(counter);
+        return $"{previous}/{counter.Reads}/{counter.Writes}/{counter.Value}";
+      }
+    }`,'Demo');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'6/2/3/7');
+  let writes = 0;
+  const fake = {set Value(value) { writes++; }};
+  assert.throws(()=>instance.invoke('Build')(fake),/receiver|argument|convert/i);
+  assert.equal(writes,0);
+});
+
 test('generic calls infer nested collection elements without evaluating spread sources twice', async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

@@ -234,6 +234,23 @@ export function createSession(unit,options,extra,perEntry=true) {
     } : undefined,
     tag:(value,...types)=>runtimeTypes.set(value,types),
     expressionContext:()=>p,
+    libraryBase(target) {
+      const info = objects.get(target);
+      if (!info || info.static) return;
+      const last = info.chain.at(-1);
+      return last.base && expand(last.base,last.baseLexical ?? last);
+    },
+    invokeOverride(receiver,name,arg,types) {
+      const info = objects.get(receiver);
+      if (!info || info.static) return;
+      for (const owner of info.chain) {
+        const overrides = methodsFor(owner,name,false)?.filter(m=>m.modifiers?.includes('override') &&
+          m.parameters.length===1 && (m.generic?.length ?? 0)===(types?.length ?? 0));
+        if (overrides?.length) return withEntry(info.entry,()=>({
+          value:invoke(receiver,overrides,[arg],[],{types},owner)
+        }));
+      }
+    },
     defaultValue,staticObject,currentMethod:()=>currentMethod,
     scriptType:value=>objects.get(value)?.chain[0]},extra);
   function asSpan(value,type) {
@@ -650,6 +667,11 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (info) {
       const ref = !context.index && scriptMember(info,key,undefined,context);
       if (ref) return ref;
+      if (!context.index && !info.static && clr.inherited) {
+        const receiver = info.nonVirtual ? clr.baseView?.(info.receiver) ?? info.receiver : info.receiver;
+        const inherited = clr.inherited(receiver,key,context);
+        if (inherited) return inherited;
+      }
       if (info.static) {
         const child = nested(info.chain[0],key,context.types);
         if (child) return read(staticObject(generic.specialize(child,context.types,info.chain[0])));
@@ -722,15 +744,23 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (node.global || node.aliasRoot) return typeReference(node,locals.owner ?? p.scriptType(locals.receiver));
     if (node.receiver && key === 'this') return {get:()=>locals.receiver,type:locals.declaring && fullName(locals.declaring)};
     const info = objects.get(locals.receiver);
-    if (info && node.receiver && key === 'base' && info.chain.length > 1) {
+    if (info && node.receiver && key === 'base') {
       const base = Object.create(null);
       const start = Math.max(0,info.chain.indexOf(locals.declaring))+1;
-      if (start>=info.chain.length) throw new Error('Missing base type');
-      objects.set(base,{...info,chain:info.chain.slice(start),methods:new Map(),nonVirtual:true});
-      return read(base);
+      if (start<info.chain.length) {
+        objects.set(base,{...info,chain:info.chain.slice(start),methods:new Map(),nonVirtual:true});
+        return read(base);
+      }
+      const libraryView = clr.baseView?.(info.receiver);
+      if (libraryView) return read(libraryView);
+      if (info.chain.length>1) throw new Error('Missing base type');
     }
     const ref = info && scriptMember(info,key,undefined,locals);
     if (ref) return ref;
+    if (info && !info.static && clr.inherited) {
+      const inherited = clr.inherited(info.receiver,key,locals);
+      if (inherited) return inherited;
+    }
     for (let outer=info?.chain[0].enclosing; outer; outer=outer.enclosing) {
       const parentRef = scriptMember(objects.get(staticObject(outer)),key);
       if (parentRef) return parentRef;

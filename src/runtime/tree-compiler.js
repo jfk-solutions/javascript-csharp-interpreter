@@ -9,6 +9,11 @@ const binary = new Map(Object.entries({
   LessThan:'<', LessThanOrEqual:'<=', GreaterThan:'>', GreaterThanOrEqual:'>='
 }));
 const unary = (op,arg)=>({kind:'unary',op,arg});
+const assignments = new Map(Object.entries({
+  Assign:'=', AddAssign:'+=', AddAssignChecked:'+=', SubtractAssign:'-=', SubtractAssignChecked:'-=',
+  MultiplyAssign:'*=', MultiplyAssignChecked:'*=', DivideAssign:'/=', ModuloAssign:'%=',
+  AndAssign:'&=', OrAssign:'|=', ExclusiveOrAssign:'^=', LeftShiftAssign:'<<=', RightShiftAssign:'>>='
+}));
 
 // Translate a branded expression tree into the interpreter's own operations.
 // Parameter names on the public nodes are display text, never identifiers.
@@ -34,21 +39,24 @@ export function compileExpression(p,body,parameters,delegateType,metadata) {
     }
     return values;
   }
-  function lambda(body,parameters,type,parent,depth) {
-    const signature = delegateSignature(type,p.lookupType);
-    if (!signature || signature.args.length !== parameters.length)
-      throw new TypeError('Expected delegate with matching parameters');
-    const scope = new Map(parent);
-    const local = new Set(), types = [];
-    const params = list(parameters,param=>{
+  function bindings(parameters,scope) {
+    const local = new Set();
+    return list(parameters,param=>{
       const entry = info(param);
       if (entry.kind !== 'Parameter' || local.has(param)) throw new TypeError('Invalid or duplicate parameter');
       local.add(param);
       const name = '$tree'+serial++;
       scope.set(param,name);
-      types.push(entry.type);
-      return name;
+      return {name,type:entry.type};
     });
+  }
+  function lambda(body,parameters,type,parent,depth) {
+    const signature = delegateSignature(type,p.lookupType);
+    if (!signature || signature.args.length !== parameters.length)
+      throw new TypeError('Expected delegate with matching parameters');
+    const scope = new Map(parent);
+    const inputs = bindings(parameters,scope);
+    const params = inputs.map(x=>x.name), types = inputs.map(x=>x.type);
     const expr = lower(body,scope,depth,false);
     return {kind:'lambda',params,types,result:signature.result,body:{kind:'return',expr}};
   }
@@ -58,13 +66,30 @@ export function compileExpression(p,body,parameters,delegateType,metadata) {
     const {kind,type} = entry;
     const checked = kind.endsWith('Checked');
     const child = value=>lower(value,scope,depth+1,checked);
+    const writable = value=>{
+      if (!['Parameter','MemberAccess','Index'].includes(metadata.get(value)?.kind))
+        throw new TypeError('Expected a writable expression');
+      return child(value);
+    };
     // Expression-tree checked nodes affect just that operation. Restore
     // normal overflow rules for independently constructed operands.
     const wrap = ast=>checked === parentChecked ? ast : unary(checked ? 'checked' : 'unchecked',ast);
     if (binary.has(kind))
       return wrap({kind:'binary',op:binary.get(kind),left:child(node.Left),right:child(node.Right),
         liftToNull:node.IsLiftedToNull === true});
+    if (assignments.has(kind))
+      return wrap({kind:'assign',op:assignments.get(kind),left:writable(node.Left),right:child(node.Right)});
     switch (kind) {
+      case 'Block': {
+        const inner = new Map(scope);
+        const variables = bindings(node.Variables,inner);
+        const items = list(node.Expressions,item=>lower(item,inner,depth+1,false));
+        return wrap({kind:'treeBlock',variables,items,type});
+      }
+      case 'PreIncrementAssign': case 'PostIncrementAssign':
+      case 'PreDecrementAssign': case 'PostDecrementAssign':
+        return wrap({kind:'unary',op:kind.includes('Increment') ? '++' : '--',
+          arg:writable(node.Operand),postfix:kind.startsWith('Post')});
       case 'Parameter': {
         const name = scope.get(node);
         if (!name) throw new TypeError('Unbound expression parameter');
@@ -94,6 +119,25 @@ export function compileExpression(p,body,parameters,delegateType,metadata) {
       case 'Throw': return wrap({kind:'throw',expr:child(node.Operand)});
       case 'ArrayIndex': return wrap({kind:'index',target:child(node.Left),args:[child(node.Right)]});
       case 'ArrayLength': return wrap({kind:'member',target:child(node.Operand),name:'Length'});
+      case 'Call':
+        if (entry.lowerCall) return wrap(entry.lowerCall(p,node,child,metadata));
+        if (!entry.arrayIndex) throw new TypeError('Expected a bound expression method');
+        // Rectangular ArrayIndex is represented by a Get call.
+      case 'Index': {
+        if (node.Indexer != null) throw new TypeError('Expected an array access');
+        const array = child(node.Object), args = list(node.Arguments,child);
+        const source = metadata.get(node.Object).type;
+        const rank = /\[(,*)\]$/.exec(source);
+        if (!rank || rank[1].length+1 !== args.length || args.length>32)
+          throw new TypeError('Incorrect array index count');
+        const guard = p.callback(([value],names,context)=>{
+          if (value != null && !Array.isArray(value)) throw new TypeError('Expected an array');
+          if (context) context.type = source;
+          return value;
+        },1);
+        const target = {kind:'call',callee:{kind:'literal',value:guard},args:[array]};
+        return wrap({kind:'index',target,args});
+      }
       case 'NewArrayInit': case 'NewArrayBounds': {
         const items = list(node.Expressions,child);
         if (!type.endsWith('[]') || kind === 'NewArrayBounds' && items.length !== 1)
@@ -110,6 +154,7 @@ export function compileExpression(p,body,parameters,delegateType,metadata) {
         return lambda(node.Body,node.Parameters,type,scope,depth+1);
       }
       case 'MemberAccess': {
+        if (entry.capture) return wrap({kind:'call',callee:{kind:'literal',value:entry.capture},args:[]});
         const name = Object.getOwnPropertyDescriptor(node.Member,'Name')?.value;
         if (!node.Expression || typeof name !== 'string' || !name || blocked.has(name))
           throw new TypeError('Expected an instance field or property');
@@ -117,14 +162,17 @@ export function compileExpression(p,body,parameters,delegateType,metadata) {
         const source = metadata.get(node.Expression).type;
         // A host object passed in place of a script instance must not gain
         // access to an arbitrary host getter through a string member name.
-        const read = p.callback(([value],names,context)=>{
+        const guard = p.callback(([value],names,context)=>{
           if (value != null && !(typeof value === 'string' && simple(source) === 'string') &&
               !(p.scriptType(value) && p.isType(value,source)))
             throw new TypeError('Invalid expression member receiver');
-          if (context) context.type = type;
-          return p.member(value,name,{receiverType:source}).get();
+          if (context) context.type = source;
+          return value;
         },1);
-        return wrap({kind:'call',callee:{kind:'literal',value:read},args:[target]});
+        // Guard just the receiver. Ordinary member resolution then supplies
+        // a single storage location for reads, writes and compound updates.
+        const instance = {kind:'call',callee:{kind:'literal',value:guard},args:[target]};
+        return wrap({kind:'member',target:instance,name});
       }
       default: throw new TypeError('Unsupported expression tree node: '+kind);
     }

@@ -8,17 +8,20 @@ const integerBounds = new Set(['sbyte','byte','short','ushort','int','uint','lon
 
 // Factory validation works only on registered node metadata. Bounds and
 // initializer expressions are evaluated later by the compiled delegate.
-export function expressionArrays({make,info,typeName,runtime,list,error}) {
-  function element(array) {
+export function expressionArrays({make,info,typeName,runtime,list,immutable,error}) {
+  function element(array,rank = 1) {
     const {type} = info(array);
-    if (!type?.endsWith('[]')) throw error('Expected a one-dimensional array');
-    return type.slice(0,-2);
+    if (!array.Type.IsArray) throw error('Expected an array');
+    if (rank < 1 || rank > 32 || array.Type.GetArrayRank() !== rank)
+      throw error('Incorrect number of array indices');
+    return type.slice(0,-rank-1);
   }
-  function inputs(args) {
+  function inputs(args,max = Infinity) {
     const [source] = args;
     // Freeze a separate list. Neither mutations of the caller's params
     // array nor later enumeration of a lazy source may change this tree.
     if (args.length === 1 && Array.isArray(source)) {
+      if (source.length > max) throw error('Too many array expressions');
       const nodes = [];
       for (let i=0;i<source.length;i++) {
         runtime.tick();
@@ -28,8 +31,14 @@ export function expressionArrays({make,info,typeName,runtime,list,error}) {
       }
       return nodes;
     }
-    if (args.length === 1 && typeof source !== 'string' && isSequence(source))
-      return Array.from(iterate(source,runtime.tick));
+    if (args.length === 1 && typeof source !== 'string' && isSequence(source)) {
+      const nodes = [];
+      for (const node of iterate(source,runtime.tick)) {
+        if (nodes.length === max) throw error('Too many array expressions');
+        nodes.push(node);
+      }
+      return nodes;
+    }
     return args;
   }
   function referenceConversion(source,target) {
@@ -51,7 +60,7 @@ export function expressionArrays({make,info,typeName,runtime,list,error}) {
     if (descriptor.ContainsGenericParameters || ['Void','void'].includes(simple(type)) ||
         type.endsWith('&') || type.endsWith('*'))
       throw error('Invalid array element type');
-    const nodes = inputs(expressions);
+    const nodes = inputs(expressions,bounds ? 1 : Infinity);
     if (bounds && nodes.length !== 1) throw error('Expected one array bound');
     for (const node of nodes) {
       runtime.tick();
@@ -68,15 +77,36 @@ export function expressionArrays({make,info,typeName,runtime,list,error}) {
     }
     return make(bounds ? 'NewArrayBounds' : 'NewArrayInit',type+'[]',{Expressions:list(nodes)});
   }
-  return {
-    ArrayIndex(array,index) {
-      if (arguments.length !== 2) throw error('Expected one array index');
-      const type = element(array);
+  function access(array,args,indexer) {
+    const indices = inputs(args,32);
+    const type = element(array,indices.length);
+    for (const index of indices) {
+      runtime.tick();
       if (canonical(info(index).type) !== 'int') throw error('Expected an Int32 array index');
+    }
+    // The single Expression overload is a BinaryExpression. Passing even a
+    // one-element params array selects the array's synthetic Get method.
+    if (!indexer && indices === args && indices.length === 1)
       return make('ArrayIndex',type,{
-        Left:array,Right:index,Method:null,Conversion:null,IsLifted:false,IsLiftedToNull:false
+        Left:array,Right:indices[0],Method:null,Conversion:null,IsLifted:false,IsLiftedToNull:false
       });
-    },
+    const fields = {Object:array,Arguments:list(indices)};
+    if (indexer) return make('Index',type,{...fields,Indexer:null});
+    const ReturnType = array.Type.GetElementType();
+    const Method = immutable({
+      Name:'Get',DeclaringType:array.Type,ReturnType,IsStatic:false,IsGenericMethod:false,
+      GetParameters:()=>indices.map((_,Position)=>immutable({
+        Name:null,Position,ParameterType:runtime.describe('int'),IsOut:false
+      })),
+      ToString:()=>ReturnType.Name+' Get('+indices.map(()=>'Int32').join(', ')+')'
+    });
+    const result = make('Call',type,{...fields,Method});
+    info(result).arrayIndex = true;
+    return result;
+  }
+  return {
+    ArrayAccess:(array,...args)=>access(array,args,true),
+    ArrayIndex:(array,...args)=>access(array,args,false),
     ArrayLength(array) {
       if (arguments.length !== 1) throw error('Expected an array');
       element(array);

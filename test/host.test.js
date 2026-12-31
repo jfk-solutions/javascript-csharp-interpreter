@@ -176,6 +176,101 @@ test('factory expression compilation bounds depth and shared subtrees, and calls
   assert.throws(()=>limited.invoke('Repeat',6),/Step limit/);
 });
 
+test('expression visitors retain unchanged nodes and only replace the modified path', async () => {
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Same : ExpressionVisitor {}
+    class Rewrite : ExpressionVisitor {
+      protected override Expression VisitConstant(ConstantExpression node) => Expression.Constant(11);
+    }
+    class Invalid : ExpressionVisitor {
+      protected override Expression VisitParameter(ParameterExpression node) => Expression.Constant(5);
+    }
+    class Probe {
+      int Run() {
+        var p = Expression.Parameter(typeof(int), "__proto__");
+        var sum = Expression.Add(p, Expression.Constant(5));
+        var same = new Same().Visit(sum);
+        var next = (BinaryExpression)new Rewrite().Visit(sum);
+        if (!object.ReferenceEquals(sum,same) || object.ReferenceEquals(sum,next) ||
+            !object.ReferenceEquals(next.Left,p)) return -1;
+        var original = Expression.Lambda<Func<int,int>>(sum,p).Compile();
+        var changed = Expression.Lambda<Func<int,int>>(next,p).Compile();
+        return original(2) * 100 + changed(2);
+      }
+      object BadParameter() {
+        var p = Expression.Parameter(typeof(int), "x");
+        return new Invalid().Visit(Expression.Lambda<Func<int,int>>(p,p));
+      }
+    }`,'Probe');
+  assert.equal(script.invoke('Run'),713);
+  assert.throws(()=>script.invoke('BadParameter'),e=>e.value?.Name === 'InvalidOperationException');
+});
+
+test('expression visitors validate inputs and replacements without probing host properties and bound DAG visits', async () => {
+  let reads = 0;
+  const Forged = Object.create(null);
+  for (const key of ['Accept','NodeType','Type','Left','Right','Value','VisitChildren'])
+    Object.defineProperty(Forged,key,{get() { reads++; throw new Error('Host property read'); }});
+  const script = await new CSharpInterpreter({globals:{Forged},maxSteps:1500}).createAsync(`
+    using System.Linq.Expressions;
+    class Same : ExpressionVisitor {}
+    class Replace : ExpressionVisitor {
+      protected override Expression VisitConstant(ConstantExpression node) => Forged;
+    }
+    class Probe {
+      object BadInput() => new Same().Visit(Forged);
+      object BadOutput() => new Replace().Visit(Expression.Constant(3));
+      object Visit(int depth) {
+        Expression body = Expression.Constant(1);
+        for (int i = 0; i < depth; i++) body = Expression.Add(body,body);
+        return new Same().Visit(body);
+      }
+    }`,'Probe');
+  for (const method of ['BadInput','BadOutput']) {
+    assert.throws(()=>script.invoke(method),e=>e.value?.Name === 'ArgumentException');
+    assert.equal(reads,0);
+  }
+  assert.ok(script.invoke('Visit',2));
+  assert.throws(()=>script.invoke('Visit',15),/Step limit/);
+});
+
+test('expression blocks snapshot distinct variables and reject invalid or oversized variable lists', async () => {
+  let reads = 0;
+  const Trap = Object.defineProperty([],0,{get() { reads++; throw new Error('Host array read'); }});
+  const Variables = [];
+  const script = await new CSharpInterpreter({globals:{Trap,Variables},maxSteps:300}).createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Probe {
+      int Run() {
+        var a = Expression.Variable(typeof(int),"constructor");
+        var b = Expression.Variable(typeof(int),"constructor");
+        var vars = new[] {a,b};
+        var body = Expression.Block(vars,Expression.Assign(a,Expression.Constant(8)),
+          Expression.Assign(b,Expression.Constant(5)),Expression.Subtract(a,b));
+        vars[0] = b;
+        if (!object.ReferenceEquals(a,body.Variables[0])) return -1;
+        return Expression.Lambda<Func<int>>(body).Compile()();
+      }
+      object Variable() => Expression.Variable(typeof(int),"v");
+      object Many() => Expression.Block(Variables,Expression.Constant(0));
+      object BadSlot() => Expression.Block(Trap,Expression.Constant(0));
+      object Duplicate() {
+        var v = Expression.Variable(typeof(int),"x");
+        return Expression.Block(new[] {v,v}, v);
+      }
+      object BadResult() => Expression.Block(typeof(int),Expression.Constant("text"));
+    }`);
+  assert.equal(script.invoke('Run'),3);
+  for (const method of ['BadSlot','Duplicate','BadResult'])
+    assert.throws(()=>script.invoke(method),e=>e.value?.Name === 'ArgumentException');
+  assert.equal(reads,0);
+  for (let i=0;i<320;i++) Variables.push(script.invoke('Variable'));
+  assert.throws(()=>script.invoke('Many'),/Step limit/);
+});
+
 test('host array Count properties coexist with LINQ calls without probing inherited members', async () => {
   const items = [1,2,3], inherited = [2,3], methods = [1,2];
   let reads = 0;

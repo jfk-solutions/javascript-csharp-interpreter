@@ -549,6 +549,23 @@ export function expressions(p) {
         const result = p.call(fn,args,node.args.map(arg=>arg.argName),context);
         return callee.conditionalAccess ? lifted.finishAccess(context,node,result) : result;
       }
+      case 'treeBlock': {
+        // Expression.Block owns fresh local cells on each entry. Nested
+        // delegates retain the cells of the invocation that created them.
+        const inner = scope(locals);
+        for (const {name,type} of node.variables) {
+          tick();
+          declare(inner,name,defaultValue(type,inner.owner),type);
+        }
+        const returns = node.type !== 'void' && node.type !== 'System.Void';
+        for (let i=0;i<node.items.length;i++) {
+          if (returns && i === node.items.length-1)
+            return evaluate(node.items[i],inner,node.type,context);
+          evaluate(node.items[i],inner,undefined,{discard:true});
+        }
+        context.type = 'void';
+        return;
+      }
       case 'lambda': return lambda(node,locals,expectedType,context,p);
       case 'cast': {
         if (node.name.includes('*')) throw new Error('Unsafe memory access is unavailable');

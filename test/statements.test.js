@@ -107,6 +107,87 @@ test('target-typed arguments follow reduced extensions, local functions and dele
   ]) assert.equal(instance.invoke(method),expected,method);
 });
 
+test('expression Update compares child identities and validates changes through the node factories',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Sample {
+      public int[] InvokeAndLambda() {
+        var p=Expression.Parameter(typeof(int),"p");
+        var one=Expression.Constant(1);
+        var tree=Expression.Lambda<Func<int,int>>(p,"id",true,new[]{p});
+        var same=tree.Update(p,new[]{p});
+        var changed=tree.Update(Expression.Add(p,one),new[]{p});
+        var call=Expression.Invoke(changed,one);
+        var again=call.Update(changed,new[]{one});
+        var args=new Expression[]{Expression.Constant(4)};
+        var other=call.Update(changed,args);
+        args[0]=one;
+        return new[]{object.ReferenceEquals(tree,same)?1:0,object.ReferenceEquals(call,again)?1:0,
+          changed.Name=="id" && changed.TailCall?1:0,tree.Compile()(4),
+          Expression.Lambda<Func<int>>(other).Compile()()};
+      }
+      public int[] MemberAndArray() {
+        var text=Expression.Constant("xy");
+        var len=Expression.Property(text,"Length");
+        var moved=len.Update(Expression.Constant("abcd"));
+        var numbers=Expression.NewArrayInit(typeof(int),Expression.Constant(3),Expression.Constant(7));
+        var index=Expression.ArrayAccess(numbers,Expression.Constant(0));
+        var changed=index.Update(numbers,new[]{Expression.Constant(1)});
+        return new[]{object.ReferenceEquals(moved.Member,len.Member)?1:0,
+          Expression.Lambda<Func<int>>(moved).Compile()(),
+          Expression.Lambda<Func<int>>(changed).Compile()()};
+      }
+      public int[] Block() {
+        var p=Expression.Variable(typeof(int),"x");
+        var assignment=Expression.Assign(p,Expression.Constant(1));
+        var block=Expression.Block(new[]{p},assignment,p);
+        var same=block.Update(new[]{p},new Expression[]{assignment,p});
+        var updated=assignment.Update(p,null,Expression.Constant(9));
+        var changed=block.Update(block.Variables,new Expression[]{updated,p});
+        return new[]{object.ReferenceEquals(block,same)?1:0,Expression.Lambda<Func<int>>(changed).Compile()()};
+      }
+      public int[] Invalid() {
+        var p=Expression.Parameter(typeof(int),"x");
+        var pair=Expression.Add(p,p);
+        var tree=Expression.Lambda<Func<int,int>>(pair,p);
+        int checks=0;
+        try { pair.Update(p,null,Expression.Constant(false)); } catch (InvalidOperationException) { checks++; }
+        try { tree.Update(pair,new[]{p,p}); } catch (ArgumentException) { checks++; }
+        try { tree.Update(Expression.Constant("fail"),tree.Parameters); } catch (ArgumentException) { checks++; }
+        return new[]{checks};
+      }
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('InvokeAndLambda'),[1,1,1,4,5]);
+  assert.deepEqual(instance.invoke('MemberAndArray'),[1,4,7]);
+  assert.deepEqual(instance.invoke('Block'),[1,9]);
+  assert.deepEqual(instance.invoke('Invalid'),[3]);
+});
+
+test('expression Update rejects foreign nodes and array accessors before reading them',async t=>{
+  let reads=0;
+  const value = {get Type(){ reads++; return null; }};
+  const args = [];
+  Object.defineProperty(args,0,{get(){ reads++; return null; }});
+  const instance = await new CSharpInterpreter({globals:{Foreign:value,Args:args}}).createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Sample {
+      int Run() {
+        var member=Expression.Property(Expression.Constant("text"),"Length");
+        var array=Expression.NewArrayInit(typeof(int),Expression.Constant(3));
+        int checks=0;
+        try { member.Update(Foreign); } catch (ArgumentException) { checks++; }
+        try { array.Update(Args); } catch (ArgumentException) { checks++; }
+        return checks;
+      }
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),2);
+  assert.equal(reads,0);
+});
+
 test('lambda and invocation factories snapshot arguments and bind parameters by identity',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

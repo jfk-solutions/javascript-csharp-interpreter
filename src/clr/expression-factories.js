@@ -5,7 +5,9 @@ import {isDecimal} from '../decimal.js';
 import {expressionLambdas} from './expression-lambda.js';
 import {expressionArrays} from './expression-arrays.js';
 import {expressionMembers} from './expression-members.js';
+import {expressionCalls} from './expression-calls.js';
 import {expressionOperators} from './expression-operators.js';
+import {expressionBlocks} from './expression-blocks.js';
 import {compileExpression} from '../runtime/tree-compiler.js';
 
 export function expressionFactories(runtime,metadata,make,list,immutable) {
@@ -48,11 +50,13 @@ export function expressionFactories(runtime,metadata,make,list,immutable) {
   }
   const compile = (body,args,type)=>compileExpression(runtime.expressionContext(),body,args,type,metadata);
   const api = {runtime,metadata,info,make,list,immutable,compile,typeName,error};
-  return immutable({
+  const Expression = immutable({
     Parameter:parameter,Variable:parameter,
     Constant:withCallContext((...args)=>constant(null,...args),(_,[hint],...args)=>constant(hint,...args)),
     Default:descriptor=>make('Default',typeName(descriptor),{}),
     Empty:()=>make('Default','void',{}),
-    ...expressionOperators(api),...expressionArrays(api),...expressionMembers(api),...expressionLambdas(api)
+    ...expressionOperators(api),...expressionBlocks(api),...expressionArrays(api),
+    ...expressionMembers(api),...expressionCalls(api),...expressionLambdas(api)
   });
+  return {api,Expression};
 }

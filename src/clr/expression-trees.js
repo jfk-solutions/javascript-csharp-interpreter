@@ -5,6 +5,8 @@ import {ExpressionType,expressionTypes,nodeKinds} from './expression-types.js';
 import {renderExpression} from './expression-render.js';
 import {expressionFactories} from './expression-factories.js';
 import {dynamicInvoker} from './expression-invocation.js';
+import {expressionUpdates,supportsUpdate} from './expression-update.js';
+import {expressionVisitor} from './expression-visitor.js';
 
 const binary = new Map(Object.entries({
   '+':'Add', '-':'Subtract', '*':'Multiply', '/':'Divide', '%':'Modulo',
@@ -13,15 +15,17 @@ const binary = new Map(Object.entries({
   '&':'And', '|':'Or', '^':'ExclusiveOr', '<<':'LeftShift', '>>':'RightShift', '??':'Coalesce'
 }));
 const immutable = fields=>Object.freeze(Object.assign(Object.create(null),fields));
-function list(items) {
-  Object.defineProperty(items,'Count',{value:items.length});
-  return Object.freeze(items);
-}
 
 export function expressionTrees(runtime) {
   const types = expressionTypes(runtime);
   const metadata = new WeakMap();
   const compiled = new WeakMap();
+  const lists = new WeakSet();
+  function list(items) {
+    Object.defineProperty(items,'Count',{value:items.length});
+    lists.add(items);
+    return Object.freeze(items);
+  }
   function create(kind,name,fields,className,owner,delegate) {
     runtime.tick();
     if (!Object.hasOwn(ExpressionType,kind)) throw new TypeError('Unsupported expression tree node');
@@ -40,10 +44,13 @@ export function expressionTrees(runtime) {
     return result;
   }
   function member(target,key,context) {
+    if (baseReceivers.has(target)) return inherited(target,key,context);
     if (key === 'DynamicInvoke' && compiled.has(target))
       return {get:()=>dynamicInvoker(runtime,target,compiled.get(target)),result:'object'};
     const info = metadata.get(target);
     if (info) {
+      if (key==='Update' && supportsUpdate(info.kind))
+        return {get:()=>(...args)=>update(target,...args)};
       if (key === 'Value' && info.kind === 'Constant')
         return {get:()=>target.Value,type:'object',boxedType:info.boxedType ?? info.type};
       if (key === 'Compile' && info.kind === 'Lambda')
@@ -139,7 +146,13 @@ export function expressionTrees(runtime) {
           const declaring = source.object?.Type ?? describe(source.name);
           const Member = immutable({Name:expr.name,DeclaringType:declaring,PropertyType:describe(name),
             FieldType:describe(name),IsStatic:!source.object});
-          return make('MemberAccess',name,{Member,Expression:source.object});
+          const access = make('MemberAccess',name,{Member,Expression:source.object});
+          // A rebuilt lambda still reads the original lexical frame. Keep
+          // that capability private and never materialize it on the node.
+          if (expr.kind === 'name' && captured && source.object === captured)
+            metadata.get(access).capture = p.callback((args,names,hint)=>
+              p.evaluate(expr,locals,undefined,hint ?? {}),0);
+          return access;
         }
         case 'binary': {
           let kind = binary.get(expr.op);
@@ -204,6 +217,23 @@ export function expressionTrees(runtime) {
         return delegate;
       }});
   }
-  const Expression = expressionFactories(runtime,metadata,create,list,immutable);
-  return {globals:{ExpressionType,Expression},expressionTree,member};
+  const {api,Expression} = expressionFactories(runtime,metadata,create,list,immutable);
+  api.isList = value=>lists.has(value);
+  const update = expressionUpdates(api,Expression);
+  const baseReceivers = new WeakMap();
+  function visitorReceiver(target) {
+    const base = baseReceivers.get(target);
+    if (base) return base;
+    const name = runtime.libraryBase(target);
+    if (name==='ExpressionVisitor' || name==='System.Linq.Expressions.ExpressionVisitor') return target;
+  }
+  function baseView(receiver) {
+    if (!visitorReceiver(receiver)) return;
+    const view = immutable({});
+    baseReceivers.set(view,receiver);
+    return view;
+  }
+  const inherited = expressionVisitor({...api,runtime:{...runtime,visitorReceiver,
+    visitorOverride:runtime.invokeOverride}},update);
+  return {globals:{ExpressionType,Expression},expressionTree,member,inherited,baseView};
 }

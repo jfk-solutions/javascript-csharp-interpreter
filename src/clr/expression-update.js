@@ -1,0 +1,110 @@
+import {nodeKinds} from './expression-types.js';
+import {isSequence,iterate} from './sequence.js';
+
+// Public Update parameter order is fixed by the expression subclass.
+const fields = {
+  BinaryExpression:['Left','Conversion','Right'],
+  BlockExpression:['Variables','Expressions'],
+  ConditionalExpression:['Test','IfTrue','IfFalse'],
+  IndexExpression:['Object','Arguments'],
+  InvocationExpression:['Expression','Arguments'],
+  LambdaExpression:['Body','Parameters'],
+  MemberExpression:['Expression'],
+  MethodCallExpression:['Object','Arguments'],
+  NewArrayExpression:['Expressions'],
+  NewExpression:['Arguments'],
+  TypeBinaryExpression:['Expression'],
+  UnaryExpression:['Operand']
+};
+const sequences = new Set(['Variables','Expressions','Parameters','Arguments']);
+export const supportsUpdate = kind=>Object.hasOwn(fields,nodeKinds[kind]);
+
+export function expressionUpdates(api,factories) {
+  const {runtime,info,error,make,list} = api;
+  function snapshot(source,field) {
+    if (source === null && field !== 'Expressions') return [];
+    if (!isSequence(source) || typeof source === 'string') throw error('Expected an expression sequence');
+    const items = [];
+    if (Array.isArray(source)) {
+      for (let i=0;i<source.length;i++) {
+        runtime.tick();
+        const slot = Object.getOwnPropertyDescriptor(source,i);
+        if (!slot || !Object.hasOwn(slot,'value')) throw error('Expected an expression array');
+        info(slot.value);
+        items.push(slot.value);
+      }
+    } else for (const item of iterate(source,runtime.tick)) {
+      info(item);
+      items.push(item);
+    }
+    return items;
+  }
+
+  // Syntax trees can carry a constructor or method descriptor without an
+  // exposed reflection factory. Never resolve a different overload on update.
+  function argumentsFor(node,items) {
+    if (items.length !== node.Arguments.length ||
+        items.some((item,i)=>item.Type !== node.Arguments[i].Type))
+      throw error('Expected arguments matching the original signature');
+    return items === node.Arguments ? items : list(items);
+  }
+
+  return function update(node,...args) {
+    const meta = info(node);
+    const {kind,type} = meta;
+    const shape = fields[nodeKinds[kind]];
+    if (!shape || args.length !== shape.length) throw error('Invalid Update arguments');
+    let same = true;
+    for (let i=0;i<args.length;i++) {
+      const field = shape[i], original = node[field], next = args[i];
+      if (next === original) continue;
+      if (sequences.has(field)) {
+        const items = args[i] = snapshot(next,field);
+        if (items.length !== original.length || items.some((item,j)=>item !== original[j])) same = false;
+      } else {
+        if (next !== null) info(next);
+        same = false;
+      }
+    }
+    if (same) return node;
+
+    const [a,b,c] = args;
+    switch (kind) {
+      case 'Lambda': return factories.Lambda(node.Type,a,node.Name,node.TailCall,b);
+      case 'Invoke': return factories.Invoke(a,b);
+      case 'Block': return factories.Block(node.Type,a,b);
+      case 'Conditional': return factories.Condition(a,b,c,node.Type);
+      case 'MemberAccess': {
+        if (!a || !node.Expression) throw error('Expected a matching instance member');
+        if (a.Type !== node.Expression.Type) {
+          const member = factories.PropertyOrField(a,node.Member.Name);
+          if (member.Member.DeclaringType !== node.Member.DeclaringType || member.Type !== node.Type)
+            throw error('Incompatible member receiver');
+        }
+        return make(kind,type,{Expression:a,Member:node.Member});
+      }
+      case 'Call': {
+        if (meta.arrayIndex) return factories.ArrayIndex(a,b);
+        if (meta.call) return api.updateCall(node,a,b);
+        if (a?.Type !== node.Object?.Type) throw error('Incompatible method receiver');
+        return make(kind,type,{Method:node.Method,Object:a,Arguments:argumentsFor(node,b)});
+      }
+      case 'Index': return factories.ArrayAccess(a,b);
+      case 'New': return make(kind,type,{Constructor:node.Constructor,Members:node.Members,
+        Arguments:argumentsFor(node,a)});
+      case 'NewArrayInit': case 'NewArrayBounds':
+        return factories[kind](node.Type.GetElementType(),a);
+      case 'TypeIs': case 'TypeEqual': return factories[kind](a,node.TypeOperand);
+      case 'ArrayIndex': return factories.ArrayIndex(a,c);
+      case 'ArrayLength': return factories.ArrayLength(a);
+      case 'Quote': return factories.Quote(a);
+    }
+    if (nodeKinds[kind] === 'BinaryExpression') {
+      if ((kind === 'Equal' || kind === 'NotEqual') && !node.Method && !node.Left.Type.IsValueType)
+        return factories['Reference'+kind](a,c);
+      return factories.MakeBinary(node.NodeType,a,c,!!node.IsLiftedToNull,null,
+        kind === 'Coalesce' || kind.includes('Assign') ? b : null);
+    }
+    return factories.MakeUnary(node.NodeType,a,node.Type);
+  };
+}

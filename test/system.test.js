@@ -6,6 +6,91 @@ import { CSharpInterpreter } from '../src/index.js';
 const { globals, classes, member } = system();
 const method = (value, name) => member(value, name).get();
 
+test('ExpressionVisitor dispatches through base.Visit and traverses lambda parameters after its body',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class TraceVisitor : ExpressionVisitor {
+      public string Log = "";
+      public override Expression Visit(Expression node) {
+        Log += node == null ? "0" : "V";
+        return base.Visit(node);
+      }
+      protected override Expression VisitParameter(ParameterExpression node) {
+        Log += "P";
+        return base.VisitParameter(node);
+      }
+      protected override Expression VisitConstant(ConstantExpression node) {
+        Log += "C";
+        return base.VisitConstant(node);
+      }
+    }
+    class App {
+      string Run() {
+        Expression<Func<int,int>> tree = x => Math.Abs(x+1);
+        var visitor = new TraceVisitor();
+        var result = visitor.Visit(tree);
+        return object.ReferenceEquals(result,tree) ? visitor.Log : "changed";
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'VV0VVPVCVP');
+});
+
+test('ExpressionVisitor validates declared rewrite contracts and built-in operator operand types',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Replace : ExpressionVisitor {
+      protected override Expression VisitConstant(ConstantExpression node) =>
+        Expression.Parameter(typeof(int),"n");
+    }
+    class Widen : ExpressionVisitor {
+      protected override Expression VisitConstant(ConstantExpression node) => Expression.Constant(2L);
+    }
+    class App {
+      int Run() {
+        int checks = 0;
+        var replace = new Replace();
+        Expression node = Expression.Constant(5);
+        if (replace.VisitAndConvert(node,"A").NodeType == ExpressionType.Parameter) checks++;
+        try { replace.VisitAndConvert((ConstantExpression)node,"B"); }
+        catch (InvalidOperationException) { checks++; }
+        var widen = new Widen();
+        try { widen.Visit(Expression.Negate(node)); }
+        catch (InvalidOperationException) { checks++; }
+        try { widen.Visit(Expression.Add(node,node)); }
+        catch (InvalidOperationException) { checks++; }
+        return checks;
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),4);
+});
+
+test('ExpressionVisitor rewrites expression collections and preserves unchanged parameter lists',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class PlusFive : ExpressionVisitor {
+      protected override Expression VisitConstant(ConstantExpression node) =>
+        Expression.Constant((int)node.Value+5);
+    }
+    class App {
+      int Run() {
+        Expression<Func<int,int>> tree = x => x+1;
+        var v = new PlusFive();
+        if (!object.ReferenceEquals(tree.Parameters,v.VisitAndConvert(tree.Parameters,"Check"))) return -1;
+        var array = Expression.NewArrayInit(typeof(int),Expression.Constant(1),Expression.Constant(2));
+        var changed = v.Visit(array.Expressions);
+        var single = v.VisitAndConvert<Expression>(Expression.Constant(3),"Check");
+        return 10 * (int)((ConstantExpression)changed[1]).Value + (int)((ConstantExpression)single).Value;
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),78);
+});
+
 test('manual expression trees number unnamed parameter identities and retain nested invocation syntax',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

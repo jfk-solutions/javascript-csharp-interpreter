@@ -7,6 +7,67 @@ import { parse } from '../src/parser.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
 
+test('Expression.Call compiles typed Math and string overloads, snapshotting the argument list',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Test {
+      string Run() {
+        var n = Expression.Parameter(typeof(int),"n");
+        var abs = Expression.Call(typeof(Math),"Abs",null,n);
+        var slice = Expression.Call(Expression.Constant("abcd"),"Substring",Type.EmptyTypes,abs);
+        var upper = Expression.Call(slice,"ToUpperInvariant",null);
+        Expression[] args = { upper, Expression.Constant("!") };
+        var join = Expression.Call(typeof(string),"Concat",null,args);
+        args[1] = Expression.Constant("?");
+        var read = Expression.Lambda<Func<int,string>>(join,n).Compile();
+        return $"{abs.Method.Name}:{abs.Type.Name}:{join.Arguments.Count}:{read(-2)}";
+      }
+    }`,'Test');
+  assert.equal(instance.invoke('Run'),'Abs:Int32:2:CD!');
+});
+
+test('Expression.Call defers script method execution and supports generics and virtual dispatch',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Root { public virtual int Score(int n) => n; }
+    class Child : Root { public override int Score(int n) => n + 4; }
+    class Test {
+      static int calls;
+      public static T Echo<T>(T value) { calls++; return value; }
+      string Run() {
+        var p = Expression.Parameter(typeof(Root),"x");
+        var score = Expression.Call(p,"score",null,Expression.Constant(5));
+        var echo = Expression.Call(typeof(Test),"Echo",new Type[]{typeof(int)},score);
+        var run = Expression.Lambda<Func<Root,int>>(echo,p).Compile();
+        return $"{echo.Method.GetGenericArguments()[0].Name}:{calls}:{run(new Child())}:{calls}";
+      }
+    }`,'Test');
+  assert.equal(instance.invoke('Run'),'Int32:0:9:1');
+});
+
+test('Expression.Call rejects unknown methods and untrusted host objects before probing members',async()=>{
+  let probes = 0;
+  const host = {get Secret() { probes++; return ()=>42; },get Type() { probes++; return {}; }};
+  const instance = await new CSharpInterpreter({globals:{host}}).createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Test {
+      int Run() {
+        int failures = 0;
+        try { Expression.Call(typeof(Math),"Abs",null,Expression.Constant("a")); }
+        catch (InvalidOperationException) { failures++; }
+        try { Expression.Call(Expression.Constant(host),"Secret",null); }
+        catch (InvalidOperationException) { failures++; }
+        try { Expression.Call(host,"Secret",null); } catch (ArgumentException) { failures++; }
+        return failures;
+      }
+    }`,'Test');
+  assert.equal(instance.invoke('Run'),3);
+  assert.equal(probes,0);
+});
+
 test('expression member factories resolve script declarations without evaluating getters',async()=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

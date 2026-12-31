@@ -454,6 +454,32 @@ var quote = rule.Compile();
 Console.WriteLine(rule.ToString());
 foreach (int count in new[] { 2, 3, 5, 10 })
     Console.WriteLine($"{count,2} seats   {quote(count),3} EUR");`
+  },
+  {
+    title: 'Expression trees · rewrite a rate',
+    file: 'RateChange.cs',
+    source: `using System;
+using System.Linq.Expressions;
+
+int fee = 2;
+Expression<Func<int, int>> price = hours => hours * 3 + fee;
+var revised = (Expression<Func<int, int>>)new ChangeRate().Visit(price);
+var before = price.Compile();
+var after = revised.Compile();
+
+// Both rules see the current fee. Only the hourly rate changes.
+fee = 4;
+Console.WriteLine("Hours    Before    After");
+foreach (int hours in new[] { 1, 4, 8, 24 })
+    Console.WriteLine($"{hours,5}    {before(hours),6}    {after(hours),5}");
+
+class ChangeRate : ExpressionVisitor
+{
+    protected override Expression VisitConstant(ConstantExpression node)
+        => node.Value is int n && n == 3
+            ? Expression.Constant(5)
+            : base.VisitConstant(node);
+}`
   }
 ];
 

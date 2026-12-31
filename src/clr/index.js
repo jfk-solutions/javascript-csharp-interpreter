@@ -102,8 +102,21 @@ export function library(context, extra) {
     if (!namespaces.has(namespace)) namespaces.set(namespace,new Set());
     for (const key of Object.keys(module.classes ?? {})) namespaces.get(namespace).add(key);
   }
+  const bases = modules.filter(m=>m.inherited);
   return {
     globals, classes, defaults, collectionTargets, format, describe:reflection.describe, formatEnum:reflection.formatEnum,
+    inherited:bases.length ? (receiver,key,context)=>{
+      for (const module of bases) {
+        const ref = module.inherited(receiver,key,context);
+        if (ref) return ref;
+      }
+    } : undefined,
+    baseView(receiver) {
+      for (const module of bases) {
+        const view = module.baseView(receiver);
+        if (view) return view;
+      }
+    },
     expressionTree:modules.find(module=>module.expressionTree)?.expressionTree,
     descriptorType:reflection.descriptorType,
     namespace:path=>namespacePaths.get(path),

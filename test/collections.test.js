@@ -5,6 +5,69 @@ import { CSharpInterpreter, createReference } from '../src/index.js';
 
 const tick = () => {};
 
+test('expression array access and params-index calls preserve distinct .NET node shapes',async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Probe {
+      string Shape() {
+        var a = Expression.Parameter(typeof(int[]),"a");
+        var i = Expression.Constant(1);
+        var binary = Expression.ArrayIndex(a,i);
+        var call = Expression.ArrayIndex(a,new[]{i});
+        var access = Expression.ArrayAccess(a,i);
+        if (!(binary is BinaryExpression) || !(call is MethodCallExpression) ||
+            !(access is IndexExpression) || access.Indexer != null) return "node";
+        if (call.Object != a || access.Object != a || call.Arguments.Count != 1 ||
+            access.Arguments[0] != i || call.Method.Name != "Get" ||
+            call.Method.DeclaringType != typeof(int[]) || call.Method.ReturnType != typeof(int) ||
+            call.Method.GetParameters()[0].ParameterType != typeof(int)) return "metadata";
+        return binary.ToString() + "/" + call.ToString() + "/" + access.ToString();
+      }
+      int Access() {
+        var a = Expression.Parameter(typeof(int[,]),"m");
+        Expression[] indices = {Expression.Constant(1),Expression.Constant(0)};
+        var access = Expression.ArrayAccess(a,indices);
+        indices[0] = Expression.Constant(0);
+        return Expression.Lambda<Func<int[,],int>>(access,a).Compile()(new int[,] {{1,2},{3,4}});
+      }
+      int Calls() {
+        var a = Expression.Parameter(typeof(int[,]),"m");
+        var row = Expression.Constant(1);
+        var get = Expression.ArrayIndex(a,row,Expression.Constant(1));
+        var matrix = Expression.Lambda<Func<int[,],int>>(get,a).Compile();
+        var b = Expression.Parameter(typeof(int[]),"v");
+        var read = Expression.ArrayIndex(b,new[]{row});
+        var vector = Expression.Lambda<Func<int[],int>>(read,b).Compile();
+        return matrix(new int[,] {{1,2},{3,4}}) + vector(new[]{5,6});
+      }
+      string Replace() {
+        var a = Expression.Parameter(typeof(int[]),"v");
+        var i = Expression.Constant(1);
+        var get = Expression.ArrayIndex(a,new[]{i});
+        var access = Expression.ArrayAccess(a,i);
+        Expression[] replacements = { Expression.Constant(0) };
+        return get.Update(a,replacements).ToString() + "/" + access.Update(a,replacements).ToString();
+      }
+      int Invalid() {
+        var a = Expression.Parameter(typeof(int[,]),"m");
+        var i = Expression.Constant(1);
+        int n = 0;
+        try { Expression.ArrayAccess(a,i); } catch (ArgumentException) { n++; }
+        try { Expression.ArrayIndex(a,i); } catch (ArgumentException) { n++; }
+        try { Expression.ArrayAccess(a,i,Expression.Constant(1L)); } catch (ArgumentException) { n++; }
+        try { Expression.ArrayIndex(a,i,Expression.Constant(true)); } catch (ArgumentException) { n++; }
+        try { Expression.ArrayLength(a); } catch (ArgumentException) { n++; }
+        return n;
+      }
+    }`, 'Probe');
+  assert.equal(instance.invoke('Shape'),'a[1]/a.Get(1)/a[1]');
+  assert.equal(instance.invoke('Invalid'),5);
+  assert.equal(instance.invoke('Access'),3);
+  assert.equal(instance.invoke('Replace'),'v.Get(0)/v[0]');
+  assert.equal(instance.invoke('Calls'),10);
+});
+
 test('expression array factories snapshot params and preserve binary, unary and array metadata',async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

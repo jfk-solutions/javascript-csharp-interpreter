@@ -4,6 +4,69 @@ import { CSharpInterpreter } from '../src/index.js';
 import {decimal,isDecimal,decimalText} from '../src/decimal.js';
 import {extensionTypes,extensionBlockTypes} from '../src/runtime/extension-types.js';
 
+test('block factories preserve variable identity, explicit void and reduction semantics',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Sample {
+      int Run(bool reduce) {
+        var x = Expression.Variable(typeof(int), "same");
+        var y = Expression.Variable(typeof(int), "same");
+        var set = Expression.Assign(x,Expression.Constant(6));
+        var shift = Expression.MakeBinary(ExpressionType.LeftShiftAssign,x,Expression.Constant(1));
+        var post = Expression.MakeUnary(ExpressionType.PostIncrementAssign,x,typeof(int));
+        var before = Expression.PreIncrementAssign(x);
+        var scope = Expression.Block(typeof(void),set,reduce ? shift.Reduce() : shift);
+        var save = Expression.Assign(y,reduce ? post.Reduce() : post);
+        var sum = Expression.Add(y,reduce ? before.Reduce() : before);
+        var block = Expression.Block(typeof(int),new[] { x, y },scope,save,sum);
+        if (scope.Type != typeof(void) || block.Result != sum || !shift.CanReduce || set.CanReduce) return -1;
+        return Expression.Lambda<Func<int>>(block).Compile()();
+      }
+      bool RejectConstant() {
+        try { Expression.Assign(Expression.Constant(0),Expression.Constant(1)); }
+        catch (ArgumentException) { return true; }
+        return false;
+      }
+      bool RejectWidening() {
+        try { Expression.Assign(Expression.Variable(typeof(long)),Expression.Constant(1)); }
+        catch (ArgumentException) { return true; }
+        return false;
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run',false),26);
+  assert.equal(script.invoke('Run',true),26);
+  assert.equal(script.invoke('RejectConstant'),true);
+  assert.equal(script.invoke('RejectWidening'),true);
+});
+
+test('reducing an indexed postfix update evaluates its index once and returns the original element',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Sample {
+      int Run(bool reduce) {
+        var items = Expression.Parameter(typeof(int[]), "items");
+        var index = Expression.Variable(typeof(int), "i");
+        var slot = Expression.ArrayAccess(items,Expression.PostIncrementAssign(index));
+        var update = Expression.PostIncrementAssign(slot);
+        var score = Expression.Add(
+          Expression.Multiply(reduce ? update.Reduce() : update,Expression.Constant(100)),
+          Expression.Add(Expression.Multiply(index,Expression.Constant(10)),
+            Expression.ArrayIndex(items,Expression.Constant(0))));
+        var block = Expression.Block(new[] { index },score);
+        var run = Expression.Lambda<Func<int[],int>>(block,items).Compile();
+        return run(new[] {4,9});
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run',false),415);
+  assert.equal(script.invoke('Run',true),415);
+});
+
 test('operator factories retain child identities and compile checked arithmetic',async t=>{
   const script = await new CSharpInterpreter().createAsync(`
     using System;

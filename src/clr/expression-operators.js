@@ -14,7 +14,7 @@ const casts = new Set(['Convert','ConvertChecked','TypeAs','Unbox']);
 const integers = new Set(['byte','sbyte','short','ushort','int','uint','long','ulong']);
 const numbers = new Set(['short','ushort','int','uint','long','ulong','float','double','decimal']);
 const signed = new Set(['short','int','long','float','double','decimal']);
-const normalize = name=>nullableSyntax(canonical(name));
+const normalize = name=>name==='System.Void' ? 'void' : nullableSyntax(canonical(name));
 const underlying = name=>name.replace(/\?$/,'');
 const operatorNames = {
   Add:'Addition',Subtract:'Subtraction',Divide:'Division',Negate:'UnaryNegation',
