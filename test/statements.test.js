@@ -6,6 +6,72 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('expression visitors distinguish rebound array indexers from calls to the original Get method',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Rewrite : ExpressionVisitor {
+      protected override Expression VisitParameter(ParameterExpression node) =>
+        Expression.Parameter(typeof(long[]),"q");
+      protected override Expression VisitConstant(ConstantExpression node) => Expression.Constant(5);
+    }
+    class App {
+      int Run() {
+        var p = Expression.Parameter(typeof(int[]),"p");
+        var one = Expression.Constant(1);
+        var get = Expression.ArrayIndex(p,new Expression[]{one});
+        var visitor = new Rewrite();
+        int checks = 0;
+        if (visitor.Visit(Expression.ArrayAccess(p,one)).Type == typeof(long)) checks++;
+        if (visitor.Visit(Expression.ArrayIndex(p,one)).Type == typeof(long)) checks++;
+        try { visitor.Visit(get); } catch (ArgumentException) { checks++; }
+        var same = get.Update(p,new Expression[]{Expression.Constant(2)});
+        if (object.ReferenceEquals(get.Method,same.Method)) checks++;
+        var f = Expression.Lambda<Func<int[],int>>(same,p).Compile();
+        if (f(new[]{1,2,3}) == 3) checks++;
+        var objects = Expression.Parameter(typeof(object[]),"objects");
+        var strings = Expression.Parameter(typeof(string[]),"strings");
+        var read = Expression.ArrayIndex(objects,new Expression[]{one});
+        var covariant = read.Update(strings,new Expression[]{one});
+        if (covariant.Type == typeof(object) && object.ReferenceEquals(read.Method,covariant.Method)) checks++;
+        return checks;
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),6);
+});
+
+test('visitor rewrites retain TypeBinary operands and distinguish array lengths from initializers',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Widen : ExpressionVisitor {
+      protected override Expression VisitConstant(ConstantExpression node) => Expression.Constant(2L);
+    }
+    class Nulls : ExpressionVisitor {
+      protected override Expression VisitConstant(ConstantExpression node) => null;
+    }
+    class App {
+      int Run() {
+        var one = Expression.Constant(1);
+        var widen = new Widen();
+        int checks = 0;
+        var test = (TypeBinaryExpression)widen.Visit(Expression.TypeIs(one,typeof(int)));
+        if (test.TypeOperand == typeof(int) && test.Expression.Type == typeof(long)) checks++;
+        var bounds = (NewArrayExpression)widen.Visit(Expression.NewArrayBounds(typeof(int),one));
+        if (bounds.Expressions[0].Type == typeof(long)) checks++;
+        try { widen.Visit(Expression.NewArrayInit(typeof(int),one)); }
+        catch (InvalidOperationException) { checks++; }
+        var nulls = new Nulls();
+        try { nulls.Visit(test); } catch (ArgumentNullException) { checks++; }
+        try { nulls.Visit(bounds); } catch (ArgumentNullException) { checks++; }
+        return checks;
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),5);
+});
+
 test('string-backed ReadOnlySpan<char> supports ranges, Slice, ToArray and chained AsSpan calls',()=>{
   const instance = script(`
     string Slice() { ReadOnlySpan<char> x="world"; return x.Slice(1,3).ToString(); }

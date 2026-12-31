@@ -80,6 +80,21 @@ export function compileExpression(p,body,parameters,delegateType,metadata) {
     if (assignments.has(kind))
       return wrap({kind:'assign',op:assignments.get(kind),left:writable(node.Left),right:child(node.Right)});
     switch (kind) {
+      case 'PowerAssign':
+        // The compound factory captures property receivers and array
+        // indices in temporaries, so the read and write share one target.
+        return wrap(child(node.Reduce()));
+      case 'Power': {
+        const pow = p.callback(([base,exponent],names,context)=>{
+          if (context) context.type = type;
+          if (node.IsLifted && (base == null || exponent == null)) return null;
+          if (typeof base !== 'number' || typeof exponent !== 'number')
+            throw new TypeError('Expected Double operands for Power');
+          if (base === 1 || base === -1 && Math.abs(exponent) === Infinity) return 1;
+          return Math.pow(base,exponent);
+        },2);
+        return wrap({kind:'call',callee:{kind:'literal',value:pow},args:[child(node.Left),child(node.Right)]});
+      }
       case 'Block': {
         const inner = new Map(scope);
         const variables = bindings(node.Variables,inner);
@@ -95,7 +110,7 @@ export function compileExpression(p,body,parameters,delegateType,metadata) {
         if (!name) throw new TypeError('Unbound expression parameter');
         return {kind:'name',name};
       }
-      case 'Constant': return {kind:'literal',value:node.Value,numericType:type,boxedType:entry.boxedType};
+      case 'Constant': return {kind:'literal',value:entry.receiver ?? node.Value,numericType:type,boxedType:entry.boxedType};
       case 'Default': return {kind:'default',name:type};
       case 'Negate': case 'NegateChecked': return wrap(unary('-',child(node.Operand)));
       case 'UnaryPlus': return wrap(unary('+',child(node.Operand)));

@@ -67,6 +67,42 @@ test('Index and Range retain type identity when boxed and have zero-valued defau
   `),true);
 });
 
+test('expression powers bind Math.Pow, lift nullable operands and update a single array location', async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Demo {
+      string Inspect() {
+        var x = Expression.Parameter(typeof(double), "x");
+        var power = Expression.Power(x, Expression.Constant(3.0));
+        var cube = Expression.Lambda<Func<double,double>>(power,x).Compile();
+        return $"{power.Method.DeclaringType.Name}.{power.Method.Name}/{power.Type.Name}/{power.ToString()}/{cube(-2)}";
+      }
+      double? Lifted(double? value) {
+        var x = Expression.Parameter(typeof(double?), "x");
+        var power = Expression.MakeBinary(ExpressionType.Power,x,x);
+        return Expression.Lambda<Func<double?,double?>>(power,x).Compile()(value);
+      }
+      double Update(double[] values) {
+        var array = Expression.Parameter(typeof(double[]), "values");
+        var i = Expression.Variable(typeof(int), "i");
+        var slot = Expression.ArrayAccess(array, Expression.PostIncrementAssign(i));
+        var update = Expression.PowerAssign(slot, Expression.Constant(0.5));
+        var block = Expression.Block(new[] { i }, update);
+        return Expression.Lambda<Func<double[],double>>(block,array).Compile(true)(values);
+      }
+      object Invalid() => Expression.Power(Expression.Constant(2),Expression.Constant(3));
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Inspect'),'Math.Pow/Double/(x ** 3)/-8');
+  assert.equal(instance.invoke('Lifted',null),null);
+  assert.equal(instance.invoke('Lifted',3),27);
+  const values = [16,25];
+  assert.equal(instance.invoke('Update',values),4);
+  assert.deepEqual(values,[4,25]);
+  assert.throws(()=>instance.invoke('Invalid'),error=>error.value?.Name==='InvalidOperationException');
+});
+
 test('compiled expression blocks keep variables local and evaluate writable indexes once', async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

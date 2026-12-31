@@ -1,5 +1,7 @@
 import {nodeKinds} from './expression-types.js';
 import {isSequence,iterate} from './sequence.js';
+import {scriptAssignable} from '../runtime/assignability.js';
+import {Thrown,makeException} from '../runtime/errors.js';
 
 // Public Update parameter order is fixed by the expression subclass.
 const fields = {
@@ -21,6 +23,11 @@ export const supportsUpdate = kind=>Object.hasOwn(fields,nodeKinds[kind]);
 
 export function expressionUpdates(api,factories) {
   const {runtime,info,error,make,list} = api;
+  function required(node,field) {
+    if (node==null) throw new Thrown(makeException('ArgumentNullException',
+      'Expected a non-null expression.',null,field));
+    info(node);
+  }
   function snapshot(source,field) {
     if (source === null && field !== 'Expressions') return [];
     if (!isSequence(source) || typeof source === 'string') throw error('Expected an expression sequence');
@@ -30,11 +37,11 @@ export function expressionUpdates(api,factories) {
         runtime.tick();
         const slot = Object.getOwnPropertyDescriptor(source,i);
         if (!slot || !Object.hasOwn(slot,'value')) throw error('Expected an expression array');
-        info(slot.value);
+        required(slot.value,field);
         items.push(slot.value);
       }
     } else for (const item of iterate(source,runtime.tick)) {
-      info(item);
+      required(item,field);
       items.push(item);
     }
     return items;
@@ -47,6 +54,24 @@ export function expressionUpdates(api,factories) {
         items.some((item,i)=>item.Type !== node.Arguments[i].Type))
       throw error('Expected arguments matching the original signature');
     return items === node.Arguments ? items : list(items);
+  }
+
+  // ArrayAccess rebinds its indexer, but a params ArrayIndex call keeps the
+  // original array Get method. Its receiver may use reference covariance.
+  function receiverAssignable(actual,declared) {
+    for (let depth=0;depth<64;depth++) {
+      if (actual===declared) return true;
+      if (!actual || !declared || actual.IsValueType || declared.IsValueType) return false;
+      if (declared.FullName==='System.Object') return true;
+      if (!actual.IsArray || !declared.IsArray) {
+        const from = runtime.descriptorType(actual), to = runtime.descriptorType(declared);
+        return typeof from==='object' && typeof to==='object' && scriptAssignable(from,to,runtime.lookupType);
+      }
+      if (actual.GetArrayRank()!==declared.GetArrayRank()) return false;
+      actual = actual.GetElementType();
+      declared = declared.GetElementType();
+    }
+    return false;
   }
 
   return function update(node,...args) {
@@ -62,7 +87,8 @@ export function expressionUpdates(api,factories) {
         const items = args[i] = snapshot(next,field);
         if (items.length !== original.length || items.some((item,j)=>item !== original[j])) same = false;
       } else {
-        if (next !== null) info(next);
+        if (field==='Conversion' && next===null) { same = false; continue; }
+        required(next,field);
         same = false;
       }
     }
@@ -84,7 +110,13 @@ export function expressionUpdates(api,factories) {
         return make(kind,type,{Expression:a,Member:node.Member});
       }
       case 'Call': {
-        if (meta.arrayIndex) return factories.ArrayIndex(a,b);
+        if (meta.arrayIndex) {
+          if (!receiverAssignable(a.Type,node.Method.DeclaringType))
+            throw error('Incompatible array method receiver');
+          const result = make(kind,type,{Object:a,Method:node.Method,Arguments:argumentsFor(node,b)});
+          info(result).arrayIndex = true;
+          return result;
+        }
         if (meta.call) return api.updateCall(node,a,b);
         if (a?.Type !== node.Object?.Type) throw error('Incompatible method receiver');
         return make(kind,type,{Method:node.Method,Object:a,Arguments:argumentsFor(node,b)});

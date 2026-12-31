@@ -4,7 +4,7 @@ import {isSequence,iterate} from './sequence.js';
 import {scriptAssignable} from '../runtime/assignability.js';
 
 const compound = new Map([
-  'Add','Subtract','Multiply','Divide','Modulo','And','Or','ExclusiveOr','LeftShift','RightShift',
+  'Add','Subtract','Multiply','Divide','Modulo','Power','And','Or','ExclusiveOr','LeftShift','RightShift',
   'AddChecked','SubtractChecked','MultiplyChecked'
 ].map(name=>[name.replace(/(Checked)?$/,'Assign$1'),name]));
 const updates = new Map([

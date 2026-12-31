@@ -176,6 +176,43 @@ test('factory expression compilation bounds depth and shared subtrees, and calls
   assert.throws(()=>limited.invoke('Repeat',6),/Step limit/);
 });
 
+test('Expression.Call and Update retain the selected overload while dispatching virtual overrides', async () => {
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class BaseArg {}
+    class DerivedArg : BaseArg {}
+    class Probe {
+      public static int Select(BaseArg x) => 1;
+      public static int Select(DerivedArg x) => 2;
+      public virtual int Choose(BaseArg x) => 1;
+      public int Choose(DerivedArg x) => 2;
+      public int[] Run() {
+        var b = Expression.Parameter(typeof(BaseArg),"b");
+        var d = Expression.Parameter(typeof(DerivedArg),"d");
+        var receiver = Expression.Constant(new Child(),typeof(Probe));
+        var first = Expression.Call(typeof(Probe),"Select",null,b);
+        var second = Expression.Call(receiver,"Choose",null,b);
+        var args = new Expression[] {d};
+        var a = Expression.Call(first.Method,d);
+        var c = first.Update(null,args);
+        var e = Expression.Call(receiver,second.Method,d);
+        var f = second.Update(receiver,args);
+        var value = new DerivedArg();
+        return new[] {
+          Expression.Lambda<Func<DerivedArg,int>>(a,d).Compile()(value),
+          Expression.Lambda<Func<DerivedArg,int>>(c,d).Compile()(value),
+          Expression.Lambda<Func<DerivedArg,int>>(e,d).Compile()(value),
+          Expression.Lambda<Func<DerivedArg,int>>(f,d).Compile()(value)
+        };
+      }
+    }
+    class Child : Probe {
+      public override int Choose(BaseArg x) => 3;
+    }`,'Probe');
+  assert.deepEqual(script.invoke('Run'),[1,1,3,3]);
+});
+
 test('expression visitors retain unchanged nodes and only replace the modified path', async () => {
   const script = await new CSharpInterpreter().createAsync(`
     using System;

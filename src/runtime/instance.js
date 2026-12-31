@@ -234,6 +234,15 @@ export function createSession(unit,options,extra,perEntry=true) {
     } : undefined,
     tag:(value,...types)=>runtimeTypes.set(value,types),
     expressionContext:()=>p,
+    invokeBound(receiver,owner,method,args,types) {
+      const info = objects.get(receiver);
+      if (!info || !!info.static !== !!method.static) throw new TypeError('Invalid bound method receiver');
+      // The tree has selected an overload already. Only resolve its virtual slot.
+      return withEntry(info.entry ?? currentEntry,()=>run(()=>{
+        const selected = dispatch.selectMethod(info,[{owner,methods:[method]}],args,[],types);
+        return execute(receiver,selected,{});
+      }));
+    },
     libraryBase(target) {
       const info = objects.get(target);
       if (!info || info.static) return;

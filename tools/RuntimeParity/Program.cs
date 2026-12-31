@@ -19,7 +19,7 @@ object[] fixtures = [
     new NullableOperators(), new QueryExpressions(), new Tuples(), new References(), new Deconstruction(),
     new Dispatch(), new Patterns(), new Boxing(), new HotLoops(), new OverloadSelection(), new IndexersAndKeys(),
     new NaturalLambdas(), new LambdaInference(), new EmptyQueries(), new DtoQueries(),
-    new ParityLookup.Scope.NamespaceLookup(), new CallerInfo(), new TreeVisitors(), new TreeBlocks(), new TreeFactories(), new TreeOperators(), new ExpressionTrees(), new SpanRanges(), new DelegateDefaults(), new GenericCollections(), new SpanOverloads(), new TargetArguments(), new ConditionalCalls(), new InterpolationHandlers(), new CollectionBuilders(), new InlineArrays(), new ModuleAndCollections(), new PriorityCases(), new ConversionChains()
+    new ParityLookup.Scope.NamespaceLookup(), new CallerInfo(), new TreeCalls(), new TreeVisitors(), new TreeBlocks(), new TreeFactories(), new TreeOperators(), new ExpressionTrees(), new SpanRanges(), new DelegateDefaults(), new GenericCollections(), new SpanOverloads(), new TargetArguments(), new ConditionalCalls(), new InterpolationHandlers(), new CollectionBuilders(), new InlineArrays(), new ModuleAndCollections(), new PriorityCases(), new ConversionChains()
 ];
 foreach (object fixture in fixtures)
 {

@@ -87,7 +87,13 @@ export function expressionTrees(runtime) {
     const ownerName = owner && p.isType.fullName(owner);
     let captured,instance;
     function receiver(current) {
-      if (current) return instance ??= make('Constant',ownerName,{Value:immutable({})});
+      if (current) {
+        if (!instance) {
+          instance = make('Constant',ownerName,{Value:immutable({})});
+          metadata.get(instance).receiver = locals.receiver;
+        }
+        return instance;
+      }
       const name = (ownerName ?? 'Program')+'+<>c__DisplayClass0_0';
       return captured ??= make('Constant',name,{Value:immutable({})});
     }
@@ -193,8 +199,11 @@ export function expressionTrees(runtime) {
             return make('Invoke',name,{Expression:parameters.get(expr.callee.name),Arguments});
           if (!['member','name'].includes(expr.callee.kind)) break;
           const source = target(expr.callee,true);
+          const DeclaringType = source.object?.Type ?? describe(source.name);
+          const bound = api.sourceCall(DeclaringType,source.object,expr.callee.name,expr.types ?? [],Arguments);
+          if (bound) return bound;
           const Method = immutable({Name:expr.callee.name,IsStatic:!source.object,
-            DeclaringType:source.object?.Type ?? describe(source.name),ReturnType:describe(name),
+            DeclaringType,ReturnType:describe(name),
             IsGenericMethod:!!expr.types?.length});
           return make('Call',name,{Object:source.object,Method,Arguments});
         }

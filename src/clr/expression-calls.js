@@ -23,7 +23,9 @@ function lowerCall(p,node,child,metadata) {
           !scriptAssignable(p.scriptType(receiver),owner,p.lookupType))
         throw new TypeError('Invalid expression call receiver');
     }
-    let fn;
+    const actual = values.slice();
+    Object.defineProperty(actual,Symbol.for('csharp.hints'),{value:hints});
+    if (context) context.type = type;
     if (native) {
       // The delegate may be invoked from JavaScript with values that do
       // not match its declared signature. Never coerce an object to text.
@@ -31,16 +33,10 @@ function lowerCall(p,node,child,metadata) {
         call.parameters[i].FullName === 'System.Int32' ? !Number.isInteger(value)
           : value != null && typeof value !== 'string'))
         throw new TypeError('Invalid string method argument');
-      fn = native(receiver);
-    } else {
-      const instance = Method.IsStatic ? call.staticObject(owner) : receiver;
-      fn = p.member(instance,Method.Name,{declaring:owner,call:true}).get();
-      if (!p.isType.methodGroups.has(fn)) throw new TypeError('Expected a script method');
+      return p.call(native(receiver),actual,[],{types});
     }
-    const actual = values.slice();
-    Object.defineProperty(actual,Symbol.for('csharp.hints'),{value:hints});
-    if (context) context.type = type;
-    return p.call(fn,actual,[],{types});
+    const instance = Method.IsStatic ? call.staticObject(owner) : receiver;
+    return call.invokeBound(instance,owner,call.method,actual,types);
   },args.length);
   return {kind:'call',callee:{kind:'literal',value:invoke},args};
 }
@@ -92,6 +88,11 @@ export function expressionCalls(api) {
     const input = parameters.map(type=>canonical(typeName(type)));
     if (owner === 'System.Math' && isStatic && key === 'ABS' && input.length === 1 && absTypes.has(input[0]))
       return {name:'Abs',parameters,result:parameters[0],native:()=>math.Abs};
+    if (owner === 'System.Math' && isStatic && (key === 'MIN' || key === 'MAX') &&
+        input.length === 2 && input[0] === input[1] && absTypes.has(input[0])) {
+      const name = key === 'MIN' ? 'Min' : 'Max';
+      return {name,parameters,result:parameters[0],native:()=>math[name]};
+    }
     if (owner !== 'System.String') return;
     const methods = isStatic ? staticStringMethods : stringMethods;
     const signature = methods.find(([name,,...params])=>name.toUpperCase() === key &&
@@ -101,15 +102,16 @@ export function expressionCalls(api) {
     return {name,parameters,result:runtime.describe(result),
       native:target=>isStatic ? stringStatics[name] : stringMember(target,name,runtime.tick)};
   }
-  function script(owner,key,isStatic,types,args) {
+  function script(owner,key,isStatic,types,args,sourceName) {
     for (let depth=0;owner;depth++) {
       if (depth>=64) throw error('Invalid inheritance chain');
-      let found;
+      let found,ambiguous = false;
       for (const method of owner.methods) {
         runtime.tick();
         if (!!method.static !== isStatic || method.explicitInterface || method.refReturn ||
             method.name === owner.name || method.name === '~'+owner.name || blocked.has(method.name) ||
-            method.name.toUpperCase() !== key || (method.generic?.length ?? 0) !== types.length ||
+            (sourceName ? method.name !== sourceName : method.name.toUpperCase() !== key) ||
+            (method.generic?.length ?? 0) !== types.length ||
             method.parameters.length !== args.length || method.parameters.some(p=>['ref','out','in'].includes(p.modifier)))
           continue;
         const modifiers = method.modifiers ?? [];
@@ -120,11 +122,23 @@ export function expressionCalls(api) {
         if (!closed) continue;
         const parameters = closed.parameters.map(p=>runtime.describe(p.type,closed.lexical ?? owner));
         if (!parameters.every((type,i)=>compatible(args[i],type))) continue;
+        if (sourceName) {
+          // Prefer the exact declared signature of a source lambda. A
+          // name-based factory call still uses reflection's ambiguity rules.
+          const exact = parameters.every((type,i)=>type === args[i].Type);
+          if (found && exact === found.exact) ambiguous = true;
+          if (!found || exact && !found.exact) {
+            found = {owner,method,name:method.name,visible,parameters,exact,
+              result:runtime.describe(closed.result,closed.lexical ?? owner)};
+            ambiguous = false;
+          }
+          continue;
+        }
         if (found && found.visible === visible) throw invalid('Ambiguous method');
-        if (!found || visible) found = {owner,name:method.name,visible,parameters,
+        if (!found || visible) found = {owner,method,name:method.name,visible,parameters,
           result:runtime.describe(closed.result,closed.lexical ?? owner)};
       }
-      if (found) return found;
+      if (found) return ambiguous ? undefined : found;
       owner = owner.base && runtime.lookupType(owner.base,owner.baseLexical ?? owner);
     }
   }
@@ -156,17 +170,27 @@ export function expressionCalls(api) {
     const owner = runtime.descriptorType(descriptor);
     const types = snapshot(typeArguments,typeName);
     const args = argumentsOf(rest);
+    const node = resolve(descriptor,isStatic ? null : source,owner,name,types,args);
+    if (!node) throw invalid('No matching method');
+    return node;
+  }
+  api.sourceCall = (descriptor,instance,name,types,args)=>{
+    if (!descriptor || blocked.has(name)) return;
+    return resolve(descriptor,instance,runtime.descriptorType(descriptor),name,types,args,true);
+  };
+  function resolve(descriptor,instance,owner,name,types,args,source=false) {
+    const isStatic = !instance;
     const key = name.toUpperCase();
-    const match = typeof owner === 'object' ? script(owner,key,isStatic,types,args)
+    const match = typeof owner === 'object' ? script(owner,key,isStatic,types,args,source ? name : undefined)
       : !types.length && builtin(owner,key,isStatic,args);
-    if (!match) throw invalid('No matching method');
+    if (!match || source && match.name !== name) return;
     const Method = immutable({Name:match.name,DeclaringType:match.owner ? runtime.describe(match.owner) : descriptor,
       IsStatic:isStatic,IsPublic:match.visible ?? true,ReturnType:match.result,IsGenericMethod:!!types.length,
       GetGenericArguments:()=>types.map(t=>runtime.describe(t)),
       GetParameters:()=>match.parameters.map((ParameterType,Position)=>immutable({ParameterType,Position}))});
-    const call = {...match,Method,types,staticObject:runtime.staticObject};
+    const call = {...match,Method,types,staticObject:runtime.staticObject,invokeBound:runtime.invokeBound};
     methods.set(Method,call);
-    return create(call,isStatic ? null : source,args);
+    return create(call,instance,args);
   }
   return {Call};
 }

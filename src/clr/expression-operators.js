@@ -8,7 +8,7 @@ const logical = new Set(['AndAlso','OrElse']);
 const shifts = new Set(['LeftShift','RightShift']);
 const equality = new Set(['Equal','NotEqual']);
 const comparisons = new Set([...equality,'LessThan','LessThanOrEqual','GreaterThan','GreaterThanOrEqual']);
-const binary = new Set([...arithmetic,...bitwise,...logical,...shifts,...comparisons,'Coalesce']);
+const binary = new Set([...arithmetic,...bitwise,...logical,...shifts,...comparisons,'Coalesce','Power']);
 const unary = new Set(['Negate','NegateChecked','UnaryPlus','Increment','Decrement','Not','OnesComplement','IsTrue','IsFalse']);
 const casts = new Set(['Convert','ConvertChecked','TypeAs','Unbox']);
 const integers = new Set(['byte','sbyte','short','ushort','int','uint','long','ulong']);
@@ -38,6 +38,8 @@ export function expressionOperators(api) {
     if (method!=null) throw error('Custom operator methods are not supported');
   }
   function methodInfo(kind,base,result) {
+    if (kind==='Power') return immutable({Name:'Pow',IsStatic:true,
+      DeclaringType:runtime.describe('System.Math'),ReturnType:runtime.describe('double')});
     if (!['decimal','string','System.DateTime','System.TimeSpan'].includes(base)) return null;
     const op = kind.replace(/Checked$/,'');
     return immutable({Name:'op_'+(operatorNames[op] ?? op),IsStatic:true,
@@ -61,7 +63,11 @@ export function expressionOperators(api) {
     // nullable, but BinaryExpression.IsLifted follows the left operand.
     const lifted = kind!=='Coalesce' && a.nullable;
     if (kind==='Coalesce') result = coalesce(a,b);
-    else if (shifts.has(kind)) {
+    else if (kind==='Power') {
+      // The built-in factory binds Math.Pow(double, double) without
+      // inserting implicit numeric conversions for either argument.
+      if (a.base!=='double' || a.type!==b.type) invalid(kind);
+    } else if (shifts.has(kind)) {
       if (!integers.has(a.base) || b.base!=='int') invalid(kind);
       if (lifted || b.nullable) result = a.base+'?';
     } else if (comparisons.has(kind)) {

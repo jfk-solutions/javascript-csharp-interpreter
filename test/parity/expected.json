@@ -988,6 +988,20 @@
     "ThisInitializer": ".ctor/2 * 3",
     "UnaryOperatorName": "op_UnaryNegation"
   },
+  "TreeCalls": {
+    "Absolute": "6",
+    "CapturedInstance": "16",
+    "CapturedLocal": "13",
+    "ChainedSubstring": "ef",
+    "ChangedReceiver": "CDEF",
+    "InstanceChain": "11",
+    "InstanceMethod": "15",
+    "NestedMath": "96",
+    "ReusedParameter": "True",
+    "StaticChain": "10",
+    "StaticMethod": "1520",
+    "Substring": "cde"
+  },
   "TreeVisitors": {
     "LiveCaptureAfterRewrite": "55",
     "ReplaceBinary": "6",

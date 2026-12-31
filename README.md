@@ -321,7 +321,7 @@ using System;
 using System.Linq.Expressions;
 
 int fee = 2;
-Expression<Func<int, int>> price = hours => hours * 3 + fee;
+Expression<Func<int, int>> price = hours => Math.Max(1, hours) * 3 + fee;
 var revised = (Expression<Func<int, int>>)new ChangeRate().Visit(price);
 var before = price.Compile();
 var after = revised.Compile();
@@ -337,7 +337,9 @@ class ChangeRate : ExpressionVisitor
 }
 ```
 
-Captured locals appear as symbolic closure members. Closure names and constant folding can differ from Roslyn. `Expression.Call` binds by name for script methods, selected string operations and `Math.Abs`. You can reuse the resulting `.Method` in another `Expression.Call` within the same session. Copied descriptors, arbitrary reflection metadata and methods from other sessions are rejected. Recompiling arbitrary rewritten source calls and translating queries for external providers remain outside this subset.
+The [method call examples](test/parity/TreeCalls.cs) cover rewritten lambdas with captured instances, nested calls and virtual dispatch through bound methods. The supported calls include script methods with matching signatures, selected string operations and numeric overloads of `Math.Abs`, `Math.Min` and `Math.Max`. A rewritten call keeps its original overload even if a replacement argument has a more specific type. You can reuse its `.Method` in another `Expression.Call` within the same session. Copied descriptors, arbitrary reflection metadata and methods from other sessions are rejected.
+
+Captured locals appear as symbolic closure members. Closure names and constant folding can differ from Roslyn. Calls without a supported binding can still appear in the inspected tree. Recompiling a rewritten tree containing such calls and translating queries for external providers remain outside this subset.
 
 If the delegate signature is known only at runtime, `Expression.Lambda(sum, x).Compile().DynamicInvoke(4)` returns a boxed result. This overload accepts individual arguments or an `object[]`. The interpreter supports it on delegates returned by expression tree compilation.
 

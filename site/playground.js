@@ -462,7 +462,7 @@ foreach (int count in new[] { 2, 3, 5, 10 })
 using System.Linq.Expressions;
 
 int fee = 2;
-Expression<Func<int, int>> price = hours => hours * 3 + fee;
+Expression<Func<int, int>> price = hours => Math.Max(1, hours) * 3 + fee;
 var revised = (Expression<Func<int, int>>)new ChangeRate().Visit(price);
 var before = price.Compile();
 var after = revised.Compile();
@@ -470,7 +470,7 @@ var after = revised.Compile();
 // Both rules see the current fee. Only the hourly rate changes.
 fee = 4;
 Console.WriteLine("Hours    Before    After");
-foreach (int hours in new[] { 1, 4, 8, 24 })
+foreach (int hours in new[] { 0, 1, 4, 8, 24 })
     Console.WriteLine($"{hours,5}    {before(hours),6}    {after(hours),5}");
 
 class ChangeRate : ExpressionVisitor

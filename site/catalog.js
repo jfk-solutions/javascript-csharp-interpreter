@@ -190,10 +190,11 @@ export const catalog = [
     name:'System.Linq.Expressions',
     description:'Inspect a typed lambda and call Compile() to get an interpreted delegate. Both Compile overloads run inside the interpreter.',
     types:[
-      type('Expression', 'Parameter Variable Constant Default Empty Block Assign AddAssign SubtractAssign MultiplyAssign Add Subtract Multiply Divide Modulo Equal NotEqual LessThan GreaterThan AndAlso OrElse Condition IfThen IfThenElse Convert TypeIs ArrayLength ArrayIndex ArrayAccess NewArrayInit NewArrayBounds Property Field PropertyOrField Invoke Call Lambda MakeBinary MakeUnary',
+      type('Expression', 'Parameter Variable Constant Default Empty Block Assign AddAssign SubtractAssign MultiplyAssign PowerAssign Add Subtract Multiply Divide Modulo Power Equal NotEqual LessThan GreaterThan AndAlso OrElse Condition IfThen IfThenElse Convert TypeIs ArrayLength ArrayIndex ArrayAccess NewArrayInit NewArrayBounds Property Field PropertyOrField Invoke Call Lambda MakeBinary MakeUnary',
         'Build formulas at runtime. Reuse the parameter object when you bind the body to a lambda.'),
       type('ExpressionVisitor', 'Visit VisitAndConvert VisitBinary VisitBlock VisitConstant VisitLambda VisitParameter VisitUnary', 'Override a visitor method to replace a node. Unchanged branches keep their identity.'),
       type('BlockExpression', 'Variables Expressions Result Update'),
+      type('MethodCallExpression', 'Object Arguments Method Update', 'Reuse a bound method in the same session. Updating arguments preserves the selected overload.'),
       type('Expression<TDelegate>', 'Body Parameters ReturnType NodeType Type Compile ToString Update'),
       type('LambdaExpression', 'Body Parameters ReturnType Name TailCall Compile ToString',
         'Use DynamicInvoke on the compiled delegate to pass an object array and receive a boxed result.'),
