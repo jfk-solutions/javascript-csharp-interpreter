@@ -69,13 +69,21 @@ function trimCodeEnd(text) {
   return end === trimmed.length ? trimmed : text.slice(0, end);
 }
 
-function symbol(name, index) {
+// Roslyn validates the full directive token, but when the spelling exceeds
+// 128 UTF-16 units its value is the raw prefix, even for escaped names.
+// Ordinary C# identifiers and externally supplied symbols have no such cap.
+function directiveIdentifier(text, index) {
+  const name = identifier(text, index);
+  return text.length > 128 ? text.slice(0, 128) : name;
+}
+
+function symbol(name, index, fromDirective = false) {
   const token = typeof name === 'string' && match(word, name, 0);
   if (!token || token.startsWith('@'))
     invalid('Expected preprocessor symbol', index);
   if (token !== name) invalid('Expected end of directive', index + name.length - name.slice(token.length).trimStart().length);
   if (name === 'true' || name === 'false') invalid('Invalid preprocessor symbol', index);
-  return identifier(name, index);
+  return fromDirective ? directiveIdentifier(name, index) : identifier(name, index);
 }
 
 // Validate #line's two grammars. Paths are metadata, so keep slashes inside
@@ -221,7 +229,7 @@ export function tokenize(source, predefined = [], includeEnds = false, onLine, o
         case 'define':
         case 'undef': {
           if (directiveKeywords.has(arg)) invalid('Invalid preprocessor symbol', argAt);
-          const name = symbol(arg, argAt);
+          const name = symbol(arg, argAt, true);
           if (active) {
             if (tokens.length) invalid('Symbols must be declared before code', commandAt);
             if (command === 'define') symbols.add(name);
@@ -341,7 +349,7 @@ function condition(source, symbols, offset, end) {
     if (!text || text.startsWith('@') || directiveKeywords.has(text))
       invalid('Invalid preprocessor expression', offset + at);
     if (!/^\s/.test(text)) {
-      tokens.push(name ? identifier(text, offset + at) : text);
+      tokens.push(name ? directiveIdentifier(text, offset + at) : text);
       positions.push(offset + at);
     }
     at += text.length;

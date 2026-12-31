@@ -156,6 +156,34 @@ test('caller symbols combine with Unicode symbols and #undef affects only this f
   assert.equal(tokenize('#if RELEASE\nagain\n#endif', symbols)[0].text, 'again');
 });
 
+test('long directive symbols compare the first 128 source units without truncating ordinary names', () => {
+  const prefix = 'Δ'.repeat(128);
+  const source = [
+    '#define ' + prefix + 'A', '#if ' + prefix + 'B', 'class ' + prefix + 'C {}', '#endif',
+    '#if false', 'ignored', '#elif ' + prefix, 'ok', '#endif',
+  ].join('\n');
+  assert.deepEqual(words(source), ['class',prefix + 'C','{','}','ok']);
+  const undef = '#define ' + prefix + 'A\n#undef ' + prefix + 'B\n#if ' + prefix + '\nwrong\n#endif';
+  assert.deepEqual(words(undef), []);
+  const external = '#if ' + prefix + 'A\nok\n#endif';
+  assert.equal(tokenize(external, [prefix + 'A']).length, 1);
+  assert.equal(tokenize(external, [prefix])[0].text, 'ok');
+  errorAt('#define ' + prefix + '\\u003F', '\\u003F');
+});
+
+test('the directive name limit counts escapes and ignored Unicode format characters before decoding', () => {
+  for (const spelling of ['A\\u0042', 'A\u200bB']) {
+    const exact = spelling.padEnd(128, 'x');
+    const decoded = 'AB' + 'x'.repeat(128 - spelling.length);
+    const source = [
+      '#define ' + exact, '#if ' + decoded, '#define HIT', '#endif',
+      '#undef ' + exact, '#define ' + exact + 'A',
+      '#if ' + decoded + 'A', 'wrong', '#elif HIT && ' + exact + 'B', 'long', '#endif',
+    ].join('\n');
+    assert.deepEqual(words(source), ['long']);
+  }
+});
+
 test('preprocessor booleans ignore ASCII case while ordinary symbols retain it', () => {
   const source = [
     '#define False', '#undef TRUE', '#define Debug', '#define FALſE',

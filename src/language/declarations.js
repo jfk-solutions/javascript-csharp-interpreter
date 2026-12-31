@@ -681,9 +681,10 @@ export function mergePartials(classes) {
     if (cls.extensions) (first.extensions ??= []).push(...cls.extensions);
     return false;
   });
+  const resolveShort = partialTypeNames(merged);
   for (const cls of partials.values()) {
     cls.constraints = uniqueConstraints(cls.constraints);
-    const signature = member=>partialSignature(member,cls,aliases);
+    const signature = member=>partialSignature(member,cls,aliases,resolveShort);
     cls.fields = combineMembers(cls.fields,signature,field => field.get || field.set || field.add || field.remove);
     cls.methods = combineMembers(cls.methods,signature,method => method.body);
   }
@@ -717,6 +718,65 @@ const predefined = new Map([
   ['System.Decimal','decimal'],['System.Object','object'],['dynamic','object']
 ]);
 
+// Resolve only the CLR short names that can affect signature matching.
+// Imports are lexical: an inner namespace's using System can take precedence
+// over a type in an enclosing namespace, but not a type in its own scope.
+const systemNames = new Set([...predefined.keys()].filter(n=>n.startsWith('System.')).map(n=>n.slice(7)));
+const predefinedKeywords = new Set(predefined.values());
+function partialTypeNames(classes) {
+  const cache = new WeakMap();
+  let declared;
+  const segment = (name,arity)=>arity ? name+'~'+arity : name;
+  const join = (prefix,name)=>prefix ? prefix+'.'+name : name;
+  function container(cls) {
+    const parent = cls.declaringType?.split('.').map((name,i)=>segment(name,cls.declaringArities[i]));
+    return parent ? join(cls.namespace,parent.join('.')) : cls.namespace;
+  }
+  function index() {
+    declared = new Map();
+    function add(key,cls) {
+      if (!declared.has(key)) declared.set(key,new Set());
+      declared.get(key).add(cls.fileLocal ? cls.sourcePath : null);
+    }
+    for (const cls of classes) {
+      if (cls.arity===1 && cls.name==='Nullable' || !cls.arity && systemNames.has(cls.name))
+        add(join(container(cls),cls.name),cls);
+      for (const param of cls.generic) if (systemNames.has(param))
+        add(join(join(container(cls),segment(cls.name,cls.arity)),param),cls);
+    }
+  }
+  function resolve(name,scope,imports) {
+    if (!declared) index();
+    const shadows = prefix=>{
+      const paths = declared.get(join(prefix,name));
+      return paths && (paths.has(null) || paths.has(scope.sourcePath));
+    };
+    let level = join(container(scope),segment(scope.name,scope.generic.length));
+    while (level.length > scope.namespace.length) {
+      if (shadows(level)) return name;
+      level = level.slice(0,Math.max(0,level.lastIndexOf('.')));
+    }
+    for (;;) {
+      if (shadows(level)) return name;
+      if (imports.has(level)) return 'System.'+name;
+      if (!level) return name;
+      level = level.slice(0,Math.max(0,level.lastIndexOf('.')));
+    }
+  }
+  return (name,scope,generic)=>{
+    if (generic ? name!=='Nullable' : !systemNames.has(name)) return name;
+    let entry = cache.get(scope);
+    if (!entry) {
+      const imports = new Set();
+      for (const u of scope.usings) if (!u.alias && !u.static && u.name==='System') imports.add(u.namespace);
+      cache.set(scope,entry={imports,names:new Map()});
+    }
+    if (!entry.imports.size) return name;
+    if (!entry.names.has(name)) entry.names.set(name,resolve(name,scope,entry.imports));
+    return entry.names.get(name);
+  };
+}
+
 const typeToken = /((?:global::)?[\p{L}\p{N}\p{M}\p{Pc}.]+|\[,*\])(\??)/gu;
 
 // On an unconstrained T (and on a reference-constrained T) the '?' is
@@ -739,15 +799,16 @@ function nullableSignature(type) {
   });
 }
 
-function partialSignature(member,owner,aliases) {
-  const usings = member.lexical?.usings ?? owner.usings;
+function partialSignature(member,owner,aliases,resolveShort) {
+  const scope = member.lexical ?? owner;
+  const usings = scope.usings;
   let imports = aliases.get(usings);
   if (!imports && usings) {
     aliases.set(usings,imports = new Map());
     for (const u of usings) if (u.alias) imports.set(u.alias,u.name);
   }
   // Remove annotations on known reference types, preserving nullable values.
-  const token = (_,name,nullable)=>{
+  const token = (text,name,nullable,offset,source)=>{
     if (name[0] === '[') return name;
     const absolute = name.startsWith('global::');
     if (absolute) name = name.slice(8);
@@ -757,10 +818,9 @@ function partialSignature(member,owner,aliases) {
         return '$' + position + (nullable && valueConstrained(member,name) ? '?' : '');
       if (owner.generic.includes(name))
         return name + (nullable && valueConstrained(owner,name) ? '?' : '');
-    }
-    if (!absolute && imports?.size) {
-      const root = name.split('.',1)[0];
-      if (imports.has(root)) name = imports.get(root) + name.slice(root.length);
+      const root = imports?.size && name.split('.',1)[0];
+      if (root && imports.has(root)) name = imports.get(root) + name.slice(root.length);
+      else name = resolveShort(name,scope,source[offset+text.length]==='<');
     }
     const normalized = predefined.get(name) ?? name;
     return normalized === 'string' || normalized === 'object' ? normalized : normalized + nullable;
@@ -798,6 +858,10 @@ function combineMembers(members,signature,hasBody) {
     member.parameters?.forEach((parameter,i)=>{
       const target = implementation.parameters[i];
       if (target.name !== parameter.name) target.definitionName = parameter.name;
+      // A matched keyword on the defining side is unambiguous. Retain it
+      // for binding when the body used an imported short name or alias.
+      if (predefinedKeywords.has(parameter.type) && systemNames.has(target.type))
+        target.type = parameter.type;
       target.init = parameter.init;
       mergeAttributes(target,parameter);
     });
