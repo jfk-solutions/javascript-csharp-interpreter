@@ -8,6 +8,7 @@ import { referenceArgument } from './references.js';
 import { itemType } from './patterns.js';
 import { markBox } from './boxing.js';
 import { tupleFields } from './tuples.js';
+import { stackElement } from './spans.js';
 import { asyncExceptions } from './async-exceptions.js';
 
 // Only branches that can suspend require a continuation. Ordinary subtrees
@@ -223,8 +224,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
     const reduced = {...node};
     // Keep the C# type even when the value fits in a narrower JS number.
     // A snapshot need not represent a constant expression.
-    function* snapshot(child,expected) {
-      const hint = {};
+    function* snapshot(child,expected,hint = {}) {
       const value = yield* expression(child,frame,expected,hint);
       const result = literal(value,hint.type,!!hint.constant && !asynchronous(child));
       result.boxedType = hint.boxedType;
@@ -327,16 +327,29 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         return value;
       }
       case 'throw': throw new Thrown(yield* run(node.expr));
-      case 'member': case 'index':
-        reduced.target = yield* snapshot(node.target);
-        if (node.optional && reduced.target.value == null) return null;
-        if (node.args) reduced.args = yield* sequence(node.args);
-        break;
+      case 'member': case 'index': {
+        const receiver = {chain:true};
+        reduced.target = yield* snapshot(node.target,undefined,receiver);
+        const target = reduced.target.value;
+        if (node.args && target !== p.skipped && !(node.optional && target == null))
+          reduced.args = yield* sequence(node.args);
+        const result = evaluate(reduced,frame,type,context);
+        // A literal snapshot keeps the value and type, but cannot carry
+        // an earlier ?. through a subsequent non-optional access itself.
+        if (!receiver.conditionalAccess || node.optional) return result;
+        const owner = frame.owner ?? p.scriptType(frame.receiver);
+        if (context.invocation) context.result ??= p.accessType(receiver.type,node,owner,context.invocation);
+        else context.type ??= p.accessType(receiver.type,node,owner);
+        return p.finishAccess(context,node,result);
+      }
       case 'call': {
         if (p.omitCall?.(node,frame)) return;
-        const callee = {call:true};
+        const callee = {chain:true,call:true,invocation:node};
         const fn = yield* expression(node.callee,frame,undefined,callee);
-        if (fn == null && node.callee.optional) return null;
+        if (fn === p.skipped) {
+          context.type = callee.result;
+          return p.finishAccess(context,node,context.chain && !node.parenthesized ? p.skipped : null);
+        }
         if (typeof fn !== 'function') throw new TypeError('Expected callable');
         const plans = argumentPlans(fn,node.args,frame,node,callee.type);
         const {args,hints,names} = yield* argumentsFor(node.args,frame,node,plans);
@@ -347,8 +360,9 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
           context.delegateOwner = callee.typeOwner ?? frame.owner;
         }
         context.cooperative = node.cooperative;
-        const result = p.call(fn,args,names,context);
-        return node.cooperative && p.suspended(result) ? yield result : result;
+        let result = p.call(fn,args,names,context);
+        if (node.cooperative && p.suspended(result)) result = yield result;
+        return callee.conditionalAccess ? p.finishAccess(context,node,result) : result;
       }
       case 'new': case 'with': {
         let constructed;
@@ -420,6 +434,16 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         }
         yield* populate(()=>value,node.init);
         return value;
+      }
+      case 'stackalloc': {
+        // Reject unsafe destinations before evaluating even an awaited size.
+        const element = stackElement(node,type);
+        reduced.sizes = yield* sequence(node.sizes);
+        if (node.init) {
+          reduced.init = [];
+          for (const item of node.init) reduced.init.push(yield* snapshot(item,element));
+        }
+        break;
       }
       case 'array': {
         if (node.queryRow) {

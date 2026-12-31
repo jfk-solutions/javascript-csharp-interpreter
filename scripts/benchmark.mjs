@@ -142,6 +142,13 @@ async function workloads(directory) {
     }
   `),2,2 * 3 * 250 * 251 + 1);
 
+  invoke('linq-range-count',await interpreter.createAsync(`
+    using System.Linq;
+    class Work {
+      public int Run(int seed) => Enumerable.Range(seed,10000).Count();
+    }
+  `),10,100000);
+
   invoke('boxing',interpreter.create(`
     class Work {
       public int Run(int seed) {

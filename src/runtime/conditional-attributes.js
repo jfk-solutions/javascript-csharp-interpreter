@@ -56,7 +56,8 @@ function constantField(node,owner,scope,p) {
 
 // Read only syntax. Calling the evaluator here could initialize a class or
 // invoke a getter merely to decide whether to omit a call.
-function symbolName(node,owner,scope,p,budget) {
+export {symbolName as constantString};
+function symbolName(node,owner,scope,p,budget = {nodes:128,characters:1_000_000}) {
   if (!node || --budget.nodes<0) return;
   if (node.kind==='literal' && typeof node.value==='string' && !node.numericType)
     return node.value;

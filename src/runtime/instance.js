@@ -23,8 +23,10 @@ import {collectionAssignable,scriptAssignable} from './assignability.js';
 import {satisfiesConstraints} from './constraints.js';
 import {extensions} from './extensions.js';
 import {scriptValues} from './values.js';
+import {recordCloner} from './record-copy.js';
+import {recordFormatting} from './record-format.js';
 import {inlineArrays} from './inline-arrays.js';
-import {inlineSpan} from './spans.js';
+import {inlineSpan,managedSpan} from './spans.js';
 import {collectionBuilders} from './collection-builder.js';
 import {interpolationHandlers,isHandler} from './interpolation-handlers.js';
 import {handlerArguments} from './handler-arguments.js';
@@ -54,11 +56,22 @@ export function createSession(unit,options,extra,perEntry=true) {
     const entry = currentEntry;
     return (...args)=>entry === currentEntry ? fn(...args) : withEntry(entry,()=>fn(...args));
   }
+  // The linker replaces member lists on session-local declarations only.
+  // Open generic types can otherwise point directly into the parsed unit.
+  if (unit.classes.some(c=>c.kind==='record' && c.base))
+    unit = {...unit,classes:unit.classes.map(c=>c.kind==='record' && c.base ? {...c} : c)};
   const {root,binding,staticImports,namespaceMember,namespacePath,nested,declaring,expand,imports,fullName} = names(unit);
   const generic = generics(tick,declaring);
-  function lookupType(name,owner) {
+  const linkedRecords = new WeakSet();
+  function resolveType(name,owner) {
     const match = binding(name,owner);
     if (match?.type) return generic.close(match.type,match.expanded ?? name,owner);
+  }
+  function lookupType(name,owner) {
+    const type = resolveType(name,owner);
+    // Reflection can inspect a record before its first allocation.
+    if (type?.kind === 'record' && type.base && !linkedRecords.has(type)) hierarchy(type);
+    return type;
   }
   const host = hostBindings();
   const suspensions = new WeakSet();
@@ -104,9 +117,43 @@ export function createSession(unit,options,extra,perEntry=true) {
     while (type) {
       if (chain.includes(type) || chain.length >= 64) throw new Error('Invalid inheritance chain');
       chain.push(type);
-      type = lookupType(type.base,type.baseLexical ?? type);
+      type = resolveType(type.base,type.baseLexical ?? type);
     }
+    if (chain[0]?.kind === 'record' && !linkedRecords.has(chain[0])) linkRecordMembers(chain);
     return chain;
+  }
+
+  // A positional parameter reuses an accessible concrete member inherited
+  // from a base record. Keep the parameter for base(...) and deconstruction,
+  // but leave the inherited storage entirely under the base constructor.
+  function linkRecordMembers(chain) {
+    const inherited = new Map();
+    for (let i=chain.length-1;i>=0;i--) {
+      const owner = chain[i];
+      if (owner.kind !== 'record') continue;
+      if (inherited.size && !linkedRecords.has(owner)) {
+        const reused = new Set();
+        owner.fields = owner.fields.flatMap(field=>{
+          const base = field.primary && inherited.get(field.name);
+          if (!base) return field;
+          if (base.modifiers?.includes('abstract')) return {...field,modifiers:['public','override']};
+          reused.add(field.name);
+          return [];
+        });
+        if (reused.size) owner.methods = owner.methods.map(ctor=>{
+          if (!ctor.primary || ctor.body?.kind !== 'block') return ctor;
+          const items = ctor.body.items.filter(({expr})=>
+            !(expr?.kind === 'assign' && expr.left?.target?.receiver && reused.has(expr.left.name)));
+          return {...ctor,body:{...ctor.body,items}};
+        });
+      }
+      linkedRecords.add(owner);
+      if (i) for (const field of owner.fields) {
+        if (field.static || field.event || field.explicitInterface || field.parameters) continue;
+        if (field.public || field.modifiers?.some(m=>m==='internal' || m==='protected'))
+          inherited.set(field.name,field);
+      }
+    }
   }
   const enumNames = new Set(unit.classes.filter(c=>c.kind==='enum').map(c=>c.name));
   function isType(value,name,sourceType) {
@@ -168,11 +215,11 @@ export function createSession(unit,options,extra,perEntry=true) {
       Object.defineProperty(args,Symbol.for('csharp.hints'),{value:[{type:sourceType}]});
       return invoke(staticObject(owner),[method],args);
     },(owner,args)=>construct(fullName(owner),args,null,undefined,owner));
-  const {copyValue,structKey,clone,valueEquals} = scriptValues(objects,lookupType,coerce,tick,()=>inline);
+  const {copyValue,structKey,clone:cloneStorage,valueEquals} = scriptValues(objects,lookupType,coerce,tick,()=>inline);
   const inline = inlineArrays({objects,lookupType,tick,coerce,copyValue,defaultValue});
   const execution = {tick,run,resume,capture,bindEntry,copyValue,structKey,valueEquals,extraLevels:new WeakMap(),running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
-    call,constructScript:cls=>construct(fullName(cls),[],null,undefined,cls),
+    call,formatValue:value=>p.format(value),constructScript:cls=>construct(fullName(cls),[],null,undefined,cls),
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,httpTransport:options.httpTransport,
     networkInterfaces:options.networkInterfaces,virtualFiles:options.virtualFiles,
     virtualDrives:options.virtualDrives,
@@ -250,7 +297,9 @@ export function createSession(unit,options,extra,perEntry=true) {
     return apply ? apply() : copyValue(local ? clr.convert(value,type) ?? value : value,sourceType);
   }
   const p = {...execution,diagnostics:options.diagnostics,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,userConversion,callback,
-    defaultValue,implicit,format:clr.format,deconstruct:clr.deconstruct,clone,call,operator,statement:(...args)=>statement(...args)};
+    defaultValue,implicit,format:recordFormatting(objects,scriptMember,tick,resume,clr),
+    deconstruct:clr.deconstruct,call,operator,statement:(...args)=>statement(...args)};
+  p.clone = recordCloner(p,{objects,cloneStorage,withEntry,allocate,bodyValue,lifetime});
   p.scriptType = value=>objects.get(value)?.chain[0];
   Object.assign(p,{imports,staticImports,methodsFor});
   p.argumentLevels = (fn,type,locals)=>{
@@ -390,7 +439,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     finally { currentMethod = previous; }
   }
   function call(fn,args,names,context) {
-    if (context?.delegateType && names?.some(Boolean))
+    if (context?.delegateType)
       ({args,names}=delegateArguments(fn,args,names,context,p));
     if (wait && fn===sleepCall && context?.cooperative) {
       const pending = wait(...args);
@@ -574,6 +623,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       if (context.indexName) context.indexNames = [context.indexName];
       const ref = scriptMember(info,'this',indices,context);
       if (ref) return ref;
+      if (context.indexOnly) return;
     }
     if (!['string','number'].includes(typeof key) || blocked.has(key))
       throw new Error('Unavailable member');
@@ -600,12 +650,17 @@ export function createSession(unit,options,extra,perEntry=true) {
         if (child) return read(staticObject(generic.specialize(child,context.types,info.chain[0])));
       }
       if (key === 'GetType') return read(()=>clr.describe(info.chain[0]));
+      if (key === 'ToString' && !info.static && info.chain[0].kind==='record')
+        return {result:'string',get:()=>()=>p.format(target)};
       if (key === 'ToString' && !info.static && info.chain[0].kind==='union')
         return read(()=>fullName(info.chain[0]));
       if (key === 'Equals' && !info.static) return read(other=>valueEquals(target,other));
       if (key === 'GetHashCode' && !info.static && inline.describe(info.chain[0])) return read(()=>structKey(target));
     } else {
       if (key === 'GetType' && target != null && own(target,key)) return hostReference(target,key,host);
+      if (key === 'Count' && !context.call && Array.isArray(target) && !own(target,key) &&
+          /^(?:System\.Collections\.Generic\.)?I(?:ReadOnly)?(?:List|Collection)</.test(context.receiverType))
+        return {...read(target.length),type:'int'};
       const ref = clr.member(target,key,context) ?? hostReference(target,key,host);
       if (ref && context.index && Array.isArray(target)) {
         const type = ref.type ?? itemType(target[Symbol.for('csharp.arrayType')] ?? context.receiverType);
@@ -721,6 +776,8 @@ export function createSession(unit,options,extra,perEntry=true) {
     }),fields,copyValue);
     const primitive = primitiveDefault(name);
     if (primitive!=null || !name || name.endsWith('?') || name.endsWith(']')) return primitive;
+    if (/^(?:System\.)?(?:ReadOnly)?Span</.test(name) && !lookupType(name,owner))
+      return managedSpan(p,[],typeArguments(name)[0],name,false);
     if (!valueDeclarations.has(simple(name)))
       return clr.defaults[simple(name)]?.(typeArguments(name)) ?? primitive;
     const cls = lookupType(name,owner);
@@ -822,6 +879,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       return value;
     }
     if (!args.length) {
+      if (/^(?:System\.)?(?:ReadOnly)?Span</.test(name)) return defaultValue(name,owner);
       const initial = primitiveDefault(name);
       if (initial!=null) return initial;
       if (key==='object') return Object.create(null);

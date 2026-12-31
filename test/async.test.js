@@ -629,6 +629,74 @@ test('script GetAsyncEnumerator, MoveNextAsync, Current and asynchronous disposa
   assert.equal(await script.invoke('Read'),6);
 });
 
+test('awaited stackalloc sizes and initializers create managed views after suspension',async t=>{
+  const instance = await create(`
+    int calls;
+    async Task<int> Next() { await Task.Yield(); return ++calls; }
+    async Task<int> Size() {
+      Span<int> items = stackalloc int[await Next() + 2];
+      items[1..].Fill(4);
+      return items.Length * 10 + items[1] + items[2];
+    }
+    async Task<int> Initialize() {
+      calls = 0;
+      ReadOnlySpan<int> items = stackalloc[] { ++calls, await Next(), ++calls };
+      return items[0] * 100 + items[1] * 10 + items[2];
+    }
+    async Task Invalid() { calls = 0; var items = stackalloc int[await Next()]; }
+    int Calls() => calls;
+  `);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Size'),38);
+  assert.equal(await instance.invoke('Initialize'),123);
+  await assert.rejects(instance.invoke('Invalid'),/Unsafe memory access/);
+  assert.equal(instance.invoke('Calls'),0);
+});
+
+test('awaited collection expressions support span parameters, spreads and mutable slices',async t=>{
+  const instance = await create(`
+    int Read(ReadOnlySpan<int> values) => values.Slice(1)[0] + values[0];
+    async Task<int> Run() {
+      int n = Read([await Task.FromResult(5), ..await Task.FromResult(new[]{2,3})]);
+      Span<int> items = [n, await Task.FromResult(9)];
+      items.Slice(1).Fill(4);
+      return items[0] * 10 + items[1];
+    }
+  `);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run'),74);
+});
+
+test('conditional delegate calls lift results and skip remaining awaited arguments and indexes',async t=>{
+  const instance = await create(`
+    async Task<int> Invoke(bool active) {
+      int calls = 0;
+      Func<int,int> fn = null;
+      if (active) fn = n => n + 4;
+      var value = (await Task.FromResult(fn))?.Invoke(await Task.FromResult(++calls));
+      return value.GetValueOrDefault(8) * 10 + calls;
+    }
+    async Task<int> Index(bool active) {
+      int calls = 0;
+      Func<int,int[]> fn = null;
+      if (active) fn = n => new int[]{ n, n + 1, n + 2 };
+      var value = fn?.Invoke(await Task.FromResult(++calls))[await Task.FromResult(++calls)];
+      return value.GetValueOrDefault(8) * 10 + calls;
+    }
+    async Task<int> Parenthesized() {
+      Func<int,string> fn = null;
+      try { return (fn?.Invoke(await Task.FromResult(5))).Length; }
+      catch (NullReferenceException) { return -1; }
+    }
+  `);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Invoke',false),80);
+  assert.equal(await instance.invoke('Invoke',true),51);
+  assert.equal(await instance.invoke('Index',false),80);
+  assert.equal(await instance.invoke('Index',true),32);
+  assert.equal(await instance.invoke('Parenthesized'),-1);
+});
+
 test('awaited collection spreads enumerate before the next await, preserving boxed elements and ranges',async()=>{
   const calls = [];
   const script = await create(`

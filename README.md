@@ -157,6 +157,10 @@ struct Channels { private int first; }
 
 The managed implementation accepts one instance field and lengths from 1 to 100,000. It supports indexing from the end, ranges, spread elements, `ref foreach` and conversion to `Span<T>` or `ReadOnlySpan<T>`. The runtime rejects default equality and hashing on inline arrays, as .NET 9 and later do.
 
+Generic methods can infer element types from [collection expressions](test/parity/GenericCollections.cs), including nested collections and spreads. For example, `First<T>(T[] data)` can infer `int` from `First([1, 2, 3])`. When choosing between [array and span overloads](test/parity/SpanOverloads.cs), the runtime distinguishes an existing array from a collection expression. A span slice shares storage with its source. Use `ToArray()` to take a snapshot.
+
+When a method group is assigned to a delegate, omitted arguments use the [delegate's defaults](test/parity/DelegateDefaults.cs). Calling the original method directly uses its own defaults.
+
 `CollectionBuilderAttribute` can route a collection expression or expanded `params` arguments to a static script factory taking a `ReadOnlySpan<T>`. The [builder examples](test/parity/CollectionBuilders.cs) include generic factories, spreads and nested collections.
 
 ### Customize interpolated strings
@@ -278,6 +282,8 @@ try {
 The parser translates query clauses to method calls and lambdas. The [reference cases](test/parity/QueryExpressions.cs) also cover multiple `from` clauses, joins, group joins, `group … by` and continuations with `into`.
 
 An empty source still carries type information. For example, `(from n in Enumerable.Empty<int>() let next = n + 1 select next).DefaultIfEmpty().Single()` returns `0`. The interpreter infers the projected type without calling the selector. The [empty query tests](test/parity/EmptyQueries.cs) cover joins, group keys, captured variables and nullable numbers.
+
+Use `items.Take(1..^1)` to omit the first and last items or `items.ElementAt(^1)` to read the last item. `items.TryGetNonEnumeratedCount(out var count)` checks for a known length without running the query. A filtered sequence usually needs enumeration to count its matches.
 
 ## Pass objects and classes from JavaScript
 
@@ -660,6 +666,8 @@ try {
 ```
 
 Paths are case-sensitive. Both slash styles are accepted and output uses forward slashes. Host entries always start at the virtual root. Relative script paths start at `virtualWorkingDirectory`, an existing absolute virtual directory that defaults to `/`. The working directory is a starting point. Scripts can access every supplied entry, including siblings. Attempts to traverse above the virtual root fail. Listings include immediate children by default. Pass a file name pattern with `*` or `?` and `SearchOption.AllDirectories` for recursive searches. For example, `Directory.GetFiles("messages", "*.txt", SearchOption.AllDirectories)` searches the entire mounted messages directory. A file without text still passes `File.Exists`, but `ReadAllText` and `FileInfo.Length` fail. File lengths count UTF-8 bytes.
+
+For lazy traversal, use `Directory.EnumerateFiles`, `EnumerateDirectories` or `EnumerateFileSystemEntries`. Their `DirectoryInfo` counterparts yield typed entries.
 
 `Directory.CreateDirectory` returns the metadata for an existing directory. Attempting to create a missing directory raises `UnauthorizedAccessException` and leaves the tree unchanged.
 

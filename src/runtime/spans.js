@@ -39,6 +39,7 @@ export function managedSpan(p,items,element,type,initialized,arrayBacked = false
     items[index] = value;
   }
   function store(value) {
+    if (value === null && arrayBacked && (p.defaultValue ?? defaultValue)(element) === null) return null;
     const converted = p.convert(value,element);
     if (converted==null || !p.isType(converted,element,element))
       throw new TypeError('Invalid span element');
@@ -48,7 +49,7 @@ export function managedSpan(p,items,element,type,initialized,arrayBacked = false
     p.tick();
     items[i] = store(items[i]);
   }
-  return spanViews({length:items.length,element,read,write,store,tick:p.tick,defaultValue:p.defaultValue},
+  return spanViews({length:items.length,element,read,write,store,tick:p.tick,defaultValue:p.defaultValue,copyValue:p.copyValue},
     simple(type)==='ReadOnlySpan');
 }
 
@@ -138,7 +139,7 @@ export function spanAccess(value,type) {
 }
 
 export function arraySpan(runtime,items,element,type) {
-  if (!elements.has(simple(element))) throw new TypeError('Expected primitive span elements');
-  const p = {tick:runtime.tick,convert,defaultValue,isType:primitiveMatch};
+  const p = {tick:runtime.tick,convert,defaultValue:runtime.defaultValue ?? defaultValue,
+    isType:runtime.isType ?? primitiveMatch,copyValue:runtime.copyValue};
   return managedSpan(p,items,element,type,false,true);
 }

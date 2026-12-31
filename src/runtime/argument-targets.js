@@ -1,4 +1,5 @@
 import {candidate,choose,valueType} from './bindings.js';
+import {collectionElementTypes} from './generics.js';
 import {simple,typeArguments} from './types.js';
 import {referenceArgument} from './references.js';
 
@@ -42,7 +43,10 @@ function needsTarget(node) {
 // getter or executing its body. A placeholder never leaves the metadata probe.
 function sibling(p,node,locals) {
   const hint = {typeOwner:locals.owner,modifier:node.modifier};
-  if (node.kind==='array') hint.collection = node.items;
+  if (node.kind==='array') {
+    hint.collection = node.items;
+    hint.collectionElementTypes = collectionElementTypes(p,node.items,locals);
+  }
   if (node.kind==='lambda') {
     hint.lambda = node;
     hint.lambdaOwner = locals.owner;

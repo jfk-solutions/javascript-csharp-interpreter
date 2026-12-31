@@ -14,6 +14,59 @@ async function report(body,...args) {
   finally { instance.dispose(); }
 }
 
+test('TryGetNonEnumeratedCount tracks live sizes without invoking selectors, predicates or Count getters',async ()=>{
+  const data = [1,2,3];
+  Object.defineProperty(data,'Count',{get(){ throw new Error('host Count'); }});
+  assert.deepEqual(await report(`
+    int calls;
+    string Name<T>(T value) => typeof(T).Name;
+    int Size(IEnumerable<int> rows) => rows.TryGetNonEnumeratedCount(out var n) ? n : -1;
+    int[] Run(int[] a) {
+      var b = a.ToList();
+      var q = b.Skip(1).Take(3).Concat(Enumerable.Repeat(0,2));
+      var before = Size(q);
+      b.Add(4);
+      var failed = Enumerable.TryGetNonEnumeratedCount(a.Where(i=>++calls>0),out int n);
+      return new[]{Size(a),before,Size(q),Size(Enumerable.Range(1,int.MaxValue)),Size(a.Select(i=>++calls)),
+        Size(a.OrderBy(i=>++calls)),failed ? -1 : n,calls,(int)a.LongCount(i=>i>1),
+        Name(a.LongCount())=="Int64" ? 1 : 0,
+        Enumerable.Range(1,int.MaxValue).Append(1).LongCount()==2147483648L ? 1 : 0};
+    }`,data),[3,4,5,2147483647,-1,3,0,0,2,1,1]);
+});
+
+test('Take ranges and ElementAt from end handle generated sources, bounds and streaming suffixes',async ()=>{
+  assert.deepEqual(await report(`
+    int calls;
+    IEnumerable<int> Stream() {
+      for (int n=1;n<=6;n++) { ++calls; yield return n; }
+    }
+    int[] Run() {
+      var large = Enumerable.Range(1,int.MaxValue);
+      int first = Stream().Take(1..^2).First();
+      int seen = calls;
+      var middle = Stream().Take(^4..^1).ToArray();
+      return new[]{first,seen,middle.Sum(),Stream().Take(^3..5).Sum(),
+        large.Take(^2..).First(),large.ElementAt(^1),large.ElementAtOrDefault(^0),
+        Stream().ElementAt(^2),Stream().ElementAtOrDefault(^10),
+        Stream().Take(^2147483647..2).Sum(),Stream().Take(3..1).Count(),
+        large.ElementAt(Index.FromStart(4)),Stream().Take(new Range(1,Index.FromEnd(2))).Sum()};
+    }`),[2,4,12,9,2147483646,2147483647,0,5,0,3,0,5,9]);
+});
+
+test('Append, Prepend and Reverse preserve boxes and defer reads without changing the source',async ()=>{
+  assert.deepEqual(await report(`
+    string[] Run() {
+      var source = new object[]{ 1, "x" };
+      var rows = source.Append(2L).Prepend('a').Reverse();
+      string before = string.Join(",",rows);
+      source[0] = 9;
+      var data = rows.ToArray();
+      var count = rows.TryGetNonEnumeratedCount(out var n) ? n : -1;
+      return new[]{before,string.Join(",",rows),string.Join(",",source),
+        (data[0] is long).ToString(),(data[3] is char).ToString(),count.ToString()};
+    }`),['2,x,1,a','2,x,9,a','9,x','True','True','4']);
+});
+
 test('Zip keeps tuple labels, projection types and the shortest input across enumerations',async ()=>{
   assert.deepEqual(await report(`
     string Name<T>(T value) => typeof(T).Name;

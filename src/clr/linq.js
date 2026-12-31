@@ -8,6 +8,7 @@ import { equality } from './linq-equality.js';
 import { indexedType, linqOperator, operatorNames } from './linq-operators.js';
 import { keyedAggregates } from './linq-keyed.js';
 import { zipped, sequenceEqual } from './linq-zip.js';
+import { partitions, sequenceSizes } from './linq-range.js';
 import { pairTypes } from './key-value-pair.js';
 import { boxedAt, markBox } from '../runtime/boxing.js';
 import { withCallContext } from '../runtime/host.js';
@@ -23,12 +24,12 @@ const aggregates = new Set(['Sum','Average','Min','Max']);
 // A miss must not construct an operator table, even on a string or array.
 // Share the names between static Enumerable calls and extension lookup.
 const extensions = new Set([
-  'Any','All','Count','Contains','First','Last',
+  'Any','All','Count','LongCount','TryGetNonEnumeratedCount','Contains','First','Last',
   'ElementAt','ElementAtOrDefault','DefaultIfEmpty','FirstOrDefault','LastOrDefault','Where',
   'Select','SelectMany','Join','GroupJoin','LeftJoin','RightJoin',
   'Order','OrderDescending','OrderBy','OrderByDescending','ThenBy','ThenByDescending',
   'OfType','Cast','GroupBy','ToLookup','Skip','Take',
-  'Concat','Sum','Average','Min','Zip','SequenceEqual',
+  'Concat','Append','Prepend','Reverse','Sum','Average','Min','Zip','SequenceEqual',
   'Max','ToDictionary','ToHashSet','ToList','ToArray',
   'CountBy','AggregateBy',...operatorNames
 ]);
@@ -148,6 +149,7 @@ export function linq(runtime) {
   const { tick, isType, typedLambda = identity, resume = fn => fn(), capture, running, member: resolve, scriptType,
     defaultValue = () => null, lookupType, copyValue = identity } = runtime;
   const generic = collections(runtime);
+  const sizes = sequenceSizes(tick);
   runtime.linqContains = (source,item,comparer) => operator(source,{},'Contains')(item,comparer);
   function keySet(comparer,element) {
     // Validate once, but allocate a fresh key space for each enumeration.
@@ -315,7 +317,7 @@ export function linq(runtime) {
         return {...read(staticMethod(key,call)),result(hints) {
           call.receiverType = hints[0]?.type;
           call.innerType = hints[1]?.type;
-          if (key === 'Contains') call.argument = hints[1];
+          if (key === 'Contains' || key === 'Append' || key === 'Prepend') call.argument = hints[1];
           call.seedType = hints[2]?.type;
           return resultOf(key,call.types?.[0] ?? sequenceElement(null,call.receiverType),hints[1]);
         }};
@@ -350,7 +352,7 @@ export function linq(runtime) {
     if (!builtin && (elementResults.has(key) || aggregates.has(key))) trackResult(ref.get(),call);
     ref.result = hints => {
       call.innerType = hints[0]?.type;
-      if (key === 'Contains') call.argument = hints[0];
+      if (key === 'Contains' || key === 'Append' || key === 'Prepend') call.argument = hints[0];
       call.seedType = hints[1]?.type;
       return resultOf(key,builtin ? call.types?.[0] ?? elementTypes.get(value) ??
         sequenceElement(value,call.receiverType) : call.element,hints[0]);
@@ -359,11 +361,12 @@ export function linq(runtime) {
   }
   function resultOf(key,element,hint) {
     if (key === 'Count') return 'int';
-    if (key === 'Contains' || key === 'SequenceEqual') return 'bool';
+    if (key === 'LongCount') return 'long';
+    if (key === 'Contains' || key === 'SequenceEqual' || key === 'TryGetNonEnumeratedCount') return 'bool';
     if (key === 'ToHashSet' && element) return 'HashSet<' + element + '>';
     if (key === 'Chunk' && element) return 'IEnumerable<' + element + '[]>';
     if (key === 'Index') return 'IEnumerable<' + indexedType(element) + '>';
-    if (key === 'Shuffle' && element) return 'IEnumerable<' + element + '>';
+    if (['Shuffle','Append','Prepend','Reverse'].includes(key) && element) return 'IEnumerable<' + element + '>';
     if (elementResults.has(key) || key === 'MinBy' || key === 'MaxBy')
       return element;
     if (aggregates.has(key)) {
@@ -378,6 +381,7 @@ export function linq(runtime) {
     const element = type ?? sourceType;
     context.element = element;
     const items = box => values(value,sourceType ?? type,box);
+    const partition = () => partitions({value,items,element,typed,query,sizes,tick});
     function fallbackValue(box) {
       const declared = element ?? box?.declared;
       if (context.result && declared) context.result.type = declared;
@@ -404,6 +408,7 @@ export function linq(runtime) {
         const canonical = groupingKeys(compare,comparer);
         const groups = build(canonical);
         const lookup = typed(query(function* () { yield* groups.values(); }),groupingType);
+        sizes.record(lookup,groups.size);
         if (groupingType) {
           const type = 'ILookup<' + keyType + ',' + groupType + '>';
           runtime.tag?.(lookup,type,'System.Linq.' + type,'IEnumerable<' + groupingType + '>');
@@ -444,7 +449,7 @@ export function linq(runtime) {
         selector:typedLambda(selector,{declared:element,box:input}), descending, previous, compare };
       const result = query(box => sorted(clause, tick,box));
       ordering.set(result, clause);
-      return typed(result,element);
+      return sizes.derive(typed(result,element),value);
     }
 
     function transform(callback, filter, outputType = filter ? element : undefined) {
@@ -505,9 +510,8 @@ export function linq(runtime) {
     }
 
     function elementAt(index, strict) {
-      if (!Number.isSafeInteger(index)) throw new TypeError('Expected integer index');
       const box = {};
-      if (index >= 0) for (const item of items(box)) if (index-- === 0) {
+      for (const item of partition().at(index,box)) {
         if (context.result) context.result.boxedType = box.type;
         return item;
       }
@@ -633,7 +637,12 @@ export function linq(runtime) {
         for (const item of items(box)) if (!test(item)) return false;
         return true;
       };
-      case 'Count': return (predicate) => {
+      case 'TryGetNonEnumeratedCount': return out => sizes.tryGet(value,out);
+      case 'LongCount': case 'Count': return (predicate) => {
+        if (predicate === undefined) {
+          const known = sizes.count(value,key === 'LongCount');
+          if (known !== undefined) return known;
+        }
         let count = 0;
         for (const _ of matching(predicate)) count++;
         return count;
@@ -658,7 +667,7 @@ export function linq(runtime) {
       case 'ElementAtOrDefault': return index => elementAt(index,false);
       case 'DefaultIfEmpty': return fallback => {
         const snapshot = fallback === undefined ? undefined : copyValue(fallback,element);
-        return typed(query(function* (box) {
+        return sizes.derive(typed(query(function* (box) {
           let empty = true;
           for (const item of items(box)) {
             empty = false;
@@ -668,7 +677,7 @@ export function linq(runtime) {
             box.type = element ?? box.declared;
             yield snapshot === undefined ? fallbackValue(box) : copyValue(snapshot,element);
           }
-        }),element);
+        }),element),value,n=>Math.max(1,n));
       };
       case 'FirstOrDefault': return (predicate, fallback) => typeof predicate === 'function' ?
         find(predicate, fallback) : find(undefined, predicate ?? fallback);
@@ -710,25 +719,32 @@ export function linq(runtime) {
       case 'Cast': return () => cast(false);
       case 'GroupBy': return (selector,...args) => grouping(false,selector,args);
       case 'ToLookup': return (selector,...args) => grouping(true,selector,args);
-      case 'Skip': return (count) => {
-        if (!Number.isSafeInteger(count)) throw new TypeError('Invalid count');
-        return transform((item, index) => index >= count, true);
+      case 'Skip': case 'Take': return partition()[key];
+      case 'Append': case 'Prepend': return item => {
+        const snapshot = copyValue(item,element);
+        const actual = context.argument?.boxedType ?? context.argument?.type ?? element;
+        return sizes.derive(typed(query(function* (box) {
+          if (key === 'Append') yield* items(box);
+          box.type = actual;
+          yield copyValue(snapshot,element);
+          if (key === 'Prepend') yield* items(box);
+        }),element),value,n=>n+1);
       };
-      case 'Take': return (count) => {
-        if (!Number.isSafeInteger(count)) throw new TypeError('Invalid count');
-        return typed(query(function* (box) {
-          if (count <= 0) return;
-          let remaining = count;
-          for (const item of items(box)) {
-            yield item;
-            if (--remaining === 0) break;
-          }
-        }),element);
-      };
-      case 'Concat': return other => typed(query(function* (box) {
+      case 'Reverse': return () => sizes.derive(typed(query(function* (box) {
+        const rows = [], input = {};
+        for (const item of items(input)) rows.push({item,type:input.type});
+        for (let i=rows.length-1;i>=0;i--) {
+          box.type = rows[i].type;
+          yield rows[i].item;
+        }
+      }),element),value);
+      case 'Concat': return other => sizes.derive(typed(query(function* (box) {
         yield* items(box);
         yield* values(other,element,box);
-      }),element);
+      }),element),value,(n,read)=>{
+        const second = read(other);
+        if (second !== undefined) return n+second;
+      });
       case 'Sum': return selector => aggregate('Sum', selector);
       case 'Average': return selector => aggregate('Average', selector);
       case 'Min': return selector => aggregate('Min', selector);
@@ -831,12 +847,12 @@ export function linq(runtime) {
   function generate(count, selector) {
     if (!Number.isInteger(count) || count < 0 || count > 2147483647)
       throw error('ArgumentOutOfRangeException','Invalid count');
-    return query(function* () {
+    return sizes.record(query(function* () {
       for (let i = 0; i < count; i++) {
         tick();
         yield selector(i);
       }
-    });
+    }),count,selector);
   }
 
   function repeat(value,count,type) {

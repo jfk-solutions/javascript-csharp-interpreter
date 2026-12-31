@@ -110,6 +110,52 @@ function betterNumericTarget(a,b) {
     : widening.get(a.type)?.has(b.type) || signedPreference.get(a.type)?.includes(b.type);
 }
 
+const spanName = /^(?:System\.)?(ReadOnlySpan|Span)<(.+)>$/;
+
+// Exact input types win before this comparison. With equal conversion costs
+// a collection expression prefers either span over an array, and C# 14
+// prefers the read-only view over the mutable view of the same elements.
+function betterSpanTarget(left,right) {
+  const a = spanName.exec(left);
+  if (!a) return false;
+  if (right.endsWith('[]')) return a[2]===right.slice(0,-2);
+  const b = spanName.exec(right);
+  return !!b && a[1]==='ReadOnlySpan' && b[1]==='Span' && a[2]===b[2];
+}
+
+// If the element types differ, compare the individual conversions first.
+// In particular an exact int element beats a constant narrowed to short.
+function betterCollectionElements(x,y) {
+  const left = x.type.endsWith('[]') ? x.type.slice(0,-2) : spanName.exec(x.type)?.[2];
+  const right = y.type.endsWith('[]') ? y.type.slice(0,-2) : spanName.exec(y.type)?.[2];
+  if (!left || !right || left===right) return;
+  let better = false;
+  for (const element of x.elements) {
+    if (typeof element!=='string') continue;
+    const source = canonical(element);
+    if (source===right) return false;
+    if (source===left) better = true;
+    else if (widening.has(source) && widening.has(left) && widening.has(right)) {
+      if (betterNumericTarget({type:right},{type:left})) return false;
+      if (betterNumericTarget({type:left},{type:right})) better = true;
+    }
+  }
+  return better;
+}
+
+function spanRank(source,target,value,isType) {
+  if (target===source) return 0;
+  const [,kind,element] = spanName.exec(target);
+  const inline = isType.inlineElement?.(value);
+  if (inline) return canonical(inline)===element ? 1 : undefined;
+  if (!source) return;
+  if (source==='string' && target==='ReadOnlySpan<char>') return 1;
+  if (source.endsWith('[]'))
+    return referenceElement(source.slice(0,-2),element,isType) ? 1 : undefined;
+  const span = spanName.exec(source);
+  if (span && kind==='ReadOnlySpan' && referenceElement(span[2],element,isType)) return 1;
+}
+
 function referenceElement(source,target,isType,depth = 0) {
   if (source === target) return true;
   if (depth >= 64) throw new RangeError('Collection conversion depth limit');
@@ -143,9 +189,15 @@ function collectionTarget(source,target,isType,depth = 0) {
 function referenceTarget(x,y,isType) {
   if (x.definition || y.definition)
     return scriptAssignable(x.definition,y.definition,isType.lookupType);
+  if (x.elements && y.elements && (spanName.test(x.type) || spanName.test(y.type))) {
+    const better = betterCollectionElements(x,y);
+    if (better!==undefined) return better;
+  }
   if (x.type.endsWith('[]') && y.type.endsWith('[]')) {
     return referenceElement(x.target.slice(0,-2),y.target.slice(0,-2),isType);
   }
+  if (x.type.endsWith('[]') && !x.elements && betterSpanTarget(y.type,x.type)) return true;
+  if ((!y.type.endsWith('[]') || x.elements) && betterSpanTarget(x.type,y.type)) return true;
   return collectionTarget(x.type,y.type,isType);
 }
 
@@ -167,6 +219,7 @@ const valueTypes = new Set([...widening.keys(),'bool','Guid','DateTime','DateTim
   'DateOnly','TimeOnly','ValueTuple','KeyValuePair','Index','Range']);
 const builtins = new Set([...valueTypes,'object','dynamic','string']);
 function declaration(name,isType,owner) {
+  if (name==='Index' || name==='Range') return isType.lookupType?.(name,owner);
   if (builtins.has(name) || name.endsWith(']') || name.startsWith('(')) return;
   return isType.lookupType?.(name,owner);
 }
@@ -227,7 +280,9 @@ function lambdaRank(lambda,signature,isType,owner,locals,targetOwner) {
     const type = lambda.types?.[i];
     if (type && identity(type,isType,owner) !== identity(args[i],isType,targetOwner)) return;
     const mode = lambda.modifiers?.[i] ?? null;
-    if (!lambda.omittedParameters && mode !== (modifiers?.[i] ?? null) && mode !== 'params') return;
+    const expected = modifiers?.[i] ?? null;
+    if (!lambda.omittedParameters &&
+        (mode==='params' ? null : mode) !== (expected==='params' ? null : expected)) return;
   }
   const output = lambdaOutput(lambda,args,isType.tick,owner,isType,locals);
   if (!output) return 1;
@@ -250,13 +305,10 @@ function lambdaRank(lambda,signature,isType,owner,locals,targetOwner) {
 // keep passing untyped objects to methods declared against its interfaces.
 function conversion(value,source,target,type,isType,hint,nullableSource,nullableTarget,definition) {
   const declared = hint?.type;
-  if (!definition && /^(?:System\.)?(?:ReadOnly)?Span</.test(target)) {
-    const element = isType.inlineElement?.(value);
-    if (element) return canonical(element) === typeArguments(type)[0] ? 1 : undefined;
-  }
   const allowed = isType.hostTypes?.get(value);
   if (allowed?.includes(target.replace(/\?$/,'')))
     return allowed[0] === target.replace(/\?$/,'') ? 0 : 1;
+  if (!definition && spanName.test(target)) return spanRank(source,type,value,isType);
   if (definition && source && (!nullableSource || nullableTarget)) {
     // A variable declared as Base is not implicitly convertible to Derived,
     // even if its current value happens to be an instance of Derived.
@@ -281,6 +333,8 @@ function conversion(value,source,target,type,isType,hint,nullableSource,nullable
   }
   if (nullableSource && !nullableTarget && valueType(target,isType)) return;
   if (source && source === type) return nullableTarget && !nullableSource ? 1 : 0;
+  if (!definition && value != null && (type==='Range' || type==='Index'))
+    return type==='Index' && source==='int' ? 1 : undefined;
   if (type.endsWith('[]') && source?.endsWith('[]'))
     return referenceElement(source.slice(0,-2),type.slice(0,-2),isType) ? 1 : undefined;
   if (type === 'object' || type === 'dynamic') return 3;
@@ -341,6 +395,8 @@ function singleParamsElement(target,declared,value,isType) {
   const array = target.replace(/\?$/,'');
   if (array.endsWith('>')) {
     const kind = simple(array);
+    if (spanName.test(array) && declared && spanRank(bindingType(declared),bindingType(array),value,isType)!=null)
+      return false;
     if (kind === 'List' || kind === 'HashSet') {
       if (declared && declared !== 'var' && declared !== 'dynamic') {
         const type = declared.replace(/\?$/,'');
@@ -402,7 +458,9 @@ export function candidate(method,args,names,isType,scriptType,owner) {
     if (rest && index === last) {
       if (args.length > params.length || value === null && nullableSource ||
           singleParamsElement(target,declared,value,isType)) {
-        if (name) return;
+        // A named params argument may be one expanded element. It cannot
+        // name a pack followed by more positional elements.
+        if (name && args.length>params.length) return;
         if (!expanded) values[last] = [];
         expanded = true;
         target = elementType(target,isType,owner);
@@ -442,7 +500,8 @@ export function candidate(method,args,names,isType,scriptType,owner) {
       if (expanded) (boxes[last] ??= [])[values[last].length] = hint.boxedType;
       else boxes[index] = hint.boxedType;
     }
-    conversions.push({rank,type,target,definition,index,nullable:nullableTarget,implicitIn:readOnly && !mode});
+    conversions.push({rank,type,target,definition,index,nullable:nullableTarget,implicitIn:readOnly && !mode,
+      elements:hint?.collectionElementTypes});
     let bound = value;
     if (readOnly && !mode && source === type && nullableSource === nullableTarget && isReference(hint?.location))
       bound = hint.location;
@@ -522,6 +581,12 @@ function better(a,b) {
   if (a.expanded !== b.expanded) return !a.expanded;
   if (a.expanded && a.method.parameters.length !== b.method.parameters.length)
     return a.method.parameters.length > b.method.parameters.length;
+  if (a.expanded) {
+    const left = canonical(a.method.parameters.at(-1).type);
+    const right = canonical(b.method.parameters.at(-1).type);
+    if (betterSpanTarget(left,right)) return true;
+    if (betterSpanTarget(right,left)) return false;
+  }
   if (a.defaults !== b.defaults) return !a.defaults;
   if (genericA && moreSpecific(a,b)) return true;
   return betterMode && !worseMode;

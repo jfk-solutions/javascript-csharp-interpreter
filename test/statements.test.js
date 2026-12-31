@@ -68,6 +68,50 @@ test('target-typed arguments follow reduced extensions, local functions and dele
   ]) assert.equal(instance.invoke(method),expected,method);
 });
 
+test('declared delegate defaults and params apply to method groups, Invoke and typed lambdas',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    delegate int Digits(int x=7,int y=9);
+    delegate int Combine(int start=4, params long[] values);
+    delegate int Count(params List<int> values);
+    delegate int Mutate(ref int value,int increment=5);
+    class Sample {
+      int Actual(int a=2,int b=5) => a*10+b;
+      int Use(Combine f) => f()+f(6,1L,2L);
+      int Size(List<int> items) => items.Count;
+      int Add(ref int n,int step) => n+=step;
+      public int[] Defaults() {
+        Digits d=Actual;
+        return new[]{d(),d.Invoke(),d(1),d.Invoke(y:4),Actual()};
+      }
+      public int[] Typed() {
+        Combine a=(int x,long[] xs)=>x+xs.Length;
+        Combine b=(int x,params long[] xs)=>x+xs.Length;
+        return new[]{a(),a(4,5L),a.Invoke(1,2L,3L),b(),b.Invoke(values:[4L,5L]),
+          b(values:9L),Use((x,xs)=>x+xs.Length)};
+      }
+      public int[] Lists() {
+        Count a=Size;
+        var list=new List<int>{1,2,3};
+        return new[]{a(),a(5),a.Invoke(1,2),a(list),a(values:7)};
+      }
+      public int[] Multi() {
+        int total=0;
+        Digits first=(x,y)=>total+=x+y;
+        first+=Actual;
+        return new[]{first(),total,first.Invoke(y:2),total};
+      }
+      public int[] Ref() { Mutate f=Add; int x=1;return new[]{f(ref x),f.Invoke(ref x,3),x}; }
+    }`,'Sample');
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Defaults'),[79,79,19,74,25]);
+  assert.deepEqual(instance.invoke('Typed'),[4,5,3,4,6,5,12]);
+  assert.deepEqual(instance.invoke('Lists'),[0,1,2,3,1]);
+  assert.deepEqual(instance.invoke('Multi'),[79,16,72,25]);
+  assert.deepEqual(instance.invoke('Ref'),[6,9,9]);
+});
+
 test('named delegate calls preserve declaration scope, defaults, writable arguments and boxes',t=>{
   const instance = new CSharpInterpreter().create(`
     namespace Data {

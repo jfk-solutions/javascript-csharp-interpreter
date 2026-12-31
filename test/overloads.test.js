@@ -945,6 +945,66 @@ test('target typing follows named arguments, expanded params and inferred generi
   assert.equal(script.invoke('Explicit'),9);
 });
 
+test('span overloads prefer read-only literal views and exact declared array or span types',t=>{
+  const script = create(`
+    string Pick(int[] items) => "A";
+    string Pick(Span<int> items) => "S";
+    string Pick(System.ReadOnlySpan<int> items) => "R";
+    string Views(Span<int> items) => "S";
+    string Views(ReadOnlySpan<int> items) => "R";
+    string Run() {
+      int[] array = [1,2];
+      Span<int> mutable = [3];
+      ReadOnlySpan<int> view = [4];
+      return Pick(items: [5,6]) + Pick([]) + Pick(array) + Pick(mutable) + Pick(view) + Views(array);
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'RRASRR');
+});
+
+test('expanded span params beat arrays without hiding an exact array argument',t=>{
+  const script = create(`
+    string Pack(params int[] values) => "A";
+    string Pack(params ReadOnlySpan<int> values) => "R";
+    string Run() {
+      int[] array = [5,7];
+      ReadOnlySpan<int> view = array;
+      return Pack() + Pack(1) + Pack(2,3) + Pack([4,5]) + Pack(array) + Pack(view);
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'RRRRAR');
+});
+
+test('span preferences preserve better numeric element conversions and untyped default',t=>{
+  const script = create(`
+    string A(int[] x) => "A";
+    string A(ReadOnlySpan<long> x) => "R";
+    string B(short[] x) => "A";
+    string B(ReadOnlySpan<int> x) => "R";
+    string C(int[] x) => "A";
+    string C(ReadOnlySpan<int> x) => "R";
+    string Run() => A([1,2]) + B([1,2]) + C(default);
+    string Ambiguous() => A([]);
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'ARA');
+  assert.throws(()=>script.invoke('Ambiguous'),/Ambiguous/);
+});
+
+test('generic span and array overloads infer from item types without reevaluating them',t=>{
+  const script = create(`
+    int calls;
+    long Next() { calls++; return 3L; }
+    string Pick<T>(T[] values) => "array";
+    string Pick<T>(ReadOnlySpan<T> values) => typeof(T).Name;
+    string Run() => Pick([1, Next()]) + "/" + calls;
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Int64/1');
+});
+
 test('literal elements rule out incompatible collection parameter types',t=>{
   const script = create(`
     string Choose(int[] values) => "number";

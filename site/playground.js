@@ -391,6 +391,29 @@ Console.WriteLine($"Identical: {before.SequenceEqual(after)}");
 Console.WriteLine("Changes in milliseconds");
 foreach (var change in changes)
     Console.WriteLine($"{change,4} ms");`
+  },
+  {
+    title: 'Spans · trim a waveform',
+    file: 'Waveform.cs',
+    source: `using System;
+
+int[] samples = [0, 0, 2, 5, 9, 4, 1, 0];
+Span<int> signal = samples;
+var clip = signal[2..^1];
+int[] snapshot = clip.ToArray();
+
+// Edit the view. The snapshot keeps the original peaks.
+for (int i = 0; i < clip.Length; i++)
+    if (clip[i] > 4) clip[i] = 4;
+
+Console.WriteLine("Original   Limited");
+for (int i = 0; i < clip.Length; i++)
+{
+    var before = new string('█', snapshot[i]);
+    var after = new string('█', clip[i]);
+    Console.WriteLine($"{before,-11}{after}");
+}
+Console.WriteLine($"Peak in source array = {samples[4]}");`
   }
 ];
 

@@ -25,7 +25,7 @@ export function typedLambda(fn,...types) {
 
 // At an invocation the declared delegate, not its implementation, supplies
 // the argument names, defaults and types. This also covers method groups.
-export function delegateLevels(type,locals,p) {
+export function delegateLevels(type,locals,p,includeBuiltins=true) {
   if (!type || type === 'var' || type === 'dynamic') return;
   const owner = locals.owner ?? p.scriptType(locals.receiver);
   const cls = p.lookupType(type,owner);
@@ -33,25 +33,31 @@ export function delegateLevels(type,locals,p) {
     const invoke = cls.methods.find(m=>m.name === 'Invoke');
     return [{owner:cls,methods:[invoke]}];
   }
+  if (!includeBuiltins || cls) return;
   const declared = delegateSignature(type,p.lookupType,owner);
   if (!declared) return;
   const invoke = signature({params:declared.args},type,p,owner,declared);
   return [{owner,methods:[invoke]}];
 }
 
-// Named arguments belong to Invoke, even when the underlying method uses
-// different names. Bind only after evaluating the arguments in source order.
+// The invocation contract owns names, optional defaults and params packing.
+// Materialize these once before dispatch, including for multicast delegates.
+// A script lambda binds this contract in its own frame below.
 export function delegateArguments(fn,args,names,context,p) {
-  if (signatures.has(fn) || !p.isType.methodGroups.has(fn) && !p.extraLevels.has(fn))
-    return {args,names};
-  const level = delegateLevels(context.delegateType,{owner:context.delegateOwner},p)?.[0];
+  if (signatures.has(fn)) return {args,names};
+  const named = !!names?.some(Boolean);
+  // Built-in Func/Action signatures never add defaults or pack params.
+  const level = delegateLevels(context.delegateType,{owner:context.delegateOwner},p,named)?.[0];
   if (!level) return {args,names};
   const {methods,owner} = level;
+  const params = methods[0].parameters;
+  if (!named && args.length === params.length && params.at(-1)?.modifier !== 'params')
+    return {args,names};
   const selection = select(methods,args,names,p.isType,p.scriptType,owner);
   const frame = p.scope(null);
   frame.owner = methods[0].lexical ?? owner;
   bind(frame,selection,p.evaluate,p.declare);
-  const hints = [], values = methods[0].parameters.map(({name,type,modifier},i)=>{
+  const hints = [], values = params.map(({name,type,modifier},i)=>{
     const ref = frame.bindings.get(name);
     hints.push({type,modifier,boxedType:ref.boxedType,typeOwner:frame.owner});
     return isReference(selection.values[i]) ? selection.values[i] : ref.get();
@@ -92,14 +98,16 @@ export function lambda(node,locals,expectedType,context,p) {
   if (locals.declaring && context.lambdaOwner && !context.lambdaOwner.fields)
     context.lambdaOwner = {...locals.declaring,usings:context.lambdaOwner.usings,sourcePath:context.lambdaOwner.sourcePath};
   const original = signature(node,expectedType,p,locals.owner);
-  let lastType, lastContract;
+  let lastType, lastOwner, lastContract;
   const body = p.bindEntry((args,types,names,call) => {
     let contract = original;
     const target = call?.delegateType;
     if (target && target!==expectedType && target!=='var' && target!=='dynamic') {
-      if (target!==lastType) {
-        lastContract = signature(node,target,p,locals.owner);
+      const owner = call.delegateOwner ?? locals.owner;
+      if (target!==lastType || owner!==lastOwner) {
+        lastContract = signature(node,target,p,owner);
         lastType = target;
+        lastOwner = owner;
       }
       if (lastContract.declared) contract = lastContract;
     }

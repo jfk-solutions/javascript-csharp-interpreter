@@ -13,11 +13,12 @@ import {memoryExtensions} from './system/memory-extensions.js';
 import { random } from './system/random.js';
 import { captureEnvironment, environmentMembers, PlatformID, EnvironmentVariableTarget } from './system/environment.js';
 import {simple} from '../runtime/types.js';
+import {Index,Range,makeIndex,makeRange} from '../runtime/range.js';
 
 export { format, composite };
 
 const emptyObject = () => Object.create(null);
-const classes = { Random: random, DateTime: newDate, TimeSpan: newTimeSpan,
+const classes = { Random: random, DateTime: newDate, TimeSpan: newTimeSpan, Index:makeIndex, Range:makeRange,
   Guid:newGuid, DateOnly:newDateOnly, TimeOnly:newTimeOnly,
   Decimal:decimalConstructor, decimal:decimalConstructor,
   object: emptyObject, Object: emptyObject };
@@ -133,7 +134,7 @@ function objectMember(value,key,receiverType) {
 }
 
 const types = {
-  ...numbers, DateOnly, TimeOnly, MidpointRounding, StringComparison, StringSplitOptions, StringComparer,
+  ...numbers, DateOnly, TimeOnly, MidpointRounding, StringComparison, StringSplitOptions, StringComparer, Index, Range,
   Math: math, MathF: math, DateTime, DateTimeKind, TimeSpan, DateTimeOffset, TimeZoneInfo, Guid,
   DayOfWeek: { Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6 },
   Random: { Shared: Object.freeze(random()) },
@@ -147,7 +148,7 @@ export function system(runtime = {}) {
   const Environment = environmentMembers(environment);
   function output(sink, suffix) {
     function writeTyped(types, value, ...args) {
-      const text = args.length ? typedComposite(types, value, ...args) : format(value);
+      const text = args.length ? typedComposite(types, value, ...args) : (runtime.formatValue ?? format)(value);
       sink(text + suffix);
     }
     return withArgumentTypes((...args) => writeTyped([], ...args), writeTyped);
@@ -186,7 +187,12 @@ export function system(runtime = {}) {
     globals: { ...types, Convert: conversions(tick), BitConverter: bitConverter(tick), Console, String: string, string, Object:object, object,
       PlatformID, Environment, EnvironmentVariableTarget, GC, MemoryExtensions:memory.methods },
     classes: { ...classes, String: makeString, string: makeString },
-    convert:memory.convert,
+    defaults:{Index:()=>Index.Start,Range:()=>makeRange()},
+    convert(value,type) {
+      if (typeof value==='number' && (type==='Index' || type==='System.Index') && !runtime.lookupType?.(type))
+        return makeIndex(value);
+      return memory.convert(value,type);
+    },
     member(value, key, context) {
       if (value === Environment && ['TickCount64','TickCount','ProcessorCount'].includes(key))
         return {type:key === 'TickCount64' ? 'long' : 'int', get:()=>Environment[key]};

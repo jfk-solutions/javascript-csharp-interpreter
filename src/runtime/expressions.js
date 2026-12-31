@@ -14,9 +14,8 @@ import {liftedOperators,requireValue} from './lifted.js';
 import {managedSpan,spanAccess,stackElement,inlineSpan} from './spans.js';
 import {decimal,isDecimal,decimalParts,makeDecimal} from '../decimal.js';
 
+import {fromEnd,range,makeIndex,makeRange,startIndex} from './range.js';
 const skipped = Symbol('null chain');
-const fromEnd = Symbol('from end');
-const range = Symbol('range');
 const dimensions = Symbol.for('csharp.dimensions');
 const arrayType = Symbol.for('csharp.arrayType');
 const integralType = /^(?:s?byte|u?short|u?int|u?long|n?u?int|(?:System\.)?U?Int(?:16|32|64))$/;
@@ -124,7 +123,7 @@ export function expressions(p) {
     if (span) {
       if (node.args.length!==1) throw new TypeError('Expected one span index');
       const key = evaluate(node.args[0],locals);
-      if (!key?.[range]) return span.at(key?.[fromEnd]!==undefined ? offset(key,span.length) : key);
+      if (!key?.[range]) return span.at(key?.[fromEnd]!==undefined ? offset(key,span.length) : startIndex(key) ?? key);
       const start = offset(key.left ?? 0,span.length);
       const end = offset(key.right ?? span.length,span.length);
       const view = inline ? spanAccess(inlineSpan(inline,!context.receiverRef)) : span;
@@ -142,6 +141,30 @@ export function expressions(p) {
       const hint = !Array.isArray(target) && typeof target !== 'string' ? {} : undefined;
       const key = evaluate(arg,locals,undefined,hint);
       if (ref) target = ref.get();
+      if (hint && arg.callerText !== undefined) hint.callerText = arg.callerText;
+      const startBased = typeof key==='object' ? startIndex(key) : undefined;
+      if ((key?.[range] || key?.[fromEnd]!==undefined || startBased!==undefined) && p.scriptType(target)) {
+        // Prefer a real indexer, preserving writable storage and overloads.
+        // Implicit slicing only reads Length (or Count) when an end-relative
+        // bound requires it, and both endpoints share that one read.
+        const indexHint = {...hint,type:key[range] ? 'System.Range' : 'System.Index'};
+        const explicit = member(target,key,{...context,index:true,indexOnly:true,indexHint,indexName:arg.argName});
+        if (explicit) return explicit;
+        let length;
+        const position = index=>{
+          if (index[fromEnd]===undefined) return index;
+          length ??= (member(target,'Length',{...context,optional:true}) ?? member(target,'Count',context)).get();
+          return length-index[fromEnd];
+        };
+        if (!key[range]) return member(target,startBased ?? position(key),{
+          ...context,index:true,indexHint:{...hint,type:'int'},indexName:arg.argName
+        });
+        const start = position(key.left), end = position(key.right);
+        const slice = member(target,'Slice',{...context,call:true}).get();
+        const result = {};
+        const value = p.call(slice,[start,end-start],[],result);
+        return {...result,get:()=>value};
+      }
       if (key?.[range]) {
         if (typeof target !== 'string' && !Array.isArray(target)) throw new TypeError('Expected array or string');
         const start = offset(key.left ?? 0,target.length);
@@ -160,8 +183,7 @@ export function expressions(p) {
           return items;
         }};
       } else {
-        const pos = key?.[fromEnd] !== undefined ? offset(key,member(target,'Length').get()) : key;
-        if (hint && arg.callerText !== undefined) hint.callerText = arg.callerText;
+        const pos = key?.[fromEnd] !== undefined ? offset(key,member(target,'Length').get()) : startBased ?? key;
         ref = member(target,pos,{...context,index:true,indexHint:pos===key ? hint : {type:'int'},
           indexName:arg.argName});
         const row = rowTypes.get(target);
@@ -572,7 +594,9 @@ export function expressions(p) {
         throw new Thrown({Message:'No matching switch arm',Name:'SwitchExpressionException'});
       }
 
-      case 'range': return {[range]:true,left:node.left && run(node.left),right:node.right && run(node.right)};
+      case 'range':
+        context.type = 'System.Range';
+        return makeRange(node.left && run(node.left),node.right && run(node.right));
       case 'conditional': {
         const yes = p.condition(run(node.test),locals);
         const result = evaluate(yes ? node.yes : node.no,locals,expectedType,context);
@@ -726,7 +750,10 @@ export function expressions(p) {
           if (type === 'long' || type === 'ulong') return fit64(~BigInt(scalar(value)),type);
           return type === 'uint' ? ~scalar(value) >>> 0 : ~scalar(value);
         }
-        if (node.op === '^') return {[fromEnd]:offset(value,Number.MAX_SAFE_INTEGER)};
+        if (node.op === '^') {
+          context.type = 'System.Index';
+          return makeIndex(value,true);
+        }
         throw new Error('Unsupported unary operator ' + node.op);
       }
       case 'binary': {
@@ -775,5 +802,6 @@ export function expressions(p) {
     }
   }
 
-  return {evaluate,match,indexReference,initialize,receiver,elements,argumentsList};
+  return {evaluate,match,indexReference,initialize,receiver,elements,argumentsList,
+    skipped,finishAccess:lifted.finishAccess,accessType:lifted.accessType};
 }

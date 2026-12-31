@@ -3,15 +3,19 @@ import { deconstruction } from './deconstruction.js';
 import { simple, typeArguments } from './types.js';
 import { scalarType } from './generics.js';
 import { decimalOp, isDecimal } from '../decimal.js';
-import { spanAccess } from './spans.js';
+import { arraySpan,spanAccess } from './spans.js';
 import { isTuple } from './tuples.js';
 import { markBox } from './boxing.js';
+import { constantString } from './conditional-attributes.js';
 
 const sequences = new Set([
   'List','IList','IReadOnlyList','Span','ReadOnlySpan','IEnumerable','ICollection',
   'IReadOnlyCollection','Queue','Stack','HashSet','LinkedList','SortedSet','ISet',
   'ConcurrentQueue','ConcurrentStack','BlockingCollection'
 ]);
+const arrayType = Symbol.for('csharp.arrayType');
+const readOnlyChars = /^(?:System\.)?ReadOnlySpan<(?:char|(?:System\.)?Char)>$/;
+const charSpan = /^(?:System\.)?(?:ReadOnly)?Span<(?:char|(?:System\.)?Char)>$/;
 
 // Each successive and-pattern inherits the most recent explicit type test.
 const narrowings = new WeakMap();
@@ -71,6 +75,17 @@ export function patterns(p,evaluate) {
 
   function sliceOf(value,index,count,type,span) {
     if (span) return {value:span.slice(index,count),type:span.type};
+    // String-backed ReadOnlySpan<char> values share the CLR's string
+    // representation. Captured slices still expose span members, including
+    // ToArray and IsEmpty. Copy UTF-16 code units, not Unicode code points.
+    if (typeof value === 'string' && readOnlyChars.test(type)) {
+      const chars = [];
+      for (let j=0;j<count;j++) {
+        tick();
+        chars.push(value[index+j]);
+      }
+      return {value:arraySpan(p,chars,'char',type),type};
+    }
     if (typeof value === 'string') return {value:value.slice(index,index+count),type:'string'};
     if (!Array.isArray(value)) {
       const slice = member(value,'Slice',{call:true,optional:true,receiverType:type});
@@ -89,14 +104,43 @@ export function patterns(p,evaluate) {
       const boxed = field.boxedType;
       if (boxed) markBox(items,j,boxed);
     }
-    if (element) Object.defineProperty(items,Symbol.for('csharp.arrayType'),{value:element+'[]'});
+    // An array range preserves the runtime element type under covariance.
+    const actual = Object.getOwnPropertyDescriptor(value,arrayType)?.value;
+    if (typeof actual === 'string' && actual.endsWith('[]'))
+      Object.defineProperty(items,arrayType,{value:actual});
+    else if (element) Object.defineProperty(items,arrayType,{value:element+'[]'});
     return {value:items,type};
+  }
+  function namedString(expr,locals) {
+    if (expr.kind==='name') {
+      for (let frame=locals;frame;frame=frame.parent) {
+        const slot = frame.bindings.get(expr.name);
+        if (slot) return slot.constant && simple(slot.type)==='string' ? slot.get() : undefined;
+      }
+    }
+    const owner = locals.declaring ?? p.scriptType(locals.receiver);
+    return constantString(expr,owner,locals.owner ?? owner,p);
+  }
+  function matchesText(value,type,text) {
+    if (typeof text!=='string') return false;
+    if (typeof value==='string') return value===text;
+    const span = spanAccess(value,type);
+    if (!span || span.length !== text.length) return false;
+    for (let i=0;i<span.length;i++) {
+      tick();
+      if (span.at(i).get() !== text[i]) return false;
+    }
+    return true;
   }
   function compare(pattern,value,locals,sourceType,declaredType) {
     const op = pattern.kind === 'constant' ? '==' : pattern.op;
     if (value == null && op !== '==') return false;
+    const text = op==='==' && charSpan.test(sourceType);
+    if (text && (pattern.expr.kind==='name' || pattern.expr.kind==='member'))
+      return matchesText(value,sourceType,namedString(pattern.expr,locals));
     const hint = {};
     const constant = evaluate(pattern.expr,locals,undefined,hint);
+    if (text) return simple(hint.type)!=='char' && matchesText(value,sourceType,constant);
     const boxed = ['object','dynamic'].includes(simple(declaredType));
     if (isDecimal(value) || isDecimal(constant)) {
       if (!isDecimal(value)) return false;
@@ -186,6 +230,15 @@ export function patterns(p,evaluate) {
         break;
       }
       case 'property': case 'type':
+        // After "is", the parser cannot distinguish a bare type name from
+        // a named constant until the input and declaration scope are known.
+        if (pattern.kind==='type' && !pattern.binding && charSpan.test(sourceType)) {
+          const names = pattern.name.split('.');
+          let expr = {kind:'name',name:names[0]};
+          for (const name of names.slice(1)) expr = {kind:'member',target:expr,name};
+          const constant = namedString(expr,locals);
+          if (constant!==undefined) return matchesText(value,sourceType,constant);
+        }
         if (value == null || pattern.name && !isType(value,pattern.name,sourceType)) return false;
         for (const {key,pattern:sub} of pattern.properties ?? []) {
           let current = value, currentType = pattern.name ?? sourceType, entry = cache;
@@ -193,8 +246,12 @@ export function patterns(p,evaluate) {
           for (const [i,part] of parts.entries()) {
             if (current == null) return false;
             if (i===parts.length-1 && sub.kind==='discard') break;
-            entry = cached(entry,part,()=>readField(spanAccess(current,currentType)?.member(part) ??
-              member(current,part,{receiverType:currentType})));
+            entry = cached(entry,part,()=>{
+              if (part==='IsEmpty' && typeof current==='string' && readOnlyChars.test(currentType))
+                return {value:current.length===0,type:'bool',declared:'bool'};
+              return readField(spanAccess(current,currentType)?.member(part) ??
+                member(current,part,{receiverType:currentType}));
+            });
             current = entry.value;
             currentType = entry.type;
           }

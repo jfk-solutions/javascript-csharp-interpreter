@@ -4,6 +4,7 @@ import { isSequence } from '../clr/sequence.js';
 import {fit64} from '../integer.js';
 import {decimal,isDecimal,decimalInteger,decimalNumber} from '../decimal.js';
 import {Thrown} from './errors.js';
+import {isIndex,isRange} from './range.js';
 import { newDate, duration, isTimeSpan } from '../clr/system/dates.js';
 
 const aliases = new Map(Object.entries({
@@ -173,6 +174,7 @@ export function primitiveMatch(value,type,sourceType) {
   if (source === 'char' && typeof value === 'string')
     return value.length === 1 && ['object','dynamic','char','ValueType'].includes(name);
   if (name === 'ValueType') {
+    if (isIndex(value) || isRange(value)) return true;
     if (source === 'bool' && typeof value === 'boolean') return true;
     if ((integers.has(source) || floating.has(source)) &&
         (typeof value === 'number' || typeof value === 'bigint')) return true;
@@ -194,6 +196,8 @@ export function primitiveMatch(value,type,sourceType) {
     case 'DateOnly': return isDateOnly(value);
     case 'TimeOnly': return isTimeOnly(value);
     case 'TimeSpan': return isTimeSpan(value);
+    case 'Index': return isIndex(value);
+    case 'Range': return isRange(value);
     case 'IEnumerable': return isSequence(value);
     case 'List': case 'IList': case 'Array': return Array.isArray(value);
     case 'Dictionary': return value instanceof Map;

@@ -100,6 +100,34 @@ export function projection(target,source) {
   if (args.length === 1 && sequenceInterfaces.get(target)?.has(kind)) return args;
 }
 
+const collectionKinds = new Set(['IEnumerable','Span','ReadOnlySpan','ImmutableArray','SortedSet',
+  'LinkedList','ConcurrentStack']);
+function collectionElement(type) {
+  if (!type) return;
+  type = type.replace(/\?$/,'');
+  if (type.endsWith('[]')) return type.slice(0,-2);
+  if (collectionKinds.has(simple(type))) return typeArguments(type)[0];
+  return projection('IEnumerable',type)?.[0];
+}
+
+// Keep nested literals target-typed. Each spread contributes its declared
+// iteration type even when the sequence is empty. Never enumerate it here.
+export function collectionElementTypes(p,items,locals) {
+  return items.map(item=>{
+    p.tick();
+    if (item.kind === 'array') return collectionElementTypes(p,item.items,locals);
+    const spread = item.kind === 'unary' && item.op === '..';
+    const node = spread ? item.arg : item;
+    if (node.kind === 'new' && node.name === '[]' && node.init) {
+      const inputs = collectionElementTypes(p,node.init,locals).filter(t=>typeof t === 'string');
+      const element = bestBound(new Set(inputs));
+      return element && (spread ? element : element+'[]');
+    }
+    const type = p.staticHint(node,locals)?.type;
+    return spread ? collectionElement(type) ?? p.collectionBuilder?.(type,locals.owner)?.element : type;
+  });
+}
+
 // Delegate parameters need not be in the same order as the type arguments.
 // Closed script declarations already have a substituted Invoke signature.
 export function delegateSignature(type,lookupType,owner) {
@@ -463,6 +491,17 @@ export function generics(tick,declaring) {
         for (const [param,arg] of match(formal,actual,cls) ?? []) infer(param,arg);
       }
     }
+    function inferCollection(formal,items) {
+      if (template.generic.includes(formal)) return;
+      const element = collectionElement(formal) ??
+        isType?.collectionBuilder?.(formal,template.lexical ?? owner)?.element;
+      if (!element) return;
+      for (const item of items) {
+        tick();
+        if (Array.isArray(item)) inferCollection(element,item);
+        else if (item) infer(element,canonical(item));
+      }
+    }
     const last = template.parameters.length - 1;
     const rest = template.parameters[last]?.modifier === 'params';
     for (let i=0;i<values.length;i++) {
@@ -471,6 +510,7 @@ export function generics(tick,declaring) {
         : template.parameters[rest ? Math.min(i,last) : i];
       if (!param) continue;
       let formal = param.type;
+      const collection = hints?.[i]?.collectionElementTypes;
       const hint = hints?.[i]?.type ?? (isReference(arg) ? arg.type : undefined);
       if (param.modifier === 'params') {
         formal = formal.replace(/\?$/,'');
@@ -479,10 +519,14 @@ export function generics(tick,declaring) {
         const normal = hint && hint !== 'var' && hint !== 'dynamic'
           ? formal.endsWith('[]') ? /\[\]\??$/.test(hint) : simple(hint) === simple(formal)
           : Array.isArray(arg);
-        if (values.length > template.parameters.length || !normal)
+        if (values.length > template.parameters.length || !normal && !collection)
           formal = formal.endsWith('[]') ? formal.slice(0,-2) : typeArguments(formal)[0];
       }
       if (!formal) continue;
+      if (collection) {
+        inferCollection(formal,collection);
+        continue;
+      }
       const group = typeof arg === 'function' && !hint && isType?.methodGroups?.get(arg);
       if (group) {
         const signature = delegateSignature(formal,lookupType,template.lexical ?? owner);

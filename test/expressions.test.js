@@ -1,11 +1,121 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
+import { createSession } from '../src/runtime/instance.js';
 import { compositeKinds } from '../src/runtime/composites.js';
 
 function run(body,options) {
   return new CSharpInterpreter(options).create('class Demo { object Run() {' + body + '} }').invoke('Run');
 }
+
+test('Index and Range indexers take precedence over implicit length-based access',t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Data {
+      public int Length => throw new Exception("Length was read");
+      int n;
+      public int this[Index i] { get=>n+i.Value; set=>n=value-i.Value; }
+      public int this[Range r] { get=>n+r.Start.Value; set=>n=value-r.End.Value; }
+    }
+    class App {
+      int Run() {
+        var a = new Data();
+        a[^2] = 8;
+        a[1..3] += 4;
+        return a[^1];
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),9);
+});
+
+test('implicit slices read Count once when necessary and leave bounds checking to Slice',t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Data {
+      public int Reads;
+      public int Count { get { Reads++; return 6; } }
+      public int Slice(int start,int length) => start*10+length;
+      public int this[int pos] => pos;
+    }
+    class App {
+      string Run() {
+        var d = new Data();
+        return $"{d[1..3]},{d.Reads},{d[1..^2]},{d.Reads},{d[..]},{d.Reads},{d[^2]},{d.Reads},{d[7..3]}";
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'12,0,13,1,6,2,4,3,66');
+});
+
+test('stored Index and Range values expose offsets and work as array keys',()=>{
+  assert.equal(run(`
+    var a = new int[]{1,2,3,4};
+    System.Index i = 1;
+    var j = new System.Index(1,true);
+    var r = new System.Range(i,j);
+    var (start,count) = r.GetOffsetAndLength(a.Length);
+    return $"{a[i]},{a[j]},{a[r].Length},{start},{count},{r.Start.Value},{r.End.IsFromEnd},{a[System.Range.All].Length}";
+  `),'2,4,2,1,2,1,True,4');
+});
+
+test('Index and Range retain type identity when boxed and have zero-valued defaults',()=>{
+  assert.equal(run(`
+    object index = ^2, range = 1..^1;
+    return index is System.Index && range is System.Range && index is not System.Range
+      && default(System.Index).Equals(System.Index.Start)
+      && default(System.Range).ToString() == "0..0";
+  `),true);
+});
+
+test('generic calls infer nested collection elements without evaluating spread sources twice', async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Demo {
+      int calls;
+      long[] Empty(){ calls++; return []; }
+      string Names<T>(T[] data) => typeof(T).Name + ":" + data.Length;
+      string Matrix<T>(List<T[]> rows) => typeof(T).Name + ":" + rows[2].Length;
+      string Pair<T>(T[] left,T[] right) => typeof(T).Name + ":" + left.Length + right.Length;
+      string SpanName<T>(ReadOnlySpan<T> data) => typeof(T).Name + ":" + data.Length;
+      string Nested<T>(T[][] data) => typeof(T).Name + ":" + data.Length;
+      string Run() {
+        var a = Names([1, ..Empty(), 2]);
+        var b = Names([..new[] {1,2L}]);
+        var c = Matrix([[], [2], [3L,4]]);
+        var d = Pair(right: [], left: [.. "abc"]);
+        var e = SpanName([1, 2, 3]);
+        var f = Nested([[],[1,2], [3]]);
+        return $"{a}/{b}/{c}/{d}/{e}/{f}/{calls}";
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'Int64:2/Int64:2/Int64:2/Char:30/Int32:3/Int32:3/1');
+});
+
+test('generic collection builders infer the element type before constructing a value', async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections;
+    using System.Collections.Generic;
+    using System.Runtime.CompilerServices;
+    [CollectionBuilder(typeof(Factory), "Create")]
+    class Box<T> : IEnumerable<T> {
+      public T[] Items;
+      public Box(T[] items) { Items=items; }
+      public IEnumerator<T> GetEnumerator(){ foreach (T item in Items) yield return item; }
+      IEnumerator IEnumerable.GetEnumerator()=>GetEnumerator();
+    }
+    static class Factory {
+      public static Box<T> Create<T>(ReadOnlySpan<T> span)=>new Box<T>(span.ToArray());
+    }
+    class Demo {
+      string Label<T>(Box<T> b) => typeof(T).Name + ":" + b.Items.Length;
+      string Run()=>Label([1,2L]);
+    }`,'Demo');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'Int64:2');
+});
 
 test('typed interpolation dispatches named alignment and format on generic handlers', t=>{
   const instance = new CSharpInterpreter().create(`
@@ -387,6 +497,26 @@ test('unsafe expressions fail before evaluating side effects',()=>{
     assert.throws(()=>run(body,{globals:{Get:()=>assert.fail('unexpected side effect')}}),/Unsafe/);
 });
 
+test('default spans are empty and reference spans preserve array storage',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    class App {
+      string First(params ReadOnlySpan<string> items) => items.ToArray()[0];
+      public string Run() {
+        Span<int> empty = default;
+        ReadOnlySpan<string> other = new();
+        if (!empty.IsEmpty || other.Length != 0) return "default";
+        string[] words = ["red","blue"];
+        Span<string> view = words;
+        view[0] = "green";
+        view[1] = null;
+        return First(words[0], "blue") + (words[1] == null ? "!" : "?");
+      }
+    }`);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'green!');
+});
+
 test('managed stackalloc views share storage, while ToArray detaches the copy',()=>{
   assert.equal(run(`
     int calls = 0;
@@ -542,6 +672,132 @@ test('record positional patterns and with expressions preserve the original',()=
   assert.equal(instance.invoke('Run'),7);
 });
 
+test('record with uses its copy constructor before overrides and skips field initializers',()=>{
+  const instance = new CSharpInterpreter().create(`
+    record Stamp(int Value) {
+      public static int Starts, Copies;
+      public int Extra = ++Starts;
+      protected Stamp(Stamp source) { Copies++; Value = source.Value * 2; }
+    }
+    class Demo {
+      int[] Run() {
+        var original = new Stamp(3);
+        var copy = original with {};
+        var changed = original with { Value = 9 };
+        return [original.Value, copy.Value, changed.Value, copy.Extra, Stamp.Starts, Stamp.Copies];
+      }
+    }`,'Demo');
+  assert.deepEqual(instance.invoke('Run'),[3,6,9,0,1,2]);
+});
+
+test('copy constructors dispatch through the actual record type and honor explicit base arguments',()=>{
+  const instance = new CSharpInterpreter().create(`
+    record Root(int X) {
+      protected Root(Root source) { X = source.X * 2; }
+    }
+    record Leaf(int X, int B) : Root(X);
+    record Shifted(int N) : Root(N) {
+      protected Shifted(Shifted source) : base(new Root(source.X + 1)) { N = source.N + 1; }
+    }
+    class Demo {
+      int[] Run() {
+        Root first = new Leaf(4, 7);
+        var a = first with {};
+        var b = new Shifted(3) with {};
+        return [a.X, ((Leaf)a).X, ((Leaf)a).B, b.X, b.N];
+      }
+    }`,'Demo');
+  assert.deepEqual(instance.invoke('Run'),[8,8,7,8,4]);
+});
+
+test('derived positional parameters share the generic base property across reflection, deconstruction and with',()=>{
+  const instance = new CSharpInterpreter().create(`
+    record Root<T>(T X);
+    record Leaf(int X, int Y) : Root<int>(X + 1);
+    class Demo {
+      int[] Run() {
+        int count = typeof(Leaf).GetProperties().Length;
+        var source = new Leaf(4,7);
+        var (x, y) = source;
+        var copy = source with { X = 8 };
+        return [count,x,y,source.X,((Root<int>)source).X,copy.X,((Root<int>)copy).X];
+      }
+    }`,'Demo');
+  assert.deepEqual(instance.invoke('Run'),[2,5,7,5,5,8,8]);
+});
+
+test('record linking leaves a shared parsed unit and generic constructor bodies unchanged',()=>{
+  const interpreter = new CSharpInterpreter();
+  const unit = interpreter.parse(`
+    record Root<T>(T X);
+    record Leaf<T>(T X,T Y) : Root<T>(Y);
+    record Child(int X, int Y) : Root<int>(Y);
+    class Demo {
+      string Run() {
+        var i = new Leaf<int>(1,2);
+        var s = new Leaf<string>("a","b");
+        var c = new Child(3,4);
+        return $"{i.X} {s.X} {c.X}";
+      }
+    }`);
+  const original = JSON.stringify(unit);
+  for (let i=0;i<2;i++) {
+    const session = createSession(unit,interpreter,[]);
+    try {
+      assert.equal(session.create('Demo').invoke('Run'),'2 b 4');
+      assert.equal(JSON.stringify(unit),original);
+    } finally { session.dispose(); }
+  }
+});
+
+test('positional properties override abstract slots and stay independent of private base members',()=>{
+  const instance = new CSharpInterpreter().create(`
+    abstract record Root {
+      public abstract int X { get; init; }
+      private int Y { get; init; } = 11;
+      public int BaseY => Y;
+    }
+    record Child(int X, int Y) : Root;
+    class Demo {
+      int[] Run() {
+        Root original = new Child(3,5);
+        Root copy = original with { X = 9 };
+        return [original.X,copy.X,((Child)copy).Y,copy.BaseY];
+      }
+    }`,'Demo');
+  assert.deepEqual(instance.invoke('Run'),[3,9,5,11]);
+});
+
+test('generic records use the closed copy signature while record structs copy storage',()=>{
+  const instance = new CSharpInterpreter().create(`
+    record Box<T>(T Value) {
+      public int Copies;
+      protected Box(Box<T> other) { Value = other.Value; Copies = other.Copies + 1; }
+    }
+    record struct Number(int N) {
+      public Number(Number other) : this(other.N * 10) {}
+    }
+    class Demo {
+      int[] Run() {
+        var original = new Box<int>(4);
+        var first = original with {};
+        var second = first with {};
+        var number = new Number(5) with {};
+        return [second.Value, original.Copies, first.Copies, second.Copies, number.N];
+      }
+    }`,'Demo');
+  assert.deepEqual(instance.invoke('Run'),[4,0,1,2,5]);
+});
+
+test('recursive record copies consume the normal call depth budget',()=>{
+  const instance = new CSharpInterpreter({maxDepth:12}).create(`
+    record Loop(int X) {
+      protected Loop(Loop source) { var nested = source with {}; }
+    }
+    class Demo { Loop Run() => new Loop(1) with {}; }`,'Demo');
+  assert.throws(()=>instance.invoke('Run'),/depth limit/);
+});
+
 test('union conversions preserve case types and implicit widening',()=>{
   const instance = new CSharpInterpreter().create(`
     union Result(int, long, string?);
@@ -657,6 +913,65 @@ test('slice patterns match nested lists, empty arrays and string segments',()=>{
   assert.equal(run('int[] a=[1,2,3,4]; return a is [1,.. [2,var y],4] ? y : -1;'),3);
   assert.equal(run('int[] a=[1,4]; return a is [1,.. [],4];'),true);
   assert.equal(run('return "hello" is [\'h\',.. "ell",\'o\'];'),true);
+});
+
+test('character spans match string constants by ordinal UTF-16 contents in is and switch patterns',()=>{
+  assert.equal(run(`
+    Span<char> text = stackalloc char[] { 'a', 'b', 'c' };
+    ReadOnlySpan<char> read = text;
+    if (text is not "abc" || read is not ['a',.. "bc"]) return -1;
+    text[1] = 'B';
+    switch (read) {
+      case "abc": return -2;
+      case "aBc": return text switch { "ab" => -3, "aBc" => 1, _ => -4 };
+      default: return -5;
+    }
+  `),1);
+  assert.equal(run(`
+    char[] letters = ['a','b'];
+    ReadOnlySpan<char> text = letters;
+    return text is [.. "ab"] && text is not "aB" && text is not "abc";
+  `),true);
+});
+
+test('named string patterns on character spans do not initialize the class declaring the constant',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    static class Commands {
+      static Commands() => throw new Exception();
+      public const string Start = "ab" + "c";
+    }
+    class Test {
+      int Run() {
+        const string Code = "abc";
+        Span<char> s = stackalloc char[]{ 'a', 'b', 'c' };
+        if (s is not Code || s is not Commands.Start) return -1;
+        return s switch { Commands.Start => 9, _ => 0 };
+      }
+    }`,'Test');
+  assert.equal(instance.invoke('Run'),9);
+});
+
+test('empty spans and string-backed ReadOnlySpan slices retain their span members',()=>{
+  assert.equal(run(`
+    ReadOnlySpan<char> empty = default;
+    Span<int> numbers = default;
+    return empty is "" && empty is [] && numbers is { IsEmpty:true } && numbers is [.. []];
+  `),true);
+  assert.equal(run(`
+    ReadOnlySpan<char> text = "a🌟b";
+    return text is ['a',..var middle,'b'] && middle is "🌟" &&
+      middle is { IsEmpty:false, Length:2 } && middle.ToArray().Length == 2;
+  `),true);
+});
+
+test('array slice patterns retain runtime element identity under covariance and detach their storage',()=>{
+  assert.equal(run(`
+    object[] entries = new string[] { "one", "two" };
+    if (entries is not [_,..var rest]) return false;
+    rest[0] = "changed";
+    return rest.GetType() == typeof(string[]) && (string)entries[1] == "two";
+  `),true);
 });
 
 test('patterns share reads across alternatives and skip discarded properties, elements and slices',()=>{
