@@ -122,12 +122,25 @@ export function parse(source, symbols, retainTupleNames = false) {
       return name;
     }
     function parseInterpolation(part) {
-      const {source,format} = part;
-      const nested = parser(source,depth + 1);
-      const expr = nested.expression();
-      const alignment = nested.take(',') ? nested.expression() : part.alignment;
-      if (nested.peek()) nested.fail('Unexpected token in interpolation');
-      return {expr,format,alignment};
+      const {source,format,span} = part;
+      const literalStart = tokens[i - 1].index;
+      try {
+        const nested = parser(source,depth + 1);
+        const expr = nested.expression();
+        const alignment = nested.take(',') ? nested.expression() : part.alignment;
+        if (nested.peek()) nested.fail('Unexpected token in interpolation');
+        return {expr,format,alignment};
+      } catch (error) {
+        // Rebase once per nesting level. EOF in a trimmed fragment points
+        // to the original comma, format colon or closing brace.
+        if (error instanceof SyntaxError) {
+          error.message = error.message.replace(/ at offset (\d+)$/, (_, position) => {
+            const at = Number(position);
+            return ' at offset ' + (literalStart + (at === source.length ? span.end : span.start + at));
+          });
+        }
+        throw error;
+      }
     }
     function parseExpression(fragment) {
       const nested = parser(fragment,depth + 1);

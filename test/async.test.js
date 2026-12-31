@@ -2,6 +2,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('cooperative sleep suspends direct calls and named helpers while independent jobs progress',async()=>{
+  const instance = await new CSharpInterpreter({cooperativeSleep:true}).createAsync(`
+    using System;
+    using System.Threading;
+    class App {
+      int state;
+      void Pause(){ System.Threading.Thread.Sleep(TimeSpan.FromMilliseconds(1)); state++; }
+      public int Run(){ state=1; Pause(); Thread.Sleep(0); return ++state; }
+      public int State()=>state;
+    }`);
+  const work = instance.invokeWhere('Run',()=>true);
+  assert.ok(work instanceof Promise);
+  assert.equal(instance.invoke('State'),1);
+  assert.equal(await work,3);
+  assert.equal(instance.invoke('State'),3);
+  instance.dispose();
+});
+
+test('cooperative sleep retains the invocation budget and cancels outstanding waits on disposal',async()=>{
+  const options = {cooperativeSleep:true,maxSteps:100};
+  const instance = await new CSharpInterpreter(options).createAsync(`
+    using System.Threading;
+    class App {
+      public void Forever(){Thread.Sleep(-1);}
+      public void Loop(){while(true) Thread.Sleep(0);}
+    }`);
+  await assert.rejects(instance.invoke('Loop'),/Step limit/);
+  const pending = instance.invoke('Forever');
+  instance.dispose();
+  await assert.rejects(pending,/disposed/);
+  assert.throws(()=>new CSharpInterpreter({...options,sleep(){}}),/cooperativeSleep/);
+});
+
 test('Thread.Sleep delegates to an explicit synchronous clock without blocking the interpreter',async()=>{
   const program = `
     using System;
@@ -465,4 +498,81 @@ test('async control flow, pattern guards and exception filters honor implicit bo
   assert.equal(await script.invoke('Filter'),1);
   assert.equal(await script.invoke('Or'),true);
   assert.equal(await script.invoke('And'),false);
+});
+
+test('WhenAny preserves the winning task identity and does not flatten nested results', async () => {
+  const script = await create(`
+    async Task<int> Read() {
+      var slow = Task.Delay(20000);
+      var fast = Task.Run(() => 17);
+      var winner = await Task.WhenAny(slow, fast);
+      if (winner != fast || slow.IsCompleted) return -1;
+      var nested = Task.FromResult(fast);
+      if (nested.Result != fast || await nested != fast) return -2;
+      return await fast;
+    }
+    async Task<int> Immediate() {
+      var jobs = new[] { Task.FromResult(5), Task.FromResult(7) };
+      return await await Task.WhenAny(jobs);
+    }
+    async Task<Task<int>> Choose() =>
+      await Task.WhenAny(Task.FromResult(11),Task.FromResult(12));
+    async Task<int> Chosen() => await await Choose();
+    bool Empty() {
+      try { Task.WhenAny(Array.Empty<Task>()); }
+      catch (ArgumentException) { return true; }
+      return false;
+    }`);
+  try {
+    assert.equal(await script.invoke('Read'),17);
+    assert.equal(await script.invoke('Immediate'),5);
+    assert.equal(await script.invoke('Chosen'),11);
+    assert.equal(script.invoke('Empty'),true);
+  } finally { script.dispose(); }
+});
+
+test('WhenAny succeeds even when the first completed task failed or was canceled', async () => {
+  const script = await threaded(`
+    async Task<int> Read() {
+      var failed = Task.FromException<int>(new FormatException("bad"));
+      var canceled = Task.FromCanceled<int>(new CancellationToken(true));
+      var first = await Task.WhenAny(failed,canceled);
+      if (!first.IsFaulted || !canceled.IsCanceled) return -1;
+      int n = 0;
+      try { await first; } catch (FormatException) { n += 1; }
+      try { await Task.WhenAll(canceled,failed); } catch (FormatException) { n += 2; }
+      try { await ValueTask.FromCanceled<int>(new CancellationToken(true)); }
+      catch (OperationCanceledException) { n += 4; }
+      try { Task.FromCanceled(CancellationToken.None); }
+      catch (ArgumentOutOfRangeException) { n += 8; }
+      try { await ValueTask.FromException<int>(new ArgumentException("bad")).AsTask(); }
+      catch (ArgumentException) { n += 16; }
+      return n;
+    }`);
+  assert.equal(await script.invoke('Read'),31);
+});
+
+test('awaiter notifications share the original budget and stop on disposal', async () => {
+  const calls = [], errors = [];
+  const script = await create(`
+    void Schedule() {
+      var ready = ValueTask.FromResult(11).AsTask().GetAwaiter();
+      if (ready.IsCompleted) ready.OnCompleted(() => Record(ready.GetResult()));
+      Task.CompletedTask.GetAwaiter().UnsafeOnCompleted(() => { while (true) {} });
+    }
+    async Task Wait() {
+      var pending = Pending();
+      pending.GetAwaiter().OnCompleted(() => Record(-1));
+      await Task.WhenAny(pending,Task.Delay(20000));
+    }`,{maxSteps:150,onError:e=>errors.push(e),globals:{
+      Pending:()=>new Promise(()=>{}),Record:value=>calls.push(value)
+    }});
+  script.invoke('Schedule');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,[11]);
+  assert.match(errors[0].message,/Step limit/);
+  const wait = script.invoke('Wait');
+  script.dispose();
+  await assert.rejects(wait,/disposed/);
+  assert.deepEqual(calls,[11]);
 });

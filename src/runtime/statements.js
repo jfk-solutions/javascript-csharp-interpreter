@@ -1,12 +1,14 @@
 import { isDeferred, iterate } from '../clr/sequence.js';
 import { Thrown } from './errors.js';
-import { bind as bindParameters, select } from './bindings.js';
+import { aliasCell, bind as bindParameters, select } from './bindings.js';
 import { simple } from './types.js';
 import { itemType } from './patterns.js';
+import { deconstruction } from './deconstruction.js';
 
 // A statement returns undefined for ordinary fall-through. All other results
 // travel up the statement tree until consumed by their matching construct.
 export function statements(p) {
+  const {unpack,prepare} = deconstruction(p);
   const {tick, evaluate, match, scope, invokeBody, declare, member, isType, defaultValue} = p;
   const caught = [];
 
@@ -16,24 +18,17 @@ export function statements(p) {
 
   function alias(node, ref, locals) {
     const type = node.type === 'var' ? ref.type : node.type;
-    const binding = declare(locals,node.name,undefined,type,true);
-    const writable = node.modifier === 'ref';
-    function pointTo(target) {
-      if (writable && !target.set) throw new Error('Expected writable reference');
-      const {get,set} = target;
-      binding.get = writable ? get : ()=>p.copyValue(get(),type);
-      if (writable) binding.set = set;
-    }
-    pointTo(ref);
-    if (node.init) binding.rebind = pointTo;
+    if (locals.bindings.has(node.name)) throw new Error('Duplicate local '+node.name);
+    const binding = aliasCell(type,ref,node.modifier!=='ref',p.copyValue);
+    if (!node.init) delete binding.rebind;
+    locals.bindings.set(node.name,binding);
   }
 
   function bind(node, value, locals, sourceType) {
     if (!node.names) return declare(locals,node.name,value,node.type,node.constant,undefined,sourceType);
-    if (!Array.isArray(value) || value.length !== node.names.length)
-      throw new TypeError('Expected tuple with ' + node.names.length + ' elements');
+    const parts = unpack(value,node.names.length,sourceType);
     node.names.forEach(({type,name},i) => {
-      if (name !== '_') declare(locals,name,value[i],type);
+      if (name !== '_') declare(locals,name,parts.values[i],!type || type === 'var' ? parts.types?.[i] ?? type : type);
     });
   }
 
@@ -249,6 +244,12 @@ export function statements(p) {
       case 'goto': return {flow:'goto',name:node.name,fallback:node.fallback,
         value:node.expr ? evaluate(node.expr,locals) : undefined};
       case 'declarations':
+        if (node.deconstruction) {
+          const {outputs,commit} = prepare(node,locals);
+          for (const item of outputs) yield* execute(item,locals);
+          commit();
+          break;
+        }
         for (const item of node.items) yield* execute(item,locals);
         break;
       case 'var': {
@@ -322,5 +323,5 @@ export function statements(p) {
     return step.value;
   }
 
-  return {statement, execute, bind, localFunction, acquire, dispose, iterable};
+  return {statement, execute, bind, localFunction, acquire, dispose, iterable,prepareDeconstruction:prepare};
 }

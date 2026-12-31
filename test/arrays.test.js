@@ -3,6 +3,141 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { arrayDimensions, createRectangularArray } from '../src/arrays.js';
 
+test('array searches respect directional windows, empty sequences and typed defaults', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Finder {
+      int[] Search() {
+        int[] a = { 3, 5, 6, 3, 8, 3 };
+        return new int[] {
+          Array.Find(a, x => x > 3), Array.FindLast(a, x => x > 3),
+          Array.Find(a, x => x > 9), Array.FindLast(new int[0], x => true),
+          Array.FindIndex(a, 2, 2, x => x == 3), Array.FindIndex(a, 4, x => x == 3),
+          Array.FindLastIndex(a, 4, 2, x => x == 3), Array.FindLastIndex(a, 2, x => x == 3),
+          Array.FindLastIndex(new int[0], x => true), Array.LastIndexOf(a, 3, 4, 3)
+        };
+      }
+      int Sum() {
+        int sum = 0;
+        var matches = Array.FindAll(new int[] { 1, 4, 7, 2 }, x => x > 2);
+        Array.ForEach(matches, x => sum += x);
+        return Array.TrueForAll(matches, x => x > 2) ? sum : -1;
+      }
+    }`);
+  assert.deepEqual(script.invoke('Search'), [5, 8, 0, 0, 3, 5, 3, 0, -1, 3]);
+  assert.equal(script.invoke('Sum'), 11);
+});
+
+test('Array.Sort permutes paired ranges, accepts comparisons and uses numeric order', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Sorter {
+      int[] Sort() {
+        int[] a = { 10, 4, 1, 2 };
+        Array.Sort(a);
+        Array.Reverse(a, 1, 2);
+        return a;
+      }
+      int[] Pairs() {
+        int[] a = { 7, 10, 1, 2, 0 };
+        int[] b = { 5, 6, 7, 8, 9 };
+        Array.Sort(a, b, 1, 3);
+        return b;
+      }
+      int[] Comparison() {
+        int[] a = { 1, 10, 5, 3 };
+        Array.Sort(a, (x, y) => y - x);
+        return a;
+      }
+      int[] Search() {
+        int[] a = { 1, 2, 4, 10 };
+        return new int[] { Array.BinarySearch(a, 4), Array.BinarySearch(a, 3), Array.BinarySearch(a, 1, 2, 1) };
+      }
+    }`);
+  assert.deepEqual(script.invoke('Sort'), [1, 4, 2, 10]);
+  assert.deepEqual(script.invoke('Pairs'), [5, 7, 8, 6, 9]);
+  assert.deepEqual(script.invoke('Comparison'), [10, 5, 3, 1]);
+  assert.deepEqual(script.invoke('Search'), [2, -3, -2]);
+});
+
+test('Array.Fill, Clear and CopyTo keep distinct struct slots and matrix bounds', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Writer {
+      int[] Fill() {
+        int[] a = new int[5];
+        Array.Fill(a, 4);
+        Array.Fill(a, 2, 1, 3);
+        Array.Clear(a, 2, 1);
+        a.CopyTo(a, 0);
+        Array.Reverse(a);
+        return a;
+      }
+      int[] Structs() {
+        var a = new Cell[3];
+        Array.Fill(a, new Cell { N = 5 });
+        a[0].N++;
+        var b = new Cell[3];
+        a.CopyTo(b, 0);
+        Array.Clear(a);
+        a[0].N++;
+        b[0].N++;
+        return new int[] { a[0].N, a[1].N, b[0].N, b[1].N };
+      }
+      int[] Matrix(int[,] m) {
+        Array.Clear(m, 1, 2);
+        return new int[] { m.GetLowerBound(0), m.GetUpperBound(1), (int)m.GetLongLength(0) };
+      }
+    }
+    struct Cell { public int N; }`, 'Writer');
+  assert.deepEqual(script.invoke('Fill'), [4, 2, 0, 2, 4]);
+  assert.deepEqual(script.invoke('Structs'), [1, 0, 7, 5]);
+  const m = createRectangularArray('int', [2, 2], [1, 2, 3, 4]);
+  assert.deepEqual(script.invoke('Matrix', m), [0, 1, 2]);
+  assert.deepEqual(m, [[1, 0], [0, 4]]);
+});
+
+test('array sorting accepts script and string comparers without probing host members', async () => {
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Sorter {
+      int[] Descending() {
+        int[] values = { 1, 4, 2, 5 };
+        Array.Sort(values, 0, 3, new DescendingOrder());
+        return values;
+      }
+      int Position() {
+        string[] names = { "b", "A", "D" };
+        Array.Sort(names, StringComparer.OrdinalIgnoreCase);
+        return Array.BinarySearch(names, "B", StringComparer.OrdinalIgnoreCase);
+      }
+      void Host(object comparer) => Array.Sort(new int[] { 1, 2 }, comparer);
+    }
+    class DescendingOrder : IComparer<int> {
+      public int Compare(int a, int b) => b - a;
+    }`, 'Sorter');
+  assert.deepEqual(script.invoke('Descending'), [4, 2, 1, 5]);
+  assert.equal(script.invoke('Position'), 1);
+  const host = { get Compare() { throw new Error('host access'); } };
+  assert.throws(() => script.invoke('Host', host), /Expected comparison/);
+});
+
+test('array operations reject invalid ranges and charge work against the execution limit', () => {
+  const script = new CSharpInterpreter({ maxSteps: 60 }).create(`
+    using System;
+    class Limits {
+      void Bad(int[] a) => Array.Fill(a, 2, 1, 3);
+      void Sort(int[] a) => Array.Sort(a);
+      void Scan(int[] a) => Array.FindLast(a, n => n > 3);
+    }`);
+  const a = [3, 2, 1];
+  assert.throws(() => script.invoke('Bad', a), /out of range/);
+  assert.deepEqual(a, [3, 2, 1]);
+  for (const name of ['Sort', 'Scan'])
+    assert.throws(() => script.invoke(name, Array(100).fill(1)), /limit/i);
+});
+
 test('host matrices keep dimensions, CLR type and writable cells', () => {
   const dims = [2, 3];
   const grid = createRectangularArray('System.Int32', dims, [1, 2, 3, 4, 5, 6]);

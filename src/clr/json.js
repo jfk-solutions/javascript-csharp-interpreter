@@ -23,7 +23,42 @@ function quote(value) {
 const JsonValueKind = Object.freeze({Undefined:0,Object:1,Array:2,String:3,Number:4,True:5,False:6,Null:7});
 const JsonIgnoreCondition = Object.freeze({Never:0,Always:1,WhenWritingDefault:2,WhenWritingNull:3});
 const rawElements = new WeakMap();
+const documents = new WeakSet();
 const undefinedElement = Object.freeze({ValueKind:JsonValueKind.Undefined});
+
+function camelCase(name) {
+  if (typeof name !== 'string') throw new TypeError('Expected a JSON name');
+  if (name.length > limit) throw new RangeError('JSON name length limit');
+  // Keep the last capital of an initial acronym when it starts another word.
+  return name.replace(/^\p{Lu}+/u, initial => {
+    const tail = name.slice(initial.length);
+    if (initial.length > 1 && tail && !tail.startsWith(' ')) {
+      const last = Array.from(initial).at(-1);
+      return initial.slice(0,-last.length).toLowerCase() + last;
+    }
+    return initial.toLowerCase();
+  });
+}
+const JsonNamingPolicy = Object.freeze({CamelCase:Object.freeze({ConvertName:camelCase})});
+const typedLength = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),'length').get;
+
+function jsonText(value,tick) {
+  if (typeof value === 'string') return value;
+  if (rawElements.has(value)) return value.GetRawText();
+  if (documents.has(value)) return value.RootElement.GetRawText();
+  if (!Array.isArray(value) && !(value instanceof Uint8Array)) invalid('Expected JSON text or UTF-8 bytes');
+  const length = Array.isArray(value) ? Object.getOwnPropertyDescriptor(value,'length').value : typedLength.call(value);
+  if (length > limit) throw new RangeError('JSON length limit exceeded');
+  const bytes = new Uint8Array(length);
+  for (let i=0;i<bytes.length;i++) {
+    tick();
+    const byte = Object.getOwnPropertyDescriptor(value,i)?.value;
+    if (!Number.isInteger(byte) || byte < 0 || byte > 255) invalid('Invalid JSON byte');
+    bytes[i] = byte;
+  }
+  try { return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes); }
+  catch { invalid('Invalid UTF-8 JSON text'); }
+}
 
 function parseJson(text) {
   if (typeof text !== 'string') invalid('Expected JSON text');
@@ -118,6 +153,7 @@ function parseTree(text,tick) {
       if (element) return element;
       element = Object.freeze({
         get ValueKind() { check(); return kind; },
+        Clone() { check(); return parseTree(text.slice(from,to),tick).root(); },
         GetRawText() { check(); return text.slice(from,to); },
         ToString() {
           check();
@@ -125,12 +161,16 @@ function parseTree(text,tick) {
           return value === null ? '' : value === true ? 'True' : value === false ? 'False' : value;
         },
         GetString() { expect(kind === 7 ? 7 : 3); return value; },
+        ValueEquals(other) { expect(kind === 7 ? 7 : 3); return value === other; },
         GetBoolean() { expect(kind === 6 ? 6 : 5); return value; },
         GetArrayLength() { expect(2); return items.length; },
         EnumerateArray() { expect(2); return items.map(child=>{tick(); return child();}); },
         EnumerateObject() {
           expect(1);
-          return items.map(({name,child})=>{tick(); return Object.freeze({Name:name,Value:child()});});
+          return items.map(({name,child})=>{
+            tick();
+            return Object.freeze({Name:name,Value:child(),NameEquals:key=>{check();return key===name;}});
+          });
         },
         GetProperty(key) {
           expect(1);
@@ -167,25 +207,51 @@ function parseTree(text,tick) {
 
 function document(text,tick) {
   const tree = parseTree(text,tick);
-  return Object.freeze({get RootElement() { return tree.root(); },Dispose:tree.dispose});
+  const result = Object.freeze({get RootElement() { return tree.root(); },Dispose:tree.dispose});
+  documents.add(result);
+  return result;
 }
 
 function attribute(node,key) {
   return node.attributes?.find(a => a.name.split('.').pop().replace(/Attribute$/,'') === key);
 }
 
+function ignoreCondition(field) {
+  const attr = attribute(field,'JsonIgnore');
+  if (!attr) return;
+  const key = attr.args.find(a=>a.kind === 'assign' && a.left.name === 'Condition')?.right?.name;
+  if (key && Object.hasOwn(JsonIgnoreCondition,key)) return JsonIgnoreCondition[key];
+  return JsonIgnoreCondition.Always;
+}
+
+function publicAccessor(field,key) {
+  if (!field.accessors) return true;
+  const access = field.accessors[key];
+  return !!access && !access.modifiers.some(m=>['private','protected','internal'].includes(m));
+}
+
+function propertyName(field,options) {
+  return field.jsonName ?? (options?.PropertyNamingPolicy ? camelCase(field.name) : field.name);
+}
+
 export function json({tick, scriptType, lookupType, construct, member}) {
   const schemas = new WeakMap();
   const serializerOptions = new WeakSet();
-  function JsonSerializerOptions() {
-    const options = {WriteIndented:false,PropertyNameCaseInsensitive:false,DefaultIgnoreCondition:0};
+  function JsonSerializerOptions(source) {
+    validateOptions(source);
+    const options = {WriteIndented:false,PropertyNameCaseInsensitive:false,DefaultIgnoreCondition:0,
+      IncludeFields:false,IgnoreReadOnlyProperties:false,PropertyNamingPolicy:null,DictionaryKeyPolicy:null};
+    if (source) for (const key of Object.keys(options)) options[key] = source[key];
     serializerOptions.add(options);
     return options;
   }
   function validateOptions(value) {
     if (value != null && !serializerOptions.has(value)) throw new TypeError('Expected JsonSerializerOptions');
+    for (const policy of [value?.PropertyNamingPolicy,value?.DictionaryKeyPolicy]) {
+      if (policy != null && policy !== JsonNamingPolicy.CamelCase) throw new TypeError('Unsupported JSON naming policy');
+    }
   }
-  function properties(cls) {
+  function properties(cls,options) {
     if (!schemas.has(cls)) {
       const fields = new Map(), seen = new Set();
       for (let base = cls; base; base = lookupType(base.base)) {
@@ -193,15 +259,17 @@ export function json({tick, scriptType, lookupType, construct, member}) {
         seen.add(base);
         for (const f of base.fields) {
           tick();
-          if (f.property && f.public && !f.static && !f.parameters && !fields.has(f.name)) {
+          if (f.public && !f.static && !f.parameters && !f.event && !fields.has(f.name)) {
             const name = attribute(f,'JsonPropertyName')?.args[0]?.value;
-            fields.set(f.name,{...f,jsonName:typeof name === 'string' ? name : f.name});
+            fields.set(f.name,{...f,jsonName:typeof name === 'string' ? name : undefined,
+              ignore:ignoreCondition(f),readable:publicAccessor(f,'get'),
+              writable:!f.readonly && publicAccessor(f,'set')});
           }
         }
       }
       schemas.set(cls,[...fields.values()]);
     }
-    return schemas.get(cls);
+    return schemas.get(cls).filter(f=>f.property || options?.IncludeFields === true);
   }
 
   // Build JSON only from C# properties and scalar data. JSON.stringify on
@@ -245,20 +313,33 @@ export function json({tick, scriptType, lookupType, construct, member}) {
         append(JSON.stringify(value));
         return;
       }
-      if (rawElements.has(value)) {
-        append(value.GetRawText());
-        return;
-      }
+      if (documents.has(value)) value = value.RootElement;
       if (stack.size >= 64 || stack.has(value)) invalid('A cycle or excessive JSON depth was detected');
       stack.add(value);
-      if (value instanceof Map) {
+      if (rawElements.has(value)) {
+        // Walk DOM containers so WriteIndented applies at the current depth.
+        // Numeric spellings must survive without conversion to JS numbers.
+        const kind = value.ValueKind;
+        if (kind === JsonValueKind.Object || kind === JsonValueKind.Array) {
+          const object = kind === JsonValueKind.Object;
+          append(object ? '{' : '[');
+          let first = true;
+          for (const entry of object ? value.EnumerateObject() : value.EnumerateArray()) {
+            separate(first);
+            first = false;
+            if (object) append(quote(entry.Name) + (pretty ? ': ' : ':'));
+            visit(object ? entry.Value : entry);
+          }
+          finish(first,object ? '}' : ']');
+        } else append(kind === JsonValueKind.String ? quote(value.GetString()) : value.GetRawText());
+      } else if (value instanceof Map) {
         append('{');
         let first = true;
         for (const {Key,Value} of iterate(value,tick)) {
           if (typeof Key !== 'string') invalid('Expected a string dictionary key');
           separate(first);
           first = false;
-          append(quote(Key) + (pretty ? ': ' : ':'));
+          append(quote(options?.DictionaryKeyPolicy ? camelCase(Key) : Key) + (pretty ? ': ' : ':'));
           visit(Value);
         }
         finish(first,'}');
@@ -274,21 +355,25 @@ export function json({tick, scriptType, lookupType, construct, member}) {
       } else {
         const cls = scriptType(value), anonymous = compositeKinds.get(value) === 'anonymous';
         if (!cls && !anonymous) invalid('Expected a script instance, array or scalar');
-        const fields = anonymous ? Object.keys(value).map(name=>({name,jsonName:name})) : properties(cls);
+        const fields = anonymous ? Object.keys(value).map(name=>({name,readable:true})) : properties(cls,options);
         append('{');
         let first = true;
-        for (const {name,jsonName,type} of fields) {
+        for (const info of fields) {
           tick();
+          const {name,type} = info;
+          if (!info.readable || info.ignore === JsonIgnoreCondition.Always) continue;
+          if (options?.IgnoreReadOnlyProperties && info.property && !info.writable && info.ignore === undefined) continue;
+          const condition = info.ignore ?? ignore;
           const field = member(value,name).get();
-          if (ignore === JsonIgnoreCondition.WhenWritingNull && field === null) continue;
-          if (ignore === JsonIgnoreCondition.WhenWritingDefault) {
+          if (condition === JsonIgnoreCondition.WhenWritingNull && field === null) continue;
+          if (condition === JsonIgnoreCondition.WhenWritingDefault) {
             const fallback = defaultValue(type);
             if (field === fallback || (isDecimal(field) && fallback !== null && simple(type) === 'decimal' &&
                 decimalParts(field).coefficient === 0n)) continue;
           }
           separate(first);
           first = false;
-          append(quote(jsonName) + (pretty ? ': ' : ':'));
+          append(quote(propertyName(info,options)) + (pretty ? ': ' : ':'));
           visit(field);
         }
         finish(first,'}');
@@ -299,23 +384,21 @@ export function json({tick, scriptType, lookupType, construct, member}) {
     return parts.join('');
   }
 
-  function bind(node,type,ignoreCase) {
+  function bind(node,type,options) {
     tick();
     if (node.kind === JsonValueKind.Null && defaultValue(type) === null &&
         (type.endsWith('?') || simple(type) !== 'JsonElement')) return null;
     type = type.replace(/\?$/,'');
     if (/^(System\.)?Nullable<.*>$/.test(type)) type = typeArguments(type)[0];
     const name = simple(type);
-    if (name === 'JsonElement' && !type.endsWith('[]')) return node();
+    if (['JsonElement','object','dynamic'].includes(name) && !type.endsWith('[]')) return node();
+    if (name === 'JsonDocument') return document(node.raw(),tick);
     const array = node.kind === JsonValueKind.Array;
     if (!array && node.kind !== JsonValueKind.Object) {
       const value = node.value;
       if (typeof value === 'number') {
         if (name === 'long' || name === 'ulong' || name === 'decimal')
           return exactNumber(node.raw(),name) ?? invalid('Number outside ' + type + ' range');
-        if ((name === 'object' || name === 'dynamic') && !Number.isSafeInteger(value) &&
-            !/[.eE]/.test(node.raw()))
-          return exactNumber(node.raw(),value < 0 ? 'long' : 'ulong') ?? invalid('Integer outside 64-bit range');
         const numeric = Object.hasOwn(numbers,name) ? numbers[name] : null;
         if (!Number.isFinite(value) || value < numeric?.MinValue || value > numeric?.MaxValue)
           invalid('Number outside ' + type + ' range');
@@ -325,27 +408,27 @@ export function json({tick, scriptType, lookupType, construct, member}) {
     }
     if (type.endsWith('[]')) {
       if (!array) invalid('Expected an array for ' + type);
-      return node.items.map(v => bind(v,type.slice(0,-2),ignoreCase));
+      return node.items.map(v => bind(v,type.slice(0,-2),options));
     }
     const generic = typeArguments(type);
     if (['List','HashSet','IEnumerable','IList'].includes(name) && generic.length === 1) {
       if (!array) invalid('Expected an array for ' + type);
-      const items = node.items.map(v => bind(v,generic[0],ignoreCase));
+      const items = node.items.map(v => bind(v,generic[0],options));
       return construct(name === 'HashSet' ? 'HashSet' : 'List',[items]);
     }
     if (name === 'Dictionary' && generic.length === 2) {
       if (array || simple(generic[0]) !== 'string')
         invalid('Expected an object with string keys');
       const result = new Map();
-      for (const [key,child] of node.properties) result.set(key,bind(child,generic[1],ignoreCase));
+      for (const [key,child] of node.properties) result.set(key,bind(child,generic[1],options));
       return result;
     }
     const cls = lookupType(type);
     if (!cls || array) invalid('Expected a script class for ' + type);
-    const fields = properties(cls);
-    const normalize = key => ignoreCase ? key.toLowerCase() : key;
+    const fields = properties(cls,options);
+    const normalize = key => options?.PropertyNameCaseInsensitive === true ? key.toLowerCase() : key;
     const incoming = new Map();
-    for (const [key,child] of node.properties) {
+    for (const {name:key,child} of node.items) {
       tick();
       incoming.set(normalize(key),child);
     }
@@ -357,35 +440,39 @@ export function json({tick, scriptType, lookupType, construct, member}) {
       const field = fields.find(f => f.name.toLowerCase() === param.name.toLowerCase());
       if (!field) invalid('Missing matching property for ' + param.name);
       used.add(field.name);
-      const key = normalize(field.jsonName);
-      return incoming.has(key) ?
-        bind(incoming.get(key),param.type,ignoreCase) : defaultValue(param.type);
+      const key = normalize(propertyName(field,options));
+      return field.ignore !== JsonIgnoreCondition.Always && incoming.has(key) ?
+        bind(incoming.get(key),param.type,options) : defaultValue(param.type);
     });
     const instance = construct(type,args);
     for (const field of fields) {
       tick();
-      const key = normalize(field.jsonName);
-      if (field.readonly || used.has(field.name) || !incoming.has(key)) continue;
-      member(instance,field.name).set(bind(incoming.get(key),field.type,ignoreCase));
+      const key = normalize(propertyName(field,options));
+      if (field.ignore === JsonIgnoreCondition.Always || !field.writable ||
+          used.has(field.name) || !incoming.has(key)) continue;
+      member(instance,field.name).set(bind(incoming.get(key),field.type,options));
     }
     return instance;
   }
 
   function deserialize(text,type,options) {
     validateOptions(options);
-    if (typeof text !== 'string' || !type) invalid('Expected JSON text and a result type');
-    return bind(parseTree(text,tick).root,type,options?.PropertyNameCaseInsensitive === true);
+    if (!type) invalid('Expected JSON text and a result type');
+    return bind(parseTree(jsonText(text,tick),tick).root,type,options);
   }
 
   const JsonSerializer = Object.freeze({
     Serialize:serialize,
+    SerializeToDocument:(value,options)=>document(serialize(value,options),tick),
+    SerializeToElement:(value,options)=>parseTree(serialize(value,options),tick).root(),
     SerializeToUtf8Bytes(value,options) {
       return Array.from(new TextEncoder().encode(serialize(value,options)),v=>{tick();return v;});
     },
   });
-  const JsonDocument = Object.freeze({Parse:text=>document(text,tick)});
+  const JsonDocument = Object.freeze({Parse:text=>document(jsonText(text,tick),tick)});
   return {
-    globals:{JsonSerializer,JsonDocument,JsonValueKind,JsonIgnoreCondition,
+    globals:{JsonSerializer,JsonDocument,JsonValueKind,JsonIgnoreCondition,JsonNamingPolicy,
+      JsonSerializerOptions:Object.freeze({Default:Object.freeze(JsonSerializerOptions())}),
       Serialization:Object.freeze({JsonIgnoreCondition})},
     classes:{
       JsonException: Message => ({Name:'JsonException', Message}),
@@ -394,6 +481,8 @@ export function json({tick, scriptType, lookupType, construct, member}) {
     member(target,key,{types,index} = {}) {
       if (target === JsonSerializer && key === 'Deserialize')
         return {get: () => (text,options) => deserialize(text,types?.[0],options),result:types?.[0]};
+      if ((rawElements.has(target) || documents.has(target)) && key === 'Deserialize')
+        return {get: () => options => deserialize(target,types?.[0],options),result:types?.[0]};
       if (!index && rawElements.has(target)) {
         const results = {GetInt64:'long',GetUInt64:'ulong',GetDecimal:'decimal'};
         if (Object.hasOwn(results,key)) return {get:()=>target[key],result:results[key]};

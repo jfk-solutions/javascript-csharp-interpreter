@@ -38,8 +38,10 @@ function identifier(text, index) {
 }
 
 function symbol(name, index) {
-  if (typeof name !== 'string' || !name || name.startsWith('@') || match(word, name, 0) !== name)
+  const token = typeof name === 'string' && match(word, name, 0);
+  if (!token || token.startsWith('@'))
     invalid('Expected preprocessor symbol', index);
+  if (token !== name) invalid('Expected end of directive', index + name.length - name.slice(token.length).trimStart().length);
   if (name === 'true' || name === 'false') invalid('Invalid preprocessor symbol', index);
   return identifier(name, index);
 }
@@ -47,14 +49,25 @@ function symbol(name, index) {
 // Validate #line's two grammars. Paths are metadata, so keep slashes inside
 // the quoted path intact and never resolve it against the host file system.
 function lineDirective(rest, index) {
-  const simple = /^\s+(?:default|hidden|(\d+)(?:\s+"[^"]*")?)\s*(?:\/\/.*)?$/.exec(rest);
-  if (simple && (!simple[1] || (+simple[1] > 0 && +simple[1] <= 2147483647))) return;
-  const span = /^\s+\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*-\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)(?:\s+(\d+))?\s+"[^"]*"\s*(?:\/\/.*)?$/.exec(rest);
-  if (!span) invalid('Invalid #line directive', index);
-  const [, first, col, last, end, offset] = span.map(Number);
-  if (first < 1 || last < first || last > 16707565 || (first === last && end < col) ||
-      col < 1 || end < 1 || col > 65536 || end > 65536 ||
-      (span[5] && (offset < 1 || offset > 65536))) invalid('Invalid #line span', index);
+  const end = index + rest.length;
+  const start = end - rest.trimStart().length;
+  const simple = /^\s+(?:default|hidden|(\d+)(?:\s+"[^"]*")?)/.exec(rest);
+  if (simple) {
+    if (simple[1] && (+simple[1] < 1 || +simple[1] > 2147483647)) invalid('Invalid #line number', start);
+    const extra = rest.slice(simple[0].length).trimStart();
+    if (extra && !extra.startsWith('//')) invalid('Unexpected #line argument', end - extra.length);
+    return;
+  }
+  const span = /^\s+\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*-\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)(?:\s+(\d+))?\s+"[^"]*"\s*(?:\/\/.*)?$/d.exec(rest);
+  if (!span) invalid('Invalid #line directive', start);
+  const [, first, col, last, lastCol] = span.map(Number);
+  const limits = [16707565, 65536, 16707565, 65536, 65536];
+  for (let n = 1; n < span.length; n++) {
+    if (span[n] && (+span[n] < 1 || +span[n] > limits[n - 1]))
+      invalid('Invalid #line span', index + span.indices[n][0]);
+  }
+  if (last < first || (first === last && lastCol < col))
+    invalid('Invalid #line span', index + rest.lastIndexOf('(', span.indices[3][0]));
 }
 
 export function tokenize(source, predefined = []) {
@@ -86,14 +99,16 @@ export function tokenize(source, predefined = []) {
       if (!line) invalid('Invalid directive', index);
       const command = line[1], rest = line[2].replaceAll('\u001a', ' ');
       const arg = rest.split('//', 1)[0].trim();
+      const end = index + line[0].length;
+      const argAt = arg ? end - rest.trimStart().length : end;
       if (['elif', 'else', 'endif'].includes(command) && regions.at(-1) === branches.length)
         invalid('Expected #endregion', index);
-      if (arg && (command === 'else' || command === 'endif')) invalid('Expected end of directive', index);
+      if (arg && (command === 'else' || command === 'endif')) invalid('Expected end of directive', argAt);
       switch (command) {
         case 'if': {
           sawConditional = true;
           if (branches.length >= 128) invalid('Nesting limit exceeded', index);
-          const enabled = condition(arg, symbols, index) && active;
+          const enabled = condition(arg, symbols, argAt, end) && active;
           branches.push({ parent: active, active: enabled, taken: enabled });
           break;
         }
@@ -102,7 +117,7 @@ export function tokenize(source, predefined = []) {
           const branch = branches.at(-1);
           if (!branch || branch.last) invalid('Unexpected #' + command, index);
           branch.last = command === 'else';
-          const enabled = branch.last || condition(arg, symbols, index);
+          const enabled = branch.last || condition(arg, symbols, argAt, end);
           branch.active = branch.parent && !branch.taken && enabled;
           branch.taken ||= branch.active;
           break;
@@ -112,9 +127,9 @@ export function tokenize(source, predefined = []) {
           break;
         case 'define':
         case 'undef': {
-          const name = symbol(arg, index);
+          const name = symbol(arg, argAt);
           if (active) {
-            if (tokens.length) invalid('Symbols must be declared before code', index);
+            if (tokens.length) invalid('Symbols must be declared before code', end - rest.length - command.length);
             if (command === 'define') symbols.add(name);
             else symbols.delete(name);
           }
@@ -132,13 +147,17 @@ export function tokenize(source, predefined = []) {
           if (active && (tokens.length || !/^\s*"[^"]*"\s*(?:\/\/.*)?$/.test(rest)))
             invalid('Expected a quoted script reference before code',index);
           break;
-        case 'line': if (active) lineDirective(rest, index); break;
-        case 'nullable':
-          if (active && !/^(?:enable|disable|restore)(?:\s+(?:warnings|annotations))?$/.test(arg))
-            invalid('Invalid #nullable directive', index);
+        case 'line': if (active) lineDirective(rest, end - rest.length); break;
+        case 'nullable': {
+          if (!active) break;
+          const valid = /^(?:enable|disable|restore)(?=\s|$)(?:\s+(?:warnings|annotations)(?=\s|$))?/.exec(arg);
+          if (!valid) invalid('Invalid #nullable directive', argAt);
+          const extra = arg.slice(valid[0].length).trimStart();
+          if (extra) invalid('Unexpected #nullable argument', argAt + arg.length - extra.length);
           break;
+        }
         case 'warning': case 'pragma': break;
-        case 'error': if (active) invalid(arg || '#error', index); break;
+        case 'error': if (active) invalid(rest.trim() || '#error', end - rest.trimStart().length); break;
         default: invalid('Unknown directive', index);
       }
       index += line[0].length;
@@ -173,28 +192,32 @@ export function tokenize(source, predefined = []) {
 }
 
 // Directives affect the local copy of the caller's symbols, never subsequent files.
-function condition(source, symbols, offset) {
-  const tokens = [];
+function condition(source, symbols, offset, end) {
+  const tokens = [], positions = [];
   for (let at = 0; at < source.length;) {
     const name = match(word, source, at);
     const text = name ?? match(/\s+|&&|\|\||==|!=|[!()]/y, source, at);
     if (!text || text.startsWith('@')) invalid('Invalid preprocessor expression', offset + at);
-    if (!/^\s/.test(text)) tokens.push(name ? identifier(text, offset + at) : text);
+    if (!/^\s/.test(text)) {
+      tokens.push(name ? identifier(text, offset + at) : text);
+      positions.push(offset + at);
+    }
     at += text.length;
   }
+  positions.push(end);
   const precedence = new Map([['||', 1], ['&&', 2], ['==', 3], ['!=', 3]]);
   let i = 0;
   function read(min, depth) {
-    if (depth > 128) invalid('Nesting limit exceeded', offset);
+    if (depth > 128) invalid('Nesting limit exceeded', positions[i]);
     const token = tokens[i++];
     let value;
     if (token === '!') value = !read(4, depth + 1);
     else if (token === '(') {
       value = read(1, depth + 1);
-      if (tokens[i++] !== ')') invalid('Expected )', offset);
+      if (tokens[i++] !== ')') invalid('Expected )', positions[i - 1]);
     } else if (token && match(word, token, 0)) {
       value = token === 'true' || (token !== 'false' && symbols.has(token));
-    } else invalid('Invalid preprocessor expression', offset);
+    } else invalid('Invalid preprocessor expression', positions[i - 1]);
     while (precedence.get(tokens[i]) >= min) {
       const op = tokens[i++];
       const right = read(precedence.get(op) + 1, depth + 1);
@@ -204,7 +227,7 @@ function condition(source, symbols, offset) {
     return value;
   }
   const enabled = read(1, 0);
-  if (i !== tokens.length) invalid('Unexpected preprocessor token', offset);
+  if (i !== tokens.length) invalid('Unexpected preprocessor token', positions[i]);
   return enabled;
 }
 
@@ -223,12 +246,12 @@ function readEscape(source, index, interpolated) {
 }
 
 export function stringParts(text) {
-  const result = scanString(text, 0, 0);
+  const result = scanString(text, 0, 0, true);
   if (result?.end !== text.length) invalid('Invalid literal', 0);
   return result.parts;
 }
 
-function scanString(source, index, depth) {
+function scanString(source, index, depth, captureSpans = false) {
   const prefix = match(startString, source, index);
   if (!prefix) return;
   if (depth > 128) invalid('Nesting limit exceeded', index);
@@ -239,16 +262,24 @@ function scanString(source, index, depth) {
   const parts = [];
   let i = index + prefix.length, value = '';
   const multiline = raw && openingLine.test(source.slice(i));
+  // Raw content is verbatim. Save each fragment's start before indentation
+  // removal, including text that resumes after a multiline expression.
+  const starts = multiline ? [] : null;
+  function pushText(end) {
+    if (starts) starts[parts.length] = end - value.length;
+    parts.push(value);
+    value = '';
+  }
   while (i < source.length) {
     const char = source[i];
     if (verbatim && source.startsWith('""', i)) {
       value += '"';
       i += 2;
     } else if (source.startsWith(close, i)) {
-      if (value || !parts.length) parts.push(value);
       if (close === "'" && value.length !== 1) invalid('Expected one character', index);
-      if (raw && source[i + close.length] === '"') invalid('Too many closing quotes', i);
-      if (multiline) stripIndent(parts, index);
+      if (value || !parts.length) pushText(i);
+      if (raw && source[i + close.length] === '"') invalid('Too many closing quotes', i + close.length);
+      if (multiline) stripIndent(parts, starts, i);
       let end = i + close.length;
       if (!width && close !== "'" && match(/[uU]8/y, source, end)) end += 2;
       return { end, parts };
@@ -272,11 +303,10 @@ function scanString(source, index, depth) {
         value += '{'.repeat(count);
         continue;
       }
-      if (count >= 2 * width) invalid('Ambiguous interpolation', i);
+      if (count >= 2 * width) invalid('Ambiguous interpolation', i - count);
       value += '{'.repeat(count - width);
-      if (value) parts.push(value);
-      value = '';
-      const hole = scanHole(source, i, width, depth + 1, raw, verbatim);
+      if (value) pushText(i - width);
+      const hole = scanHole(source, i, width, depth + 1, raw, verbatim, captureSpans);
       parts.push(hole.part);
       i = hole.end;
     } else if (width && char === '}') {
@@ -292,14 +322,16 @@ function scanString(source, index, depth) {
   invalid('Unterminated literal', index);
 }
 
-function stripIndent(parts, index) {
+function stripIndent(parts, starts, closing) {
   const last = parts.length - 1;
   // Remove the opening line first. An immediate closing delimiter would
   // otherwise consume the same line break twice and accept a missing body.
-  parts[0] = parts[0].replace(openingLine, '');
+  const opening = openingLine.exec(parts[0])[0].length;
+  parts[0] = parts[0].slice(opening);
+  starts[0] += opening;
   const indent = typeof parts[last] === 'string' &&
     /(?:\r\n|[\r\n\u0085\u2028\u2029])([\p{Zs}\t\v\f\u001a\ufeff]*)$/u.exec(parts[last]);
-  if (!indent) invalid('Expected raw string closing delimiter on its own line', index);
+  if (!indent) invalid('Expected raw string closing delimiter on its own line', closing);
   parts[last] = parts[last].slice(0, -indent[0].length);
   const margin = indent[1];
   if (!margin) return;
@@ -308,12 +340,16 @@ function stripIndent(parts, index) {
     // Interpolation boundaries may divide a line, so the first fragment
     // after a hole has already had its leading indentation removed.
     const lines = parts[i].split(/(\r\n|[\r\n\u0085\u2028\u2029])/);
-    for (let j = i ? 2 : 0; j < lines.length; j += 2) {
+    let at = starts[i];
+    for (let j = 0; j < lines.length; j += 2) {
       const line = lines[j];
-      const blank = j + 1 < lines.length || i === last;
-      if (line.startsWith(margin)) lines[j] = line.slice(margin.length);
-      else if (blank && margin.startsWith(line)) lines[j] = '';
-      else invalid('Mismatched raw string indentation', index);
+      if (i === 0 || j !== 0) {
+        const blank = j + 1 < lines.length || i === last;
+        if (line.startsWith(margin)) lines[j] = line.slice(margin.length);
+        else if (blank && margin.startsWith(line)) lines[j] = '';
+        else invalid('Mismatched raw string indentation', at);
+      }
+      at += line.length + (lines[j + 1]?.length ?? 0);
     }
     parts[i] = lines.join('');
   }
@@ -321,7 +357,7 @@ function stripIndent(parts, index) {
 
 // Skip quoted literals, comments and nested argument lists before looking for
 // the optional alignment, format and closing brace of an interpolation.
-function scanHole(source, start, width, depth, raw, verbatim) {
+function scanHole(source, start, width, depth, raw, verbatim, captureSpans) {
   const close = '}'.repeat(width);
   const stack = [];
   let i = start, commaAt, formatAt, format = '';
@@ -331,8 +367,14 @@ function scanHole(source, start, width, depth, raw, verbatim) {
       // can start an alignment. Leave non-literal widths for the parser.
       const end = formatAt ?? i;
       const alignment = commaAt !== undefined && /^\s*([+-]?\d+)\s*$/.exec(source.slice(commaAt + 1, end));
-      const part = { source: source.slice(start, alignment ? commaAt : end).trim() };
-      if (!part.source) invalid('Empty interpolation', start);
+      const boundary = alignment ? commaAt : end;
+      const fragment = source.slice(start, boundary).trimStart();
+      const part = { source: fragment.trimEnd() };
+      if (!part.source) invalid('Empty interpolation', boundary);
+      // Keep diagnostic metadata separate from the decoded literal data.
+      if (captureSpans) Object.defineProperty(part, 'span', {
+        value: { start: boundary - fragment.length, end: boundary },
+      });
       if (alignment) part.alignment = Number(alignment[1]);
       if (formatAt !== undefined) part.format = format;
       return { end: i + width, part };

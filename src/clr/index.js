@@ -44,7 +44,7 @@ export async function loadNamespaces(unit) {
 }
 
 export function library(context, extra) {
-  const globals = Object.create(null), classes = Object.create(null);
+  const globals = Object.create(null), classes = Object.create(null), defaults = Object.create(null);
   const staticNames = new WeakMap(), namespaces = new WeakMap();
   const modules = [];
   const reflection = metadata(context);
@@ -58,6 +58,7 @@ export function library(context, extra) {
     Object.assign(namespace,module.globals);
     Object.assign(globals,module.globals);
     Object.assign(classes,module.classes);
+    Object.assign(defaults,module.defaults);
     for (const key of Object.keys(module.globals ?? {})) {
       const value = globals[key];
       if (value && (typeof value==='object' || typeof value==='function')) staticNames.set(value,key);
@@ -66,7 +67,13 @@ export function library(context, extra) {
     for (const key of Object.keys(module.classes ?? {})) namespaces.get(namespace).add(key);
   }
   return {
-    globals, classes, format, describe:reflection.describe,
+    globals, classes, defaults, format, describe:reflection.describe,
+    deconstruct(value) {
+      for (const module of modules) {
+        const parts = module.deconstruct?.(value);
+        if (parts) return parts;
+      }
+    },
     staticName:target=>staticNames.get(target),
     // A type with no built-in static members still supports script extensions.
     // Never hand the underlying JavaScript constructor to a script.

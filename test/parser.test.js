@@ -552,6 +552,14 @@ test('only the nearest lambda parameters conflict with a nested query', () => {
   ]) assert.throws(() => query(expression),/Duplicate range variable/,expression);
 });
 
+test('local functions replace and restore the enclosing query parameter scope', () => {
+  const body = code => parse('using System.Linq; class C { object M(int[] a) => a.Select(x => { ' + code + ' }); }');
+  assert.doesNotThrow(() => body('object F() => from x in a select x; return F();'));
+  assert.doesNotThrow(() => body('object F(int z) { return from x in a select x + z; } return F(x);'));
+  assert.throws(() => body('object F(int z) => from z in a select z; return F(x);'),/Duplicate range variable z/);
+  assert.throws(() => body('object F() => 1; return from x in a select x;'),/Duplicate range variable x/);
+});
+
 test('interpolation retains range conflicts but has its own contextual keywords', () => {
   const query = select => parse('class C { object M() => from x in a select ' + select + '; }');
   assert.throws(() => query('$"{(from x in b select x).Count()}"'),/Duplicate range variable x/);

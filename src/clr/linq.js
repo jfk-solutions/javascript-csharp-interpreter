@@ -50,7 +50,7 @@ function sequenceElement(value,declared) {
   if (typeof listType === 'string') return listType;
   const type = typeof actual === 'string' ? actual : declared;
   if (type?.endsWith(']')) return type.replace(/\[,*\]$/,'');
-  return /^(?:[\w.]+\.)?(?:List|IEnumerable|IList|HashSet|IReadOnlyList|Stack)<(.+)>$/.exec(type)?.[1];
+  return /^(?:[\w.]+\.)?(?:List|IEnumerable|IList|HashSet|IReadOnlyList|Stack|Queue|ConcurrentQueue|BlockingCollection)<(.+)>$/.exec(type)?.[1];
 }
 
 function compareScalar(x,y) {
@@ -60,6 +60,18 @@ function compareScalar(x,y) {
   if (isDecimal(x) || isDecimal(y))
     return decimalOp('==',x,y) ? 0 : decimalOp('<',x,y) ? -1 : 1;
   return x < y ? -1 : 1;
+}
+
+function orderingKey(value,compare) {
+  if (!compare && value != null && !isDecimal(value) && !['string','number','bigint','boolean'].includes(typeof value))
+    throw new TypeError('Expected a scalar ordering key');
+  return normalized(value);
+}
+
+function compareOrdered(x,y,compare) {
+  const delta = compare ? compare(x,y) : compareScalar(x,y);
+  if (!Number.isFinite(delta)) throw new TypeError('Expected numeric comparer result');
+  return delta;
 }
 
 function* sorted(order, tick) {
@@ -73,10 +85,7 @@ function* sorted(order, tick) {
   for (const { selector, compare } of clauses) {
     for (const row of rows) {
       tick();
-      const key = normalized(selector(row.item));
-      if (!compare && key != null && !isDecimal(key) && !['string','number','bigint','boolean'].includes(typeof key))
-        throw new TypeError('Expected a scalar ordering key');
-      row.keys.push(key);
+      row.keys.push(orderingKey(selector(row.item),compare));
     }
   }
   rows.sort((a, b) => {
@@ -84,8 +93,7 @@ function* sorted(order, tick) {
       tick();
       const x = a.keys[i], y = b.keys[i];
       const { compare } = clauses[i];
-      const delta = compare ? compare(x,y) : compareScalar(x,y);
-      if (!Number.isFinite(delta)) throw new TypeError('Expected numeric comparer result');
+      const delta = compareOrdered(x,y,compare);
       if (!delta) continue;
       return clauses[i].descending ? -delta : delta;
     }
@@ -202,7 +210,9 @@ export function linq(runtime) {
   }
   function resultOf(key,element,hint) {
     if (key === 'Count') return 'int';
-    if (['First','FirstOrDefault','Last','LastOrDefault','Single','SingleOrDefault','ElementAt','ElementAtOrDefault'].includes(key))
+    if (key === 'ToHashSet' && element) return 'HashSet<' + element + '>';
+    if (key === 'Chunk' && element) return 'IEnumerable<' + element + '[]>';
+    if (['First','FirstOrDefault','Last','LastOrDefault','Single','SingleOrDefault','ElementAt','ElementAtOrDefault','MinBy','MaxBy'].includes(key))
       return element;
     if (['Sum','Average','Min','Max'].includes(key)) {
       const selected = !hint || hint.selector === 'identity' ? element : hint.selector;
@@ -217,13 +227,15 @@ export function linq(runtime) {
     const items = () => values(value,sourceType ?? type);
     const fallbackValue = () => element ? defaultValue(element) : null;
 
+    function orderingComparer(comparer) {
+      if (comparer == null) return;
+      if (stringComparerKey(comparer)) return comparer.Compare;
+      if (scriptType?.(comparer)) return resolve(comparer,'Compare',{call:true}).get();
+      throw new TypeError('Unsupported ordering comparer');
+    }
+
     function order(selector, descending, comparer, previous) {
-      let compare;
-      if (comparer != null) {
-        if (stringComparerKey(comparer)) compare = comparer.Compare;
-        else if (scriptType?.(comparer)) compare = resolve(comparer,'Compare',{call:true}).get();
-        else throw new TypeError('Unsupported ordering comparer');
-      }
+      const compare = orderingComparer(comparer);
       const clause = { source: previous?.source ?? items, selector:typedLambda(selector,element), descending, previous, compare };
       const result = query(() => sorted(clause, tick));
       ordering.set(result, clause);
@@ -342,7 +354,7 @@ export function linq(runtime) {
 
     return {
       ...linqOperators({items,values,query,typed,element,fallbackValue,callTypes:context.types,
-        seedType:()=>context.innerType,context,copyValue,typedLambda,keySet}),
+        seedType:()=>context.innerType,copyValue,typedLambda,keySet,orderingComparer,orderingKey,compareOrdered}),
       Any(predicate) {
         for (const item of items()) if (!predicate || predicate(item)) return true;
         return false;
@@ -398,6 +410,8 @@ export function linq(runtime) {
       },
       Join: (inner, left, right, project, comparer) => join(inner, left, right, project, false, comparer),
       GroupJoin: (inner, left, right, project, comparer) => join(inner, left, right, project, true, comparer),
+      Order: comparer => order(identity, false, comparer),
+      OrderDescending: comparer => order(identity, true, comparer),
       OrderBy: (selector, comparer) => order(selector, false, comparer),
       OrderByDescending: (selector, comparer) => order(selector, true, comparer),
       ThenBy: (selector, comparer) => order(selector, false, comparer, ordering.get(value)),
@@ -450,6 +464,12 @@ export function linq(runtime) {
           dictionary.set(key, element);
         }
         return dictionary;
+      },
+      ToHashSet(comparer) {
+        const result = generic.classes.HashSet(undefined, comparer);
+        for (const item of items()) result.add(item);
+        if (element) runtime.tag?.(result, 'HashSet<' + element + '>', 'HashSet');
+        return typed(result, element);
       },
       ToList() {
         const result = list(items());

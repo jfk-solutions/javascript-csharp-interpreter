@@ -505,6 +505,56 @@ test('constructors and destructors reject invalid signatures and initializers', 
   ]) assert.throws(()=>parse(source),SyntaxError,source);
 });
 
+test('ref field rebinding and referent writability are independent', () => {
+  const [type] = parse(`
+    ref struct Storage {
+      public ref int Writable;
+      public readonly ref int Fixed;
+      public ref readonly int View;
+      public readonly ref readonly int Frozen;
+      public readonly int Count;
+      public readonly ref int GetWritable() => ref Writable;
+      public ref readonly int GetView() => ref View;
+      public readonly ref readonly int GetFrozen() => ref Frozen;
+    }
+  `).classes;
+  assert.deepEqual(type.fields.map(f=>[f.refReturn,f.readonly,f.readonlyReturn]),[
+    [true,false,false],
+    [true,true,false],
+    [true,false,true],
+    [true,true,true],
+    [false,true,false]
+  ]);
+  assert.deepEqual(type.fields[3].modifiers,['public','readonly','ref','readonly']);
+  assert.deepEqual(type.methods.map(m=>m.readonlyReturn),[false,true,true]);
+});
+
+test('extension blocks allow semicolon bodies, trailing semicolons and extern accessor declarations', () => {
+  const [type] = parse(`
+    static class Extensions {
+      extension<T>(T) where T : class;
+      extension(string text) {
+        public extern int LabelSize { get; }
+        public extern ref readonly char Initial { get; }
+        public extern char this[int index] { get; set; }
+      };
+      extension(int) { public static extern int Limit { get; } }
+    }
+  `).classes;
+  assert.equal(type.extensions.length,3);
+  assert.deepEqual(type.extensions[0].constraints,[{parameter:'T',types:['class']}]);
+  assert.deepEqual(type.methods.map(m=>[m.name,m.params]),[
+    ['get_LabelSize',['text']],
+    ['get_Initial',['text']],
+    ['get_this',['text','index']],
+    ['set_this',['text','index','value']],
+    ['get_Limit',[]]
+  ]);
+  assert.ok(type.methods[1].readonlyReturn);
+  assert.ok(type.methods.every(m=>m.body === null && m.modifiers.includes('extern')));
+  assert.throws(()=>parse('static class E { extension(int) }'),SyntaxError);
+});
+
 test('mixed deconstruction preserves grouped, ref-return and nested assignment targets', () => {
   const [type] = parse(`
     class Example {

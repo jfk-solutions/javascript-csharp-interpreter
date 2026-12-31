@@ -63,10 +63,10 @@ export const DateTime = {
     const p = dateParts(date);
     return withFraction(newDate(p.Year,p.Month,p.Day,p.Hour,p.Minute,p.Second,p.Millisecond,kind), fraction(date));
   },
-  Parse: value => parseDate(value),
+  Parse: (value, provider, styles) => parseDate(value, null, styles, provider),
   ParseExact: (value, spec, provider, styles) => parseDate(value, spec, styles, provider),
   TryParse(value, ...args) {
-    return attempt(() => parseDate(value, null, args[1]), newDate(0), args.at(-1));
+    return attempt(() => parseDate(value, null, args[1], args[0]), newDate(0), args.at(-1));
   },
   TryParseExact(value, spec, provider, styles, out) {
     return attempt(() => parseDate(value, spec, styles, provider), newDate(0), out);
@@ -108,7 +108,10 @@ export function newDate(year = 1, month = 1, day = 1, hour = 0, minute = 0, seco
 const units = { Days: 86400000, Hours: 3600000, Minutes: 60000, Seconds: 1000, Milliseconds: 1 };
 const divisors = { Hours:24n, Minutes:60n, Seconds:60n, Milliseconds:1000n };
 function scaledTicks(value, scale) {
-  const multiplier = BigInt(scale) * ticksPerMs;
+  return scaleInterval(value, BigInt(scale) * ticksPerMs);
+}
+
+function scaleInterval(value, multiplier) {
   if (typeof value === 'bigint') return value * multiplier;
   if (!Number.isFinite(value)) throw new RangeError('Invalid time interval');
   if (Number.isInteger(value)) return BigInt(value) * multiplier;
@@ -129,6 +132,10 @@ function fromTicks(value) {
     // Total* properties, unlike the individual components, are .NET doubles.
     result['Total' + label] = Number(ticks) / Number(unit);
   }
+  result.Microseconds = Number(ticks / 10n % 1000n);
+  result.Nanoseconds = Number(ticks % 10n) * 100;
+  result.TotalMicroseconds = Number(ticks) / 10;
+  result.TotalNanoseconds = Number(ticks) * 100;
   spans.add(result);
   result.ToString = spec => formatTimeSpan(result, spec);
   return Object.freeze(result);
@@ -138,6 +145,7 @@ export const TimeSpan = {
   get MinValue() { return fromTicks(-(1n << 63n)); },
   get MaxValue() { return fromTicks((1n << 63n) - 1n); },
   FromTicks: fromTicks,
+  FromMicroseconds: n => fromTicks(scaleInterval(n, 10n)),
   Parse: value => parseSpan(value),
   TryParse(value, ...args) { return attempt(() => parseSpan(value), duration(0), args.at(-1)); },
 };
@@ -313,7 +321,9 @@ function parseDate(value, spec, styles = 0, provider) {
 }
 
 function offsetDate(ms, local = false) {
-  if (!Number.isInteger(ms) || ms < -epochMs || ms > 253402300799999) throw new RangeError('Invalid Unix time');
+  if (typeof ms === 'bigint') ms = Number(ms);
+  if (!Number.isInteger(ms) || ms < -epochMs || ms > 253402300799999)
+    throw new Thrown({ Name: 'ArgumentOutOfRangeException', Message:'Invalid Unix time' });
   return Object.freeze({
     get UtcDateTime() { return asUtc(new Date(ms)); },
     get LocalDateTime() { return new Date(ms); },
@@ -327,7 +337,7 @@ export const DateTimeOffset = {
   get UtcNow() { return offsetDate(Date.now()); },
   get Now() { return offsetDate(Date.now(), true); },
   FromUnixTimeMilliseconds: ms => offsetDate(ms),
-  FromUnixTimeSeconds: seconds => offsetDate(seconds * 1000),
+  FromUnixTimeSeconds: seconds => offsetDate(ticksOf(seconds) * 1000n),
 };
 
 export const TimeZoneInfo = {

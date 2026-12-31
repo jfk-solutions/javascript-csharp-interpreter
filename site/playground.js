@@ -255,6 +255,25 @@ public class Shift(string station, int target)
 }`
       }
     ]
+  },
+  {
+    title: 'Delivery schedule',
+    file: 'Deliveries.cs',
+    source: `using System;
+using System.Linq;
+using System.Threading;
+
+var date = new DateOnly(2028, 2, 28);
+var cutoff = new TimeOnly(15, 30);
+string[] parcels = ["A1", "B4", "C7", "D2", "E9"];
+
+foreach (var batch in parcels.Chunk(2))
+{
+    var labels = string.Join(", ", batch);
+    Console.WriteLine($"{date:yyyy-MM-dd}  {cutoff:HH:mm}   {labels}");
+    date = date.AddDays(1);
+    Thread.Sleep(150);
+}`
   }
 ];
 

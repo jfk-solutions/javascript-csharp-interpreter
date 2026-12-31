@@ -1,3 +1,4 @@
+import { DateOnly, TimeOnly, newDateOnly, newTimeOnly, isTimeOnly } from './system/calendar.js';
 import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
   dateMember, newDate, temporalBinary, formatDate, isTimeSpan } from './system/dates.js';
 import { numbers, numericConstant, numericResult, math, BitConverter, conversions,
@@ -9,13 +10,14 @@ import { decimal, decimalKey, decimalOp, decimalParts, isDecimal } from '../deci
 import { format, composite, typedComposite, strings, StringComparison, StringSplitOptions,
   MemoryExtensions, stringMember, newString, StringComparer } from './system/strings.js';
 import { random } from './system/random.js';
-import { captureEnvironment, environmentMembers, PlatformID } from './system/environment.js';
+import { captureEnvironment, environmentMembers, PlatformID, EnvironmentVariableTarget } from './system/environment.js';
 import {simple} from '../runtime/types.js';
 
 export { format, composite };
 
 const emptyObject = () => Object.create(null);
 const classes = { Random: random, DateTime: newDate, TimeSpan: TimeSpan.FromTicks,
+  DateOnly:newDateOnly, TimeOnly:newTimeOnly,
   Decimal:decimalConstructor, decimal:decimalConstructor,
   object: emptyObject, Object: emptyObject };
 const messages = {
@@ -99,13 +101,17 @@ function decimalMember(value,key) {
   return method(key === 'Equals' ? 'bool' : 'int',withArgumentTypes(other => compare([],other),compare));
 }
 
-function member(value, key, tick, receiverType) {
+function member(value, key, tick, receiverType, newLine) {
   if (typeof key !== 'string') return;
   if (isDecimal(value)) return decimalMember(value,key);
   if (value === MidpointRounding && Object.hasOwn(value,key))
     return {type:'MidpointRounding', get:() => value[key]};
+  if (value === StringComparison && Object.hasOwn(value,key))
+    return {type:'StringComparison', get:() => value[key]};
+  if (value === StringSplitOptions && Object.hasOwn(value,key))
+    return {type:'StringSplitOptions', get:() => value[key]};
   const numeric = numericResult(value,key);
-  if (key === 'Ticks' && (value instanceof Date || isTimeSpan(value)))
+  if (key === 'Ticks' && (value instanceof Date || isTimeSpan(value) || isTimeOnly(value)))
     return {type:'long',get:()=>value instanceof Date ? dateMember(value,key) : value.Ticks};
   if (numeric && Object.hasOwn(value,key) && typeof value[key] === 'function')
     return {get:() => value[key],result:numeric};
@@ -117,14 +123,14 @@ function member(value, key, tick, receiverType) {
       return value.replaceAll('-', '');
     return format(value, spec, receiverType);
   };
-  else if (typeof value === 'string') result = stringMember(value, key, tick);
+  else if (typeof value === 'string') result = stringMember(value, key, tick, newLine);
   else if (key === 'Equals') result = other => value === other || temporalBinary('==', value, other) === true;
   else if (value instanceof Date) result = dateMember(value, key);
   if (result !== undefined) return { get: () => result };
 }
 
 const types = {
-  ...numbers, MidpointRounding, StringComparison, StringSplitOptions, MemoryExtensions, StringComparer,
+  ...numbers, DateOnly, TimeOnly, MidpointRounding, StringComparison, StringSplitOptions, MemoryExtensions, StringComparer,
   Math: math, MathF: math, BitConverter, DateTime, DateTimeKind, TimeSpan, DateTimeOffset, TimeZoneInfo, Guid,
   DayOfWeek: { Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6 },
   Random: { Shared: Object.freeze(random()) },
@@ -148,6 +154,14 @@ export function system({ write, writeError, tick = () => {}, valueEquals = (a,b)
   const Out = writer(write ?? (text => console.log(text.replace(/\r?\n$/, ''))));
   const errorWriter = writer(writeError ?? write ?? (text => console.error(text.replace(/\r?\n$/, ''))));
   const Console = Object.freeze({ ...Out, Out, Error:errorWriter });
+  // Script destructors have no automatic finalization queue. Suppression
+  // validates the argument without forcing collection or invoking user code.
+  const GC = Object.freeze({
+    SuppressFinalize(value) {
+      if (value==null)
+        throw new Thrown(makeException('ArgumentNullException','Missing object',null,'obj'));
+    }
+  });
   const string = strings(tick);
   function referenceEquals(a,b) {
     return a===b && (a==null || ['object','string','function'].includes(typeof a));
@@ -164,8 +178,13 @@ export function system({ write, writeError, tick = () => {}, valueEquals = (a,b)
   });
   const makeString = (...args) => newString(tick, ...args);
   return {
-    globals: { ...types, Convert: conversions(tick), Console, String: string, string, Object:object, object, PlatformID, Environment },
+    globals: { ...types, Convert: conversions(tick), Console, String: string, string, Object:object, object,
+      PlatformID, Environment, EnvironmentVariableTarget, GC },
     classes: { ...classes, String: makeString, string: makeString },
-    member: (value, key, context) => numericConstant(value,key) ?? member(value, key, tick, context?.receiverType),
+    member(value, key, context) {
+      if (value === Environment && ['TickCount64','TickCount','ProcessorCount'].includes(key))
+        return {type:key === 'TickCount64' ? 'long' : 'int', get:()=>Environment[key]};
+      return numericConstant(value,key) ?? member(value, key, tick, context?.receiverType, Environment.NewLine);
+    },
   };
 }

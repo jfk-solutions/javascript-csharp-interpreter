@@ -98,6 +98,30 @@ test('scalar operator binding uses only registered conversions and writes throug
   assert.throws(()=>app.invoke('Denied'),/scalar operand/);
 });
 
+test('conditions accept registered Boolean scalars and never infer truth from a foreign object',()=>{
+  const box = {}, other = {get Value(){throw Error('unapproved getter');}};
+  let state = true;
+  const engine = new CSharpInterpreter({
+    globals:{box,other},
+    hostScalarTypes:new WeakMap([[box,'System.Boolean']]),
+    hostConversions:new WeakMap([[box,t=>t==='bool' ? state : undefined]])
+  });
+  const app = engine.create(`class App {
+    bool Check(){ if(box) return true; return false; }
+    bool Inverse(){ if(!box) return true; return false; }
+    bool Invalid()=>!other;
+    bool InvalidDirect(){ if(other) return true; return false; }
+  }`);
+  assert.equal(app.invoke('Check'),true);
+  assert.equal(app.invoke('Inverse'),false);
+  state=false;
+  assert.equal(app.invoke('Check'),false);
+  assert.equal(app.invoke('Inverse'),true);
+  assert.throws(()=>app.invoke('Invalid'),/boolean/);
+  assert.throws(()=>app.invoke('InvalidDirect'),/boolean/);
+  app.dispose();
+});
+
 test('preferred scalar types preserve fractional values and boolean short circuiting',()=>{
   const a={}, b={}, flag={};
   const hostScalarTypes=new WeakMap([[a,'double'],[b,'double'],[flag,'bool']]);

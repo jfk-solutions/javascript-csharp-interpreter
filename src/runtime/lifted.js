@@ -1,4 +1,6 @@
-import {simple} from './types.js';
+import {simple,typeArguments} from './types.js';
+import {itemType} from './patterns.js';
+import {tupleField} from './tuples.js';
 import {scalarType} from './generics.js';
 import {arithmeticResult,promotion} from './integral.js';
 import {Thrown} from './errors.js';
@@ -22,6 +24,60 @@ export function requireValue(value) {
 // A lifted operator uses the underlying non-nullable operation only when
 // both operands are present. Evaluation of the arguments is still eager.
 export function liftedOperators(p,nullableType) {
+  // A skipped access has no live receiver to supply a member reference.
+  // Resolve only from declarations, never by running getters or arguments.
+  function accessType(type,node,owner,call) {
+    if (!type) return;
+    const index = node.kind==='index';
+    const key = index ? 'this' : node.name;
+    const storedType = type=>call && simple(type)==='Func' ? typeArguments(type).at(-1) : type;
+    if (['HasValue','Value','GetValueOrDefault'].includes(key)) {
+      const inner = nullableType(type);
+      if (inner) return key==='HasValue' ? 'bool' : inner;
+    }
+    let declaration = p.lookupType(type,owner);
+    for (let depth=0; declaration && depth<64; depth++) {
+      const field = declaration.fields.find(f=>!f.static && f.name===key);
+      if (field) return storedType(field.type);
+      if (call) {
+        const group = declaration.methods.filter(m=>!m.static && m.name===key);
+        const exact = group.filter(m=>m.params.length===call.args.length);
+        const candidates = exact.length ? exact : group;
+        if (candidates.length)
+          return candidates.every(m=>m.result===candidates[0].result) ? candidates[0].result : undefined;
+      }
+      declaration = p.lookupType(declaration.base,declaration);
+    }
+    const name = simple(type);
+    if (index) {
+      if (node.args[0]?.kind==='range') return type;
+      if (['Dictionary','IDictionary','IReadOnlyDictionary'].includes(name)) return storedType(typeArguments(type)[1]);
+      return storedType(itemType(type));
+    }
+    if (call) {
+      if (key==='Invoke' && name==='Func') return typeArguments(type).at(-1);
+      if (key==='ToString') return 'string';
+      if (key==='Equals') return 'bool';
+      if (name==='string') {
+        if (['Trim','TrimStart','TrimEnd','ToUpper','ToLower','ToUpperInvariant','ToLowerInvariant','Substring','Replace'].includes(key)) return 'string';
+        if (['Contains','StartsWith','EndsWith'].includes(key)) return 'bool';
+        if (['IndexOf','LastIndexOf','CompareTo'].includes(key)) return 'int';
+      }
+    }
+    if (key==='Length' && (name==='string' || /\]\??$/.test(type))) return 'int';
+    if (key==='Count' && (itemType(type) || name==='Dictionary')) return 'int';
+    return storedType(tupleField(type,key)?.type);
+  }
+
+  function finishAccess(context,node,value) {
+    // Inside a chain the next operation still sees the underlying type.
+    // Only the final operation (or parentheses) exposes Nullable<T>.
+    if (context.chain && !node.parenthesized) context.conditionalAccess = true;
+    else if (context.type && !nullableType(context.type) && nullableType(context.type+'?'))
+      context.type += '?';
+    return value;
+  }
+
   function binary(node,a,b,left,right,locals) {
     const l = nullableType(left), r = nullableType(right);
     if (!l && !r) return;
@@ -55,5 +111,5 @@ export function liftedOperators(p,nullableType) {
     if (['short','ushort','sbyte','byte'].includes(alias)) return 'int?';
     return inner+'?';
   }
-  return {binary,unaryType};
+  return {binary,unaryType,accessType,finishAccess};
 }

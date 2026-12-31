@@ -1,3 +1,4 @@
+import { DateOnly, TimeOnly, isDateOnly, isTimeOnly } from '../clr/system/calendar.js';
 import { isSequence } from '../clr/sequence.js';
 import {fit64} from '../integer.js';
 import {decimal,isDecimal,decimalInteger,decimalNumber} from '../decimal.js';
@@ -52,6 +53,8 @@ export function defaultValue(type) {
   if (name === 'TimeSpan') return duration(0);
   if (name === 'decimal') return decimal(0);
   if (name === 'DateTime') return newDate(0);
+  if (name === 'DateOnly') return DateOnly.MinValue;
+  if (name === 'TimeOnly') return TimeOnly.MinValue;
   if (name === 'Guid') return '00000000-0000-0000-0000-000000000000';
   if (integers.has(name) || floating.has(name)) return 0;
   if (name === 'bool') return false;
@@ -125,7 +128,7 @@ export function primitiveMatch(value,type,sourceType) {
     if (expected === element) return true;
     // CLR reference arrays are covariant. Value types cannot be boxed in place.
     return expected === 'object' && !integers.has(element) && !floating.has(element)
-      && !['bool','char','Guid','TimeSpan','DateTime'].includes(element) && !element.endsWith('?');
+      && !['bool','char','Guid','TimeSpan','DateTime','DateOnly','TimeOnly'].includes(element) && !element.endsWith('?');
   }
   const source = simple(sourceType);
   if ((typeof value === 'number' || typeof value === 'bigint') &&
@@ -142,6 +145,8 @@ export function primitiveMatch(value,type,sourceType) {
     case 'char': return typeof value === 'string' && value.length === 1;
     case 'bool': return typeof value === 'boolean';
     case 'DateTime': return value instanceof Date;
+    case 'DateOnly': return isDateOnly(value);
+    case 'TimeOnly': return isTimeOnly(value);
     case 'TimeSpan': return isTimeSpan(value);
     case 'IEnumerable': return isSequence(value);
     case 'List': case 'IList': case 'Array': return Array.isArray(value);

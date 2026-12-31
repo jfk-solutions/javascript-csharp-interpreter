@@ -69,6 +69,8 @@ export interface FieldDeclaration {
 }
 export interface TypeDeclaration extends SyntaxNode {
   readonly sourcePath?: string;
+  readonly attributes?: readonly AttributeDeclaration[];
+  readonly modifiers?: readonly string[];
   readonly generic: readonly string[];
   readonly constraints: readonly GenericConstraint[];
   readonly name: string;
@@ -109,6 +111,12 @@ export interface InterpreterOptions {
     frameworkDescription?: string;
     runtimeIdentifier?: string;
     machineName?: string;
+    /** Virtual processor count, defaults to one. */
+    processorCount?: number;
+    /** Elapsed milliseconds. Defaults to elapsed time since interpreter construction. */
+    tickCount64?: () => number | bigint;
+    /** Explicit virtual process variables. No host variables are inherited. */
+    variables?: Readonly<Record<string, string>>;
     /** Windows platforms use CRLF. Unspecified and other platforms use LF. */
     platform?: 'Win32S' | 'Win32Windows' | 'Win32NT' | 'WinCE' | 'Unix' | 'Xbox' | 'MacOSX' | 'Other';
   };
@@ -116,7 +124,7 @@ export interface InterpreterOptions {
   hostConversions?: Pick<WeakMap<object, HostConverter>, 'get'>;
   /** Preferred scalar type for operators on an explicitly convertible wrapper. */
   hostScalarTypes?: Pick<WeakMap<object, 'int' | 'uint' | 'long' | 'ulong' | 'short' | 'ushort' |
-    'byte' | 'sbyte' | 'float' | 'double' | 'decimal' | 'bool' | 'string'>, 'get'>;
+    'byte' | 'sbyte' | 'float' | 'double' | 'decimal' | 'bool' | 'Boolean' | 'System.Boolean' | 'string'>, 'get'>;
   onError?: (error: unknown) => void;
   symbols?: readonly string[];
   globals?: Record<string, unknown>;
@@ -125,6 +133,8 @@ export interface InterpreterOptions {
   writeError?: (text: string) => void;
   /** Synchronous Thread.Sleep adapter, e.g. to advance a virtual clock. */
   sleep?: (milliseconds: number) => void;
+  /** createAsync may suspend ordinary methods that call Thread.Sleep. Await their invocation. */
+  cooperativeSleep?: boolean;
   maxSteps?: number;
   maxDepth?: number;
 }

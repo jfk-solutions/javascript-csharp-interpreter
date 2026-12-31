@@ -629,3 +629,126 @@ test('LINQ keeps boxed references in object sequences and copies mutable record 
   try { assert.equal(instance.invoke('Run'),true); }
   finally { instance.dispose(); }
 });
+
+test('Chunk allocates typed batches lazily, handles a partial tail and validates size eagerly', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      int calls;
+      int Read(int n) { calls++; return n; }
+      object[] Run(int[] a) {
+        int failures = 0;
+        try { a.Chunk(0); } catch (ArgumentOutOfRangeException) { failures++; }
+        var q = a.Select(x => (int)Read(x)).Chunk(2);
+        int before = calls;
+        object first = q.First();
+        int after = calls;
+        return new object[] { failures, before, after, first is int[], first is string[], q.ToArray(),
+                              Enumerable.Chunk(a,int.MaxValue).First(), Enumerable.Empty<int>().Chunk(2).Count() };
+      }
+    }`);
+  try {
+    assert.deepEqual(instance.invoke('Run',[1,2,3,4,5]),[1,0,2,true,false,[[1,2],[3,4],[5]],[1,2,3,4,5],0]);
+  } finally { instance.dispose(); }
+});
+
+test('DistinctBy, UnionBy, IntersectBy and ExceptBy use the correct key and element sources', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      object[] Run(string[] words) {
+        var c = StringComparer.OrdinalIgnoreCase;
+        var q = words.DistinctBy(x => x.Substring(0,1),c);
+        var keys = new[] { "A", "B" };
+        var more = new[] { "apple", "Date", "dog" };
+        return new object[] { q.ToArray(), q.ToArray(),
+          words.IntersectBy(keys, x => x.Substring(0,1), c).ToArray(),
+          words.ExceptBy(keys, x => x.Substring(0,1), c).ToArray(),
+          words.UnionBy(more, x => x.Substring(0,1), c).ToArray(),
+          words.DistinctBy(x => new { x.Length }).Count() };
+      }
+    }`);
+  try {
+    const first = ['air','cat','boat'];
+    assert.deepEqual(instance.invoke('Run',['air','Ant','cat','boat','Car']),
+      [first,first,['air','boat'],['cat'],[...first,'Date'],2]);
+  } finally { instance.dispose(); }
+});
+
+test('MinBy and MaxBy keep the first tie and handle nullable keys, comparers and empty sources', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      object[] Run(string[] words) {
+        bool failed = false;
+        try { Enumerable.Empty<int>().MaxBy(x => x); }
+        catch (InvalidOperationException) { failed = true; }
+        return new object[] {
+          words.MinBy(x => x.Length), words.MaxBy(x => x.Length),
+          words.MinBy(x => x, StringComparer.OrdinalIgnoreCase),
+          words.MaxBy(x => x == "Z" ? null : x, StringComparer.OrdinalIgnoreCase),
+          words.MinBy(x => (string)null), Enumerable.Empty<string>().MinBy(x => x),
+          failed, words.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
+          new int[] { 4,3,6 }.OrderDescending().ToArray()
+        };
+      }
+    }`);
+  try {
+    assert.deepEqual(instance.invoke('Run',['Z','a','cat','Dog']),
+      ['Z','cat','a','Dog','Z',null,true,['a','cat','Dog','Z'],[6,4,3]]);
+  } finally { instance.dispose(); }
+});
+
+test('SkipWhile and TakeWhile retain indexes, short-circuit predicates and restart per enumeration', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      int skipped, taken;
+      bool Skip(int i) { skipped++; return i < 2; }
+      bool Take(int n) { taken++; return n < 8; }
+      int[] Run(int[] source) {
+        var q = source.SkipWhile((n,i) => Skip(i)).TakeWhile(n => Take(n));
+        return new[] { skipped, taken, q.Sum(), skipped, taken, q.First(), skipped, taken,
+          source.TakeWhile((x,i) => i < 3).Count(), source.SkipWhile(x => x > 0).Count() };
+      }
+    }`);
+  try { assert.deepEqual(instance.invoke('Run',[1,3,4,6,8,2]),[0,0,10,3,3,4,6,4,3,0]); }
+  finally { instance.dispose(); }
+});
+
+test('SkipLast and TakeLast bound the buffer by observed input and respect early termination', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Report {
+      int calls;
+      int Read(int n) { calls++; return n; }
+      object[] Run(int[] a) => new object[] {
+        a.TakeLast(3).ToArray(), a.SkipLast(3).ToArray(), a.TakeLast(int.MaxValue).ToArray(),
+        a.SkipLast(-1).ToArray(), a.Select(x => Read(x)).TakeLast(0).Count(), calls,
+        a.Select(x => Read(x)).SkipLast(2).First(), calls
+      };
+    }`);
+  try {
+    const a = [1,2,3,4,5];
+    assert.deepEqual(instance.invoke('Run',a),[[3,4,5],[1,2],a,a,0,0,1,3]);
+  } finally { instance.dispose(); }
+});
+
+test('batching and key selectors share the execution budget without preallocating huge requests', async () => {
+  const instance = await new CSharpInterpreter({maxSteps:150}).createAsync(`
+    using System.Linq;
+    class Report {
+      int First() => Enumerable.Range(1,100000000).Chunk(2).First()[0];
+      int[] Whole() => Enumerable.Range(1,100000000).Chunk(int.MaxValue).First();
+      int Last() => Enumerable.Range(1,100000000).MaxBy(n => n);
+      int Keys() => Enumerable.Range(1,100000000).DistinctBy(n => n).Count();
+    }`);
+  try {
+    assert.equal(instance.invoke('First'),1);
+    for (const method of ['Whole','Last','Keys'])
+      assert.throws(() => instance.invoke(method), /Step limit/);
+  } finally { instance.dispose(); }
+});

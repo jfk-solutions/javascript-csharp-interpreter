@@ -1,6 +1,7 @@
 import {convert, simple} from './types.js';
 import {canonical,nullableSyntax,scalarType,widening} from './generics.js';
 import {isReference} from './references.js';
+import {Thrown,makeException} from './errors.js';
 
 export const blocked = new Set(['constructor','prototype','__proto__','caller','callee','arguments']);
 export const own = (o,k) => o != null && !blocked.has(k) && Object.hasOwn(o,k);
@@ -11,6 +12,30 @@ export function scope(parent,receiver = parent?.receiver) {
 }
 export function cell(value,type,convertValue = convert) {
   return {type,get:()=>value,set:(v,sourceType)=>{ value = convertValue(v,type,'implicit',false,sourceType); }};
+}
+
+// Each alias captures a location, even when its source is itself a ref
+// variable. Redirecting one binding must leave earlier aliases untouched.
+export function aliasCell(type,target,readonly=false,copyValue) {
+  const missing = ()=>{ throw new Thrown(makeException('NullReferenceException','Uninitialized reference')); };
+  const binding = {type,readonly,get:missing,set:readonly ? undefined : missing};
+  let location;
+  function pointTo(ref) {
+    if (!readonly && !ref.set) throw new Error('Expected writable reference');
+    const {get,set} = ref;
+    location = {get,set};
+    binding.get = readonly && copyValue ? ()=>copyValue(get(),type) : get;
+    binding.set = readonly ? undefined : set;
+  }
+  if (target) pointTo(target);
+  binding.rebind = ref=>{
+    if (ref.type && type && ref.type!=='var' && type!=='var' &&
+        bindingType(ref.type)!==bindingType(type))
+      throw new TypeError('Incompatible reference type');
+    pointTo(ref);
+  };
+  binding.fork = ()=>aliasCell(type,location,readonly,copyValue);
+  return binding;
 }
 export function declare(locals,name,value,type,constant = false,convertValue) {
   if (locals.bindings.has(name)) throw new Error('Duplicate local ' + name);
@@ -266,7 +291,7 @@ export function bind(locals,selection,evaluate,define = declare) {
   method.parameters.forEach(({name,type,init,modifier,readonly},i)=>{
     const value = supplied.has(i) ? values[i] : evaluate(init,locals,type);
     if (isReference(value)) {
-      locals.bindings.set(name,{type,get:value.get,set:readonly || modifier === 'in' ? undefined : value.set});
+      locals.bindings.set(name,aliasCell(type,value,readonly || modifier === 'in',define.copyValue));
     } else {
       const element = selection.expanded && modifier === 'params' && define !== declare ? elementType(type) : undefined;
       const ref = define(locals,name,value,type,false,element,selection.sourceTypes?.[i]);

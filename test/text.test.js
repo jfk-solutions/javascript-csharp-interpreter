@@ -194,6 +194,71 @@ test('StringBuilder edits by UTF-16 position, validates before mutation and retu
   assert.equal(buffer.ToString(), 'AxyxyZ');
 });
 
+test('StringBuilder overloads share character storage and preserve typed formatting', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Text;
+    using System.Linq;
+    class App {
+      string Run() {
+        var b = new StringBuilder("abcde", 1, 2, 8);
+        char[] chars = { 'x', 'y', 'z' };
+        b.Insert(1, chars, 1, 2).Append('!', 2).Append("abc", 1, 2);
+        b[0] = 'B';
+        b.CopyTo(1, chars, 0, 3);
+        var other = new StringBuilder().Append(chars).Append(b, 4, 2);
+        long n = -1;
+        b.Append('/').Append(other).Append('/').AppendJoin(",", Enumerable.Range(1, 3))
+          .AppendFormat("/{0:X}", n);
+        return $"{b[0]}:{b}";
+      }
+    }`);
+  assert.equal(instance.invoke('Run'),'B:Byzc!!bc/yzc!!/1,2,3/FFFFFFFFFFFFFFFF');
+});
+
+test('StringBuilder capacities honor the configured maximum and preserve contents on failure',()=>{
+  const b = StringBuilder(2,8);
+  assert.equal(b.Capacity,2);
+  assert.equal(b.MaxCapacity,8);
+  assert.equal(b.EnsureCapacity(5),5);
+  assert.equal(b.EnsureCapacity(3),5);
+  b.AppendJoin('|','ab',null,'cd');
+  assert.equal(b.ToString(),'ab||cd');
+  assert.ok(b.Capacity >= b.Length && b.Capacity <= 8);
+  assert.throws(()=>{ b.Capacity = 4; },RangeError);
+  assert.throws(()=>b.EnsureCapacity(9),RangeError);
+  assert.throws(()=>b.Append('a',3),RangeError);
+  assert.throws(()=>b.Replace('|','xx!'),RangeError);
+  assert.equal(b.ToString(),'ab||cd');
+  b.Capacity = 6;
+  assert.equal(b.Capacity,6);
+  assert.throws(()=>StringBuilder(3,2),RangeError);
+  assert.throws(()=>StringBuilder(0,0),RangeError);
+  assert.throws(()=>StringBuilder().EnsureCapacity(1048577),RangeError);
+});
+
+test('StringBuilder.Replace respects literal matches and UTF-16 replacement ranges',()=>{
+  const b = StringBuilder('x💡aaaa💡x');
+  assert.equal(b.Replace('aa','$&',3,3),b);
+  assert.equal(b.ToString(),'x💡$&aa💡x');
+  b.Replace('💡',null).Replace('aa','aaa');
+  assert.equal(b.ToString(),'x$&aaax');
+  assert.throws(()=>b.Replace('','x'),TypeError);
+  assert.throws(()=>b.Replace('a','x',1,b.Length),RangeError);
+  assert.throws(()=>b.Replace('a','x',{valueOf(){ throw Error('host call'); }}),RangeError);
+  assert.throws(()=>b.Append(['a','bc']),TypeError);
+  assert.equal(b.ToString(),'x$&aaax');
+});
+
+test('StringBuilder processing charges sequence and replacement work to the interpreter budget',()=>{
+  for (const edit of [b=>b.AppendJoin('-', [1,2,3]), b=>b.Replace('x','xx'), b=>b.Append(['a','b','c'])]) {
+    let remaining = 2;
+    const limited = text({tick(){ if (--remaining < 0) throw Error('Step limit'); }});
+    const b = limited.classes.StringBuilder('xxx');
+    assert.throws(()=>edit(b),/Step limit/);
+    assert.equal(b.ToString(),'xxx');
+  }
+});
+
 test('UTF-16 byte order, BOM, astral symbols and invalid code units match Encoding', () => {
   const { Unicode, BigEndianUnicode } = Encoding;
   assert.deepEqual(Unicode.GetBytes('A💡'), [65, 0, 61, 216, 161, 220]);

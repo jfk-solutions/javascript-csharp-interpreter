@@ -1,11 +1,18 @@
 import { formatDate, isTimeSpan, formatTimeSpan } from './dates.js';
+import { formatCalendar } from './calendar.js';
 import { Thrown, isException } from '../../runtime/errors.js';
 import { isDecimal, decimalParts, decimalText } from '../../decimal.js';
 import { formatVersion } from '../version.js';
-import { isArray, isDeferred, iterate } from '../sequence.js';
+import { isArray, isDeferred, iterate, itemAt } from '../sequence.js';
 import { withArgumentTypes } from '../../runtime/host.js';
 
 const limit = 1048576;
+const formatters = new WeakMap();
+// Optional CLR modules can register a formatter for a specific immutable
+// instance. Do not look up ToString or any other method on host objects.
+export function registerFormatter(value,formatter) {
+  formatters.set(value,formatter);
+}
 function size(value, max = limit) {
   if (!Number.isInteger(value) || value < 0 || value > max) throw new RangeError('String length or index out of range');
   return value;
@@ -241,9 +248,13 @@ export function format(value, spec, receiverType) {
       return formatInteger(BigInt(value),spec,width ?? (value < -2147483648 ? 64 : 32));
   }
   if (typeof value === 'number') return formatNumber(value, spec);
+  const formatter = formatters.get(value);
+  if (formatter) return checked(formatter(value));
   if (isException(value)) return checked(value.ToString());
   if (value instanceof Date) return checked(formatDate(value, spec));
   if (isTimeSpan(value)) return checked(formatTimeSpan(value, spec));
+  const calendar = formatCalendar(value,spec);
+  if (calendar !== undefined) return calendar;
   const version = formatVersion(value);
   if (version !== undefined) return version;
   throw new TypeError('Expected a scalar value');
@@ -259,16 +270,26 @@ export function typedComposite(types, pattern, ...values) {
   if (typeof pattern !== 'string') throw new TypeError('Expected a format string');
   checked(pattern);
   if (values.length === 1 && Array.isArray(values[0])) values = values[0];
-  let length = pattern.length;
-  return pattern.replace(/\{\{|\}\}|\{(\d+)(?:,(-?\d+))?(?::([^{}]*))?\}/g, (part, index, width, spec) => {
-    if (part === '{{' || part === '}}') return part[0];
-    if (Number(index) >= values.length) throw new RangeError('Invalid format argument');
-    const text = format(values[Number(index)], spec, types[first + Number(index)]);
+  // Match lone braces too, so malformed placeholders cannot silently pass
+  // through as ordinary text. Composite alignment allows ASCII spaces.
+  let length = 0, last = 0;
+  const field = /\{\{|\}\}|\{(\d+) *(?:, *(-?\d+) *)?(?::([^{}]*))?\}|[{}]/g;
+  const output = pattern.replace(field, (part, index, width, spec, offset) => {
+    length += offset - last;
+    last = offset + part.length;
+    if (part === '{{' || part === '}}') {
+      size(++length);
+      return part[0];
+    }
+    if (index === undefined || Number(index) >= values.length)
+      throw new Thrown({Name:'FormatException', Message:'Invalid composite format item'});
+    const text = format(itemAt(values,Number(index)), spec, types[first + Number(index)]);
     const pad = Math.abs(Number(width ?? 0));
-    length += Math.max(text.length, pad) - part.length;
+    length += Math.max(text.length, pad);
     size(length);
     return Number(width) < 0 ? text.padEnd(pad) : text.padStart(pad);
   });
+  return checked(output);
 }
 export const composite = withArgumentTypes((...args) => typedComposite([], ...args), typedComposite);
 
@@ -291,6 +312,7 @@ export const MemoryExtensions = {
 function normalize(s, mode = StringComparison.Ordinal) {
   if (typeof s !== 'string') throw new TypeError('Expected string');
   checked(s);
+  if (typeof mode === 'boolean') mode = Number(mode);
   size(mode, 5);
   if (!(mode & 1)) return s;
   // Keep the UTF-16 offsets of matches even for characters whose full case
@@ -311,6 +333,21 @@ function compare(a, b, mode) {
   if (a == null || b == null) return a == null ? (b == null ? 0 : -1) : 1;
   const left = normalize(a, mode), right = normalize(b, mode);
   return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function compareStrings(ordinal, ...args) {
+  if (args.length < 5) return compare(args[0], args[1], ordinal ? StringComparison.Ordinal : args[2]);
+  const [a, startA, b, startB, length, comparison] = args;
+  // Compare(strA, indexA, strB, indexB, length[, comparisonType]) accepts
+  // a comparison length greater than the remaining length of either string.
+  size(length, 2147483647);
+  const part = (text, start) => {
+    if (text == null) return null;
+    if (typeof text !== 'string') throw new TypeError('Expected string');
+    size(start, text.length);
+    return text.slice(start, start + length);
+  };
+  return compare(part(a, startA), part(b, startB), ordinal ? StringComparison.Ordinal : comparison);
 }
 
 // Keep comparer identities private. Collection constructors must not call
@@ -340,19 +377,32 @@ function join(tick, separator, ...args) {
   return result;
 }
 
+function joinRange(tick, separator, values, start, count) {
+  size(start, values.length);
+  size(count, values.length - start);
+  const delimiter = format(separator);
+  let result = '';
+  for (let i = 0; i < count; i++) {
+    tick();
+    result = checked(result + (i ? delimiter : '') + format(itemAt(values, start + i)));
+  }
+  return result;
+}
+
 export function strings(tick) {
   return Object.freeze({
     Empty: '', IsNullOrEmpty: s => s == null || s === '',
     IsNullOrWhiteSpace: s => s == null || (typeof s === 'string' && /^\p{White_Space}*$/u.test(s)),
-    Equals: equals, CompareOrdinal: (a, b) => compare(a, b, StringComparison.Ordinal),
-    Compare: (a, b, mode) => compare(a, b, typeof mode === 'boolean' ? Number(mode) : mode),
-    Join: (...args) => join(tick, ...args),
+    Equals: equals, CompareOrdinal: (...args) => compareStrings(true, ...args),
+    Compare: (...args) => compareStrings(false, ...args),
+    Copy: value => normalize(value),
+    Join: (...args) => args.length === 4 && isArray(args[1]) ? joinRange(tick, ...args) : join(tick, ...args),
     Concat: (...args) => join(tick, '', ...args), Format: composite,
   });
 }
 
-export function newString(tick, value, count) {
-  if (Array.isArray(value)) return join(tick, '', value);
+export function newString(tick, value, count, length) {
+  if (Array.isArray(value)) return count === undefined ? join(tick, '', value) : joinRange(tick, '', value, count, length);
   if (count === undefined) return format(value);
   if (typeof value !== 'string' || value.length !== 1) throw new TypeError('Expected a character');
   return value.repeat(size(count));
@@ -377,23 +427,58 @@ function trim(text, chars, left, right, tick) {
   return text.slice(start, end);
 }
 
-function split(s, separator, options, tick) {
+function split(s, tick, types, separator, ...args) {
+  if (args.length && typeof separator === 'string' && args.every(x => typeof x === 'string')) {
+    separator = [separator, ...args];
+    args = [];
+  }
+  const hasCount = args.length >= 2 || /^(?:int|(?:System\.)?Int32)$/.test(types[1]);
+  const count = hasCount ? size(args.shift(), 2147483647) : 2147483647;
+  const [options = 0] = args;
   if (!Number.isInteger(options) || options < 0 || options > 3) throw new RangeError('Invalid split options');
+  if (count === 0) return [];
   const parts = [];
-  function add(raw) {
+  const removeEmpty = options & StringSplitOptions.RemoveEmptyEntries;
+  let start = 0;
+  function add(at, length) {
     tick();
+    const raw = s.slice(start, at);
     const part = options & StringSplitOptions.TrimEntries ? trim(raw, [], true, true, tick) : raw;
-    if (part || !(options & StringSplitOptions.RemoveEmptyEntries)) {
+    if (part || !removeEmpty) {
+      if (length && parts.length === count - 1) return false;
       if (parts.length === 100000) throw new RangeError('String split limit');
       parts.push(part);
     }
+    start = at + length;
+    // At the last field, RemoveEmptyEntries still consumes leading separators.
+    return parts.length < count - 1 || removeEmpty;
   }
-  let start = 0;
-  if (typeof separator === 'string') {
+  if (count === 1) {
+    add(s.length, 0);
+    return parts;
+  } else if (typeof separator === 'string') {
     if (separator) {
       for (let at; (at = s.indexOf(separator, start)) >= 0;) {
-        add(s.slice(start, at));
-        start = at + separator.length;
+        if (!add(at, separator.length)) break;
+      }
+    }
+  } else if (isArray(separator) && separator.length && /^(?:System\.)?[sS]tring\??\[\]$/.test(types[0])) {
+    const byFirst = new Map();
+    for (const token of iterate(separator, tick)) {
+      if (token == null || token === '') continue;
+      if (typeof token !== 'string') throw new TypeError('Expected a separator');
+      if (!byFirst.has(token[0])) byFirst.set(token[0], []);
+      byFirst.get(token[0]).push(checked(token));
+    }
+    scan: for (let i = 0; i < s.length; i++) {
+      const candidates = byFirst.get(s[i]);
+      if (!candidates) continue;
+      for (const token of candidates) {
+        tick();
+        if (!s.startsWith(token, i)) continue;
+        if (!add(i, token.length)) break scan;
+        i = start - 1;
+        break;
       }
     }
   } else {
@@ -401,17 +486,45 @@ function split(s, separator, options, tick) {
     const separators = characters(separator ?? [], tick);
     for (let i = 0; i < s.length; i++) {
       if (separators.size ? separators.has(s[i]) : isWhiteSpace(s[i])) {
-        add(s.slice(start, i));
-        start = i + 1;
+        if (!add(i, 1)) break;
       }
     }
   }
-  add(s.slice(start));
+  add(s.length, 0);
   return parts;
 }
 
-export function stringMember(s, key, tick) {
+function search(s, tick, reverse, any, types, value, ...args) {
+  const mode = !any && (args.length === 3 || /^(?:System\.)?StringComparison$/.test(types[args.length]))
+    ? args.pop() : undefined;
+  const [start = reverse ? s.length - 1 : 0] = args;
+  // Reverse searches take the rightmost character, not the last possible
+  // starting offset of a match. String searches also allow start == Length.
+  if (!(reverse && !s.length && start === -1)) size(start, reverse && any && s.length ? s.length - 1 : s.length);
+  const available = reverse ? start + 1 : s.length - start;
+  const count = args[1] === undefined ? available : size(args[1], available);
+  const lo = reverse ? Math.min(start + 1 - count, s.length) : start;
+  const hi = reverse ? Math.min(start + 1, s.length) : start + count;
+  if (any) {
+    const chars = characters(value, tick);
+    for (let i = lo; i < hi; i++) {
+      const offset = reverse ? hi - 1 - (i - lo) : i;
+      if (chars.has(s[offset])) return offset;
+    }
+    return -1;
+  }
+  const text = normalize(s.slice(lo, hi), mode), needle = normalize(value, mode);
+  const index = reverse ? text.lastIndexOf(needle) : text.indexOf(needle);
+  return index < 0 ? -1 : lo + index;
+}
+
+export function stringMember(s, key, tick, newLine = '\n') {
   checked(s);
+  if (key === 'IndexOf' || key === 'LastIndexOf' || key === 'IndexOfAny' || key === 'LastIndexOfAny') {
+    const find = search.bind(null, s, tick, key.startsWith('Last'), key.endsWith('Any'));
+    return withArgumentTypes(find.bind(null, []), find);
+  }
+  if (key === 'Split') return withArgumentTypes(split.bind(null, s, tick, []), split.bind(null, s, tick));
   const substring = (start, count) => MemoryExtensions.AsSpan(s, start, count);
   function padding(c = ' ') {
     if (typeof c !== 'string' || c.length !== 1) throw new TypeError('Expected a character');
@@ -419,22 +532,13 @@ export function stringMember(s, key, tick) {
   }
   const members = {
     Length: s.length,
+    Clone: () => s,
     Equals: (other, mode) => equals(s, other, mode),
     CompareTo: other => compare(s, other),
     Contains: (value, mode) => normalize(s, mode).includes(normalize(value, mode)),
     StartsWith: (value, mode) => normalize(s, mode).startsWith(normalize(value, mode)),
     EndsWith: (value, mode) => normalize(s, mode).endsWith(normalize(value, mode)),
     Substring: substring, AsSpan: substring, ToCharArray: (...args) => substring(...args).split(''),
-    IndexOf: (value, start = 0) => s.indexOf(normalize(value), size(start, s.length)),
-    LastIndexOf(value, start = s.length) {
-      size(start, s.length);
-      // The CLR start index is the rightmost character in the search
-      // interval, whereas JS uses the rightmost start of a possible match.
-      value = normalize(value);
-      if (!value) return Math.min(start + 1, s.length);
-      const last = Math.min(start + 1, s.length) - value.length;
-      return last < 0 ? -1 : s.lastIndexOf(value, last);
-    },
     Trim: (...chars) => trim(s, chars, true, true, tick),
     TrimStart: (...chars) => trim(s, chars, true, false, tick),
     TrimEnd: (...chars) => trim(s, chars, false, true, tick),
@@ -465,7 +569,15 @@ export function stringMember(s, key, tick) {
       }
       return checked(result + s.slice(start));
     },
-    Split: (separator, options = 0) => split(s, separator, options, tick),
+    ReplaceLineEndings(replacement = newLine) {
+      if (typeof replacement !== 'string') throw new TypeError('Expected string');
+      let total = s.length;
+      return s.replace(/\r\n|[\n\r\f\u0085\u2028\u2029]/g, match => {
+        tick();
+        size(total += replacement.length - match.length);
+        return replacement;
+      });
+    },
   };
   members.ToLowerInvariant = members.ToLower;
   members.ToUpperInvariant = members.ToUpper;

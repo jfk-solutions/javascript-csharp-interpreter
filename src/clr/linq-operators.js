@@ -12,7 +12,7 @@ function required(value, name) {
 
 export function linqOperators({
   items, values, query, typed, element, fallbackValue, callTypes, seedType,
-  copyValue, typedLambda, keySet
+  copyValue, typedLambda, keySet, orderingComparer, orderingKey, compareOrdered
 }) {
   function callback(value, ...types) {
     if (typeof required(value, 'callback') !== 'function') throw new TypeError('Expected a callback');
@@ -73,10 +73,113 @@ export function linqOperators({
     }), element);
   }
 
+  function byKey(operation, other, selector, comparer) {
+    if (operation !== 'distinct' && !isSequence(required(other, 'second sequence')))
+      throw new TypeError('Expected a sequence');
+    const select = callback(selector,element);
+    const keyType = callTypes?.[1];
+    keySet(comparer,keyType);
+    return typed(query(function* () {
+      const seen = keySet(comparer,keyType);
+      // ExceptBy and IntersectBy take a second sequence of keys. UnionBy
+      // takes actual elements and must not enumerate them before the first.
+      if (operation === 'except' || operation === 'intersect')
+        for (const key of values(other,keyType)) seen.add(key);
+      for (const item of items()) {
+        const key = select(item);
+        if (operation === 'intersect' ? seen.delete(key) : seen.add(key)) yield item;
+      }
+      if (operation === 'union')
+        for (const item of values(other,element)) if (seen.add(select(item))) yield item;
+    }),element);
+  }
+
+  function extremum(selector, comparer, direction) {
+    const select = callback(selector,element), compare = orderingComparer(comparer);
+    let found = false, best, bestKey;
+    for (const item of items()) {
+      const key = orderingKey(select(item),compare);
+      // Keep the first item on ties, including the all-null case. Otherwise
+      // both MinBy and MaxBy prefer a non-null key over a null one.
+      if (!found || key != null && (bestKey == null || direction * compareOrdered(key,bestKey,compare) > 0)) {
+        found = true;
+        best = item;
+        bestKey = key;
+      }
+    }
+    if (found) return best;
+    if (fallbackValue() == null) return null;
+    invalid('Sequence contains no elements');
+  }
+
+  function Chunk(size) {
+    if (!Number.isInteger(size) || size <= 0 || size > 2147483647)
+      throw new Thrown({Name:'ArgumentOutOfRangeException',Message:'Invalid chunk size'});
+    return typed(query(function* () {
+      let chunk = [];
+      for (const item of items()) {
+        chunk.push(item);
+        if (chunk.length === size) {
+          yield typed(chunk,element);
+          chunk = [];
+        }
+      }
+      if (chunk.length) yield typed(chunk,element);
+    }),element && element + '[]');
+  }
+
+  function prefix(predicate,take) {
+    const test = callback(predicate,element,'int');
+    return typed(query(function* () {
+      let index = 0, testing = true;
+      for (const item of items()) {
+        if (testing) {
+          testing = predicate.length > 1 ? test(item,index) : test(item);
+          index++;
+          if (take && !testing) return;
+          if (!take && testing) continue;
+        }
+        yield item;
+      }
+    }),element);
+  }
+
+  function suffix(count,take) {
+    if (!Number.isInteger(count) || count < -2147483648 || count > 2147483647)
+      throw new TypeError('Expected Int32 count');
+    return typed(query(function* () {
+      if (count <= 0) {
+        if (!take) yield* items();
+        return;
+      }
+      // Grow only as data arrives. A large count must not allocate a huge
+      // array for a short source.
+      const ring = [];
+      let next = 0;
+      for (const item of items()) {
+        if (ring.length === count && !take) yield ring[next];
+        ring[next] = item;
+        next = (next + 1) % count;
+      }
+      if (take) for (let i=0; i<ring.length; i++) yield ring[(next+i) % ring.length];
+    }),element);
+  }
+
   return {
     Single: (...args) => single(args, false),
     SingleOrDefault: (...args) => single(args, true),
     Aggregate,
+    Chunk,
+    DistinctBy: (selector,comparer) => byKey('distinct',null,selector,comparer),
+    ExceptBy: (keys,selector,comparer) => byKey('except',keys,selector,comparer),
+    IntersectBy: (keys,selector,comparer) => byKey('intersect',keys,selector,comparer),
+    UnionBy: (other,selector,comparer) => byKey('union',other,selector,comparer),
+    MinBy: (selector,comparer) => extremum(selector,comparer,-1),
+    MaxBy: (selector,comparer) => extremum(selector,comparer,1),
+    SkipWhile: predicate => prefix(predicate,false),
+    TakeWhile: predicate => prefix(predicate,true),
+    SkipLast: count => suffix(count,false),
+    TakeLast: count => suffix(count,true),
     Union: (other, comparer) => combineSets(other, comparer, false),
     Intersect: (other, comparer) => combineSets(other, comparer, true)
   };

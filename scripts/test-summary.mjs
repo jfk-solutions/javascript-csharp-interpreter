@@ -5,7 +5,7 @@ import { basename } from 'node:path';
 const groups = {
   'Language syntax': ['lexer','parser','declarations','syntax','compilation','file-types'],
   'Script execution': ['expressions','objects','statements','overloads','binding','parity'],
-  'Core runtime': ['system','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address'],
+  'Core runtime': ['system','dates','encoding','json','math','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address'],
   'Collections & LINQ': ['arrays','collections','collections-decimal','collections-runtime','collections-namespaces','query','query-runtime'],
   'Async & host APIs': ['api','async','interpreter','host','host-types','references','timers']
 };

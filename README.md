@@ -297,6 +297,8 @@ Extension blocks support instance and static methods, properties, indexers and o
 
 Set `environment: { machineName: 'demo', platform: 'Unix' }` in the interpreter options to supply virtual values for `Environment.MachineName` and `Environment.OSVersion.Platform`. Reading either value without its corresponding option throws. The interpreter never queries the operating system. Windows platform names select CRLF for `Environment.NewLine`, `Console.WriteLine` and `StringBuilder.AppendLine`. The default is LF.
 
+`Environment.ProcessorCount` defaults to one. `TickCount64` measures elapsed milliseconds since interpreter construction. `TickCount` returns the signed low 32 bits. Supply `environment.processorCount` and `environment.tickCount64` to simulate a different machine or clock. An explicit `environment.variables` string dictionary enables `GetEnvironmentVariable`. Only the virtual process scope uses this snapshot. No host variables are inherited.
+
 The [parser](src/language) and [evaluator](src/runtime) implement a growing subset of modern C#. Parsing a construct does not guarantee full execution semantics or access to the APIs it references.
 
 | Area | Examples with execution support |
@@ -327,7 +329,29 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 
 `Assembly.GetExecutingAssembly()` and `Assembly.GetAssembly(typeof(Example))` describe virtual assemblies. The script version comes from a literal `[assembly: AssemblyVersion("2.7.12.0")]` or defaults to `0.0.0.0`. The location is always an empty string. Scripts cannot load assemblies or discover host paths.
 
-Use `await Task.Delay(ms)` for cooperative waiting. To run synchronous code against a simulated clock, pass a callback such as `sleep: ms => { clock.elapsed += ms; }`. With `System.Threading` loaded, `Thread.Sleep(ms)` calls the adapter for finite nonnegative delays. It raises `PlatformNotSupportedException` when no adapter is supplied. The callback must return synchronously without a value. The interpreter never blocks the event loop to simulate elapsed time.
+### Waiting without blocking the browser
+
+Use `await Task.Delay(ms)` in asynchronous code. For ordinary methods with direct `Thread.Sleep` calls, opt into cooperative waiting and await the invocation.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const engine = new CSharpInterpreter({ cooperativeSleep: true });
+const app = await engine.createAsync(`
+  using System.Threading;
+  class Job {
+    public int Run() { Thread.Sleep(10); return 42; }
+  }`);
+try {
+  console.log(await app.invoke('Run'));
+} finally {
+  app.dispose();
+}
+```
+
+In this mode, ordinary methods that call a waiting method by name may also return a promise. Independent calls can run while a job is suspended. Disposing the instance rejects pending waits, including `Thread.Sleep(-1)`. The analysis covers direct calls and named helpers. Constructors, property accessors, iterators and indirect delegate calls are outside this mode.
+
+For synchronous virtual time, use a separate interpreter with `sleep: ms => { clock.elapsed += ms; }`. The callback must return synchronously without a value. Without either option, `Thread.Sleep` raises `PlatformNotSupportedException`.
 
 Core types also include `Version` and `Uri`. URI parsing uses the JavaScript URL implementation and performs no network requests. Unusual schemes and file paths may differ from .NET. Pass `writeError` to capture `Console.Error` separately. It falls back to `write` and then the JavaScript error console. Exception stack traces contain script frames only.
 

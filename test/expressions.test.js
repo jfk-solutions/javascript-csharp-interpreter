@@ -16,6 +16,72 @@ test('parentheses terminate conditional access before the next member',()=>{
   }
 });
 
+test('conditional access lifts declared value types for both present and missing receivers',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class Base { public int Number => 4; }
+    class Sample : Base { public int? Optional => null; }
+    class Demo {
+      object Add(Sample x) => x?.Number + 1;
+      string Run(bool present) {
+        Sample x = present ? new Sample() : null;
+        var sum = x?.Number + 1;
+        var hasOptional = x?.Optional.HasValue;
+        var fallback = x?.Optional.GetValueOrDefault(7);
+        return $"{(x?.Number).HasValue} {sum.GetValueOrDefault(-1)} {hasOptional.HasValue} {fallback.GetValueOrDefault(-1)}";
+      }
+      bool Missing() {
+        Sample x = null;
+        try { return (x?.Number).Value == 4; }
+        catch (InvalidOperationException) { return true; }
+      }
+    }
+  `,'Demo');
+  assert.equal(instance.invoke('Add',null),null);
+  assert.equal(instance.invoke('Run',false),'False -1 False -1');
+  assert.equal(instance.invoke('Run',true),'True 5 True 7');
+  assert.equal(instance.invoke('Missing'),true);
+});
+
+test('conditional method and index chains infer types without invoking skipped expressions',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class Sample {
+      public Sample Next(int index) => this;
+      public int[] Values => [9];
+      public string Label => " tag ";
+    }
+    class Demo {
+      string Run(bool present) {
+        Sample x = present ? new Sample() : null;
+        int calls = 0;
+        var n = x?.Next(calls++).Values[calls++ - 1];
+        var length = x?.Label.Trim().Length;
+        int[] values = x?.Values;
+        var first = values?[0];
+        return $"{n.HasValue} {n.GetValueOrDefault()} {length.GetValueOrDefault()} {first.HasValue} {calls}";
+      }
+    }
+  `,'Demo');
+  assert.equal(instance.invoke('Run',false),'False 0 0 False 0');
+  assert.equal(instance.invoke('Run',true),'True 9 3 True 2');
+});
+
+test('conditional access unwraps nullable struct receivers before resolving their own Value member',()=>{
+  const instance = new CSharpInterpreter().create(`
+    struct Sample {
+      public int Value => 6;
+      public System.Func<int> Read => () => 8;
+    }
+    class Demo {
+      int Run(bool present) {
+        Sample? sample = present ? new Sample() : null;
+        return (sample?.Value).GetValueOrDefault(-1) + (sample?.Read()).GetValueOrDefault(-2);
+      }
+    }
+  `,'Demo');
+  assert.equal(instance.invoke('Run',false),-3);
+  assert.equal(instance.invoke('Run',true),14);
+});
+
 test('update operators, bitwise operations, integer division and explicit conversions',()=>{
   assert.equal(run('int x=3; int y=x++; y <<= 2; return y | ++x;'),13);
   assert.equal(run('int x=5; return x/2;'),2);

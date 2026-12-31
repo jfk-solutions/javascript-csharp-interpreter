@@ -40,7 +40,7 @@ self.onmessage = async ({data:source}) => {
   }
   try {
     const {className,name,args} = entryPoint(source);
-    const engine = new CSharpInterpreter({write, globals:{args:[]}});
+    const engine = new CSharpInterpreter({write, cooperativeSleep:true, globals:{args:[]}});
     instance = await engine.createAsync(source,className);
     const result = await instance.invoke(name,...args);
     if (['string','number','boolean'].includes(typeof result))

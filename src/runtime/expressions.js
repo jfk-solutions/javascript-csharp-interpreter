@@ -92,7 +92,7 @@ export function expressions(p) {
   function receiver(node,locals) {
     const hint = {chain:true,receiverNode:node};
     const target = evaluate(node,locals,undefined,hint);
-    return {target,type:hint.type,context:{
+    return {target,type:hint.type,conditional:hint.conditionalAccess,context:{
       receiverType:hint.boxedType ?? hint.type,
       receiverRef:hint.receiverRef,
       owner:locals.owner ?? p.scriptType(locals.receiver)
@@ -158,7 +158,7 @@ export function expressions(p) {
     const ref = reference(node.kind === 'out' ? {kind:'name',name:node.name} : node,locals);
     if (!ref.set) throw new Error('Expected writable argument');
     hint.type = ref.type;
-    return referenceArgument(ref.type ?? 'var',node.modifier,()=>ref.get(),value=>ref.set(value),p.signal);
+    return referenceArgument(ref.type ?? 'var',node.modifier,ref.get,ref.set,p.signal);
   }
 
   function makeArray(node,locals,name) {
@@ -292,19 +292,28 @@ export function expressions(p) {
         return node.decimalText !== undefined ? decimal(node.decimalText) : node.value;
       case 'name': return read(reference(node,locals));
       case 'member': case 'index': {
-        const {target,type,context:access} = receiver(node.target,locals);
-        if (target === skipped || node.optional && target == null) return skip();
+        const {target,type,conditional,context:access} = receiver(node.target,locals);
+        const inner = node.optional && nullableType(type);
+        if (inner) access.receiverType = inner;
+        const finish = value=>{
+          if (!conditional && !node.optional) return value;
+          if (context.invocation)
+            context.result ??= lifted.accessType(inner || type,node,access.owner,context.invocation);
+          else context.type ??= lifted.accessType(inner || type,node,access.owner);
+          return lifted.finishAccess(context,node,value);
+        };
+        if (target === skipped || node.optional && target == null) return finish(skip());
         if (node.kind === 'index') {
           const value = read(indexReference(node,locals,target,access));
           context.type ??= /^(.*)\[,*\]$/.exec(type)?.[1];
-          return value;
+          return finish(value);
         }
         if (['HasValue','Value','GetValueOrDefault'].includes(node.name)) {
-          const inner = nullableType(type);
-          if (inner) return nullableMember(target,inner,node.name,context);
+          const nullable = !node.optional && nullableType(type);
+          if (nullable) return finish(nullableMember(target,nullable,node.name,context));
         }
-        if (typeof target === 'function' && node.name === 'Invoke') return target;
-        return read(member(target,node.name,{...access,call:context.call,types:node.typeArgs ?? []}));
+        if (typeof target === 'function' && node.name === 'Invoke') return finish(target);
+        return finish(read(member(target,node.name,{...access,call:context.call,types:node.typeArgs ?? []})));
       }
       case 'new': {
         const type = node.name || expectedType;
@@ -368,15 +377,19 @@ export function expressions(p) {
         return makeTuple(tuple,fields,p.copyValue);
       }
       case 'call': {
-        const callee = {chain:true,call:true};
+        const callee = {chain:true,call:true,invocation:node};
         const fn = evaluate(node.callee,locals,undefined,callee);
-        if (fn === skipped) return skip();
+        if (fn === skipped) {
+          context.type = callee.result;
+          return lifted.finishAccess(context,node,skip());
+        }
         if (typeof fn !== 'function') throw new TypeError('Expected callable');
         const args = argumentsList(node.args,locals);
         context.type = typeof callee.result === 'function'
           ? callee.result(args[Symbol.for('csharp.hints')],node.types) : callee.result;
         context.types = node.types;
-        return p.call(fn,args,node.args.map(arg=>arg.argName),context);
+        const result = p.call(fn,args,node.args.map(arg=>arg.argName),context);
+        return callee.conditionalAccess ? lifted.finishAccess(context,node,result) : result;
       }
       case 'lambda': {
         context.lambda = node;
@@ -481,7 +494,7 @@ export function expressions(p) {
         } else ref = reference(node.left,locals);
         if (node.op === '=' && node.right.op === 'ref') {
           if (!ref.rebind) throw new TypeError('Expected a reassignable reference');
-          ref.rebind(reference(node.right.arg,locals));
+          ref.rebind(reference(node.right.arg,locals,ref.readonly));
           context.type = ref.type;
           return ref.get();
         }
@@ -571,7 +584,11 @@ export function expressions(p) {
           throw new TypeError('Invalid decimal operator '+node.op);
         }
         context.type = integerType(value,context.type);
-        if (node.op === '!') { context.type = inner ? 'bool?' : 'bool'; return !value; }
+        if (node.op === '!') {
+          if (typeof value !== 'boolean') throw new TypeError('Expected a boolean condition');
+          context.type = inner ? 'bool?' : 'bool';
+          return !value;
+        }
         if (node.op === '-') {
           if (simple(context.type) === 'ulong') throw new TypeError('Unary minus is unavailable for ulong');
           if (simple(context.type) === 'uint') context.type = 'long';

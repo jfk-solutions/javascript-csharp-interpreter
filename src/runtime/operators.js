@@ -1,6 +1,7 @@
 import { Thrown } from './errors.js';
 import {isDecimal,decimalOp} from '../decimal.js';
 import { temporalBinary } from '../clr/system/dates.js';
+import { calendarBinary } from '../clr/system/calendar.js';
 import { versionBinary } from '../clr/version.js';
 
 export function scalar(value) {
@@ -48,6 +49,8 @@ export function binary(op,a,b,format,integral = false) {
       typeof a !== 'string' && typeof b !== 'string') return decimalOp(op,a,b);
   const time = temporalBinary(op,a,b);
   if (time !== undefined) return time;
+  const calendar = calendarBinary(op,a,b);
+  if (calendar !== undefined) return calendar;
   const version = versionBinary(op,a,b);
   if (version !== undefined) return version;
   if (op === '==' || op === '!=') {

@@ -1,5 +1,6 @@
 import { Thrown, exceptionBase, exceptionNames, exceptionTypeName, isException } from '../runtime/errors.js';
 import { isReference } from '../runtime/references.js';
+import { withArgumentTypes } from '../runtime/host.js';
 import { assemblyMetadata } from './assembly.js';
 import { typeArguments } from '../runtime/types.js';
 import { isDecimal } from '../decimal.js';
@@ -128,19 +129,29 @@ export function metadata(context = {}) {
     enumValues.set(type,values);
     return values;
   }
-  function parseEnum(type,text,ignoreCase) {
+  function enumWidth(type) {
+    const code = Type.GetTypeCode(type);
+    const width = [8,8,16,16,32,32,64,64][code-5];
+    if (!width || !enumValues.has(type)) invalid('Expected an integer enum type');
+    return width;
+  }
+  function narrowEnum(type,value) {
+    const narrow = Type.GetTypeCode(type) % 2 === 1 ? BigInt.asIntN : BigInt.asUintN;
+    return narrow(enumWidth(type),value);
+  }
+  function parseEnum(type,text,ignoreCase,throwOnFailure = false) {
     const values = entries(type);
+    if (throwOnFailure && text == null) throw new Thrown({Name:'ArgumentNullException',Message:'Missing enum text'});
     if (typeof text !== 'string') return;
     text = text.trim();
     if (/^[+-]?\d+$/.test(text)) {
       const digits = text.replace(/^([+-]?)0+(?=\d)/,'$1');
-      if (digits.length > 21) return;
-      const number = BigInt(digits);
-      const code = Type.GetTypeCode(type);
-      const bits = [8,8,16,16,32,32,64,64][code-5];
-      if (!bits) return;
-      const narrow = code % 2 === 1 ? BigInt.asIntN : BigInt.asUintN;
-      return narrow(bits,number) === number ? compactInteger(number) : undefined;
+      if (digits.length <= 21) {
+        const number = BigInt(digits);
+        if (narrowEnum(type,number) === number) return compactInteger(number);
+      }
+      if (throwOnFailure) throw new Thrown({Name:'OverflowException',Message:'Enum value is out of range'});
+      return;
     }
     let combined = 0n;
     for (const raw of text.split(',')) {
@@ -158,10 +169,17 @@ export function metadata(context = {}) {
   }
   function enumText(type,value,format = 'G') {
     const values = entries(type);
+    if (!isInteger(value)) invalid('Expected an integer enum value');
+    if (typeof format !== 'string' || !/^[gGfFdDxX]$/.test(format))
+      throw new Thrown({Name:'FormatException',Message:'Invalid enum format'});
     if (format === 'D' || format === 'd') return String(value);
+    if (format === 'X' || format === 'x') {
+      const width = enumWidth(type);
+      return BigInt.asUintN(width,BigInt(value)).toString(16).toUpperCase().padStart(width/4,'0');
+    }
     const exact = values.find(([,n])=>{ tick(); return sameInteger(n,value); });
     if (exact) return exact[0];
-    if (format === 'F' || format === 'f' || declarations.get(type)?.attributes?.some(
+    if (format === 'F' || format === 'f' || type === bindingFlagsType || declarations.get(type)?.attributes?.some(
       a=> /(^|\.)Flags(Attribute)?$/.test(a.name))) {
       const parts = [];
       let bits = BigInt(value);
@@ -174,17 +192,33 @@ export function metadata(context = {}) {
     }
     return String(value);
   }
+  function enumArray(type,element,select) {
+    const values = entries(type).map(pair=>{ tick(); return select(pair); });
+    Object.defineProperty(values,Symbol.for('csharp.arrayType'),{value:element+'[]'});
+    return values;
+  }
   const Enum = Object.freeze({
     IsDefined:(type,value)=>entries(type).some(([name,n])=>{ tick(); return name === value || sameInteger(n,value); }),
     GetName:(type,value)=>entries(type).find(([,n])=>{ tick(); return sameInteger(n,value); })?.[0] ?? null,
-    GetNames:type=>entries(type).map(([name])=>{ tick(); return name; }),
-    GetValues:type=>entries(type).map(([,value])=>{ tick(); return value; }),
+    GetNames:type=>enumArray(type,'string',([name])=>name),
+    GetValues:type=>enumArray(type,sourceNames.get(type),([,value])=>value),
+    GetValuesAsUnderlyingType:type=>enumArray(type,sourceNames.get(Enum.GetUnderlyingType(type)),([,value])=>value),
     GetUnderlyingType(type) {
       entries(type);
-      return describe(declarations.get(type)?.base ?? 'int');
+      const cls = declarations.get(type);
+      return describe(cls?.base ?? 'int',cls);
+    },
+    ToObject(type,value) {
+      entries(type);
+      if (!isInteger(value)) invalid('Expected an integer enum value');
+      return compactInteger(narrowEnum(type,BigInt(value)));
+    },
+    Format(type,value,format) {
+      if (format == null) throw new Thrown({Name:'ArgumentNullException',Message:'Missing enum format'});
+      return enumText(type,value,format);
     },
     Parse(type,text,ignoreCase = false) {
-      return parseEnum(type,text,ignoreCase) ?? invalid('Requested enum value was not found');
+      return parseEnum(type,text,ignoreCase,true) ?? invalid('Requested enum value was not found');
     },
     TryParse(...args) {
       const out = args.pop();
@@ -196,6 +230,8 @@ export function metadata(context = {}) {
     }
   });
   enumValues.set(describe('System.TypeCode'),Object.entries(TypeCode));
+  const bindingFlagsType = describe('System.Reflection.BindingFlags');
+  enumValues.set(bindingFlagsType,Object.entries(BindingFlags));
 
   function members(cls,property,flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static,name) {
     if (!Number.isInteger(flags)) invalid('Expected binding flags');
@@ -254,13 +290,14 @@ export function metadata(context = {}) {
     }
     const array = /\[,*\]$/.exec(raw);
     const suffix = /(?:\[,*\])+$/.exec(raw)?.[0] ?? '';
-    const element = raw.slice(0,raw.length-suffix.length);
+    let element = raw.slice(0,raw.length-suffix.length);
     if (element.endsWith('?')) {
       const underlying = element.slice(0,-1);
       return describe((describe(underlying,owner).IsValueType ? 'System.Nullable<'+underlying+'>' : underlying)+suffix,owner);
     }
     const cls = array ? undefined : typeof type === 'object' ? type :
       aliases.has(element) ? undefined : lookupType?.(element,owner);
+    if (!cls && element === 'BindingFlags') element = 'System.Reflection.BindingFlags';
     const item = array ? describe(element,owner) : null;
     const shape = array ? null : typeShape(element,cls);
     const names = shape?.parts.map(({name,params})=>name+(params.length ? '`'+params.length : ''));
@@ -284,7 +321,7 @@ export function metadata(context = {}) {
     if (cache.has(fullname)) return cache.get(fullname);
     const source = array ? sourceNames.get(item)+suffix : sourceName(shape,argumentsList.map(t=>sourceNames.get(t)));
     if (source.length > 65536 || fullname.length > 65536) throw new RangeError('Metadata name limit');
-    const isEnum = cls?.kind === 'enum' || fullname === 'System.TypeCode';
+    const isEnum = cls?.kind === 'enum' || fullname === 'System.TypeCode' || fullname === 'System.Reflection.BindingFlags';
     const isInterface = cls?.kind === 'interface' || (!cls && generic && /^I[A-Z]/.test(name) &&
       (namespace === 'System' || namespace === 'System.Collections.Generic'));
     const primitiveCode = fullname === 'System.' + name && Object.hasOwn(TypeCode,name) ? TypeCode[name] : 1;
@@ -341,6 +378,8 @@ export function metadata(context = {}) {
       GetProperties:flags=>members(cls,true,flags),
       GetEnumNames:()=>Enum.GetNames(descriptor),
       GetEnumValues:()=>Enum.GetValues(descriptor),
+      GetEnumValuesAsUnderlyingType:()=>Enum.GetValuesAsUnderlyingType(descriptor),
+      GetEnumUnderlyingType:()=>Enum.GetUnderlyingType(descriptor),
       GetEnumName:value=>Enum.GetName(descriptor,value),
       IsEnumDefined:value=>Enum.IsDefined(descriptor,value),
       get BaseType() {
@@ -361,16 +400,35 @@ export function metadata(context = {}) {
   }
 
   function member(value,key,{receiverType,types,owner} = {}) {
-    if (value === Enum && types?.length && Object.hasOwn(Enum,key))
-      return read((...args)=>Enum[key](describe(types[0],owner),...args));
+    if (value === Type && key === 'GetTypeCode') return {...read(Type.GetTypeCode),result:'TypeCode'};
+    if (value === TypeCode && Object.hasOwn(TypeCode,key)) return {...read(TypeCode[key]),type:'TypeCode'};
+    if (value === BindingFlags && Object.hasOwn(BindingFlags,key))
+      return {...read(BindingFlags[key]),type:'System.Reflection.BindingFlags'};
+    if (value === Enum && Object.hasOwn(Enum,key)) {
+      const fn = Enum[key];
+      if (types?.length) {
+        const result = key === 'Parse' ? types[0] : key === 'GetValues' ? types[0]+'[]' : undefined;
+        return {...read((...args)=>fn(describe(types[0],owner),...args)),result};
+      }
+      if (key === 'IsDefined' || key === 'GetName') {
+        return read(withArgumentTypes((...args)=>fn(...args),(hints,...args)=>
+          args.length === 1 && hints[0] ? fn(describe(hints[0],owner),args[0]) : fn(...args)));
+      }
+    }
     if (isInteger(value)) {
       if (key === 'HasFlag') return read(flag=>{
         if (!isInteger(flag)) invalid('Expected an enum flag');
         return (BigInt(value) & BigInt(flag)) === BigInt(flag);
       });
-      if (key === 'ToString' && receiverType) {
+      if (receiverType && ['ToString','GetTypeCode','CompareTo'].includes(key)) {
         const type = describe(receiverType,owner);
-        if (type.IsEnum) return read(format=>enumText(type,value,format));
+        if (type.IsEnum && key === 'ToString') return read(format=>enumText(type,value,format == null || format === '' ? 'G' : format));
+        if (type.IsEnum && key === 'GetTypeCode') return {...read(()=>Type.GetTypeCode(type)),result:'TypeCode'};
+        if (type.IsEnum && key === 'CompareTo') return read(other=>{
+          if (other == null) return 1;
+          if (!isInteger(other)) invalid('Expected an integer enum value');
+          return Number(value > other) - Number(value < other);
+        });
       }
     }
     if (key === 'GetType' && value != null) {

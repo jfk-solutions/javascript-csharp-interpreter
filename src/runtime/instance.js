@@ -10,7 +10,7 @@ import { iteratorBody } from './iterator.js';
 import { expressions, typedLambda } from './expressions.js';
 import { statements } from './statements.js';
 import { simple, defaultValue as primitiveDefault, convert, primitiveMatch, typeArguments } from './types.js';
-import { blocked, own, read, scope, cell, declare, hostReference, select, bind } from './bindings.js';
+import { blocked, own, read, scope, cell, aliasCell, declare, hostReference, select, bind } from './bindings.js';
 
 import {Thrown,makeException} from './errors.js';
 import {scriptConversions} from './conversions.js';
@@ -28,6 +28,8 @@ export function instantiate(unit,className,options,extra) {
   const lookupType = (name,owner)=>generic.close(definition(name,owner),name && expand(name,owner),owner);
   const entry = root(className);
   const host = hostBindings();
+  const suspensions = new WeakSet();
+  let sleepCall,wait;
 
   const objects = new WeakMap(), statics = new Map(), callbacks = new WeakMap();
   const namespaceObjects = new WeakMap();
@@ -118,6 +120,10 @@ export function instantiate(unit,className,options,extra) {
   const execution = {tick,run,resume,capture,copyValue,structKey,valueEquals,running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,
+    registerSleep:options.cooperativeSleep ? (thread,delay)=>{
+      sleepCall = host.bind(thread.Sleep,thread);
+      wait = delay;
+    } : undefined,
     tag:(value,...types)=>runtimeTypes.set(value,types),
     defaultValue,staticObject,currentMethod:()=>currentMethod,
     scriptType:value=>objects.get(value)?.chain[0]},extra);
@@ -145,8 +151,9 @@ export function instantiate(unit,className,options,extra) {
     return apply ? apply() : copyValue(local ? clr.convert(value,type) ?? value : value,sourceType);
   }
   const p = {...execution,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,userConversion,callback,
-    defaultValue,format:clr.format,clone,call,operator,statement:(...args)=>statement(...args)};
+    defaultValue,format:clr.format,deconstruct:clr.deconstruct,clone,call,operator,statement:(...args)=>statement(...args)};
   p.scriptType = value=>objects.get(value)?.chain[0];
+  p.suspended = result=>suspensions.has(result);
   p.describe = (type,owner)=>clr.describe(type,owner);
   Object.assign(p,hostOperands(options.hostConversions,options.hostScalarTypes),expressions(p));
   const {evaluate,indexReference} = p;
@@ -156,6 +163,11 @@ export function instantiate(unit,className,options,extra) {
   function bodyValue(body,locals) {
     if (!body) throw new Error('Missing method implementation');
     if (body.async) return asyncBody(p,body,locals);
+    if (body.cooperative) {
+      const result = asyncBody(p,body,locals);
+      suspensions.add(result);
+      return result;
+    }
     if (body.iterator) return iteratorBody(p,body,locals);
     const result = statement(body,locals);
     if (locals.referenceResult) {
@@ -209,9 +221,21 @@ export function instantiate(unit,className,options,extra) {
     finally { currentMethod = previous; }
   }
   function call(fn,args,names,context) {
+    if (wait && fn===sleepCall && context?.cooperative) {
+      const pending = wait(...args);
+      suspensions.add(pending);
+      return pending;
+    }
     const dispatch = callbacks.get(fn);
     if (!dispatch && context?.requestReference) throw new TypeError('Expected a script ref return');
-    return dispatch ? dispatch(args,names,context) : hostCall(fn,args,context?.types);
+    if (dispatch) return dispatch(args,names,context);
+    const result = hostCall(fn,args,context?.types);
+    // Closed CLR factories can infer type arguments from the supplied values.
+    if (context && !context.type) {
+      const type = runtimeTypes.get(result)?.[0];
+      if (type?.includes('<')) context.type = type;
+    }
+    return result;
   }
   function operator(op,checked,instance,...args) {
     return declaredOperator(op,checked,instance,args) ?? (!instance ? extension.operator(op,checked,args) : undefined);
@@ -256,6 +280,11 @@ export function instantiate(unit,className,options,extra) {
       const field = type.fields.find(f=>f.name === key && !!f.static === info.static);
       if (field) {
         const storage = info.fields.get(field);
+        if (field.refReturn && !field.property) {
+          if (field.readonly && !info.initializing)
+            return {get:storage.get,set:storage.set,type:field.type};
+          return storage;
+        }
         if (!field.property) return field.readonly && !info.initializing
           ? {get:()=>copyValue(storage.get(),field.type),type:field.type} : storage;
         function accessor(body,value,referenceResult) {
@@ -401,7 +430,9 @@ export function instantiate(unit,className,options,extra) {
       return defaultValue(field.type,owner);
     }),fields,copyValue);
     const primitive = primitiveDefault(name);
-    if (primitive!=null || !name || name.endsWith('?') || !valueDeclarations.has(simple(name))) return primitive;
+    if (primitive!=null || !name || name.endsWith('?') || name.endsWith(']')) return primitive;
+    if (!valueDeclarations.has(simple(name)))
+      return clr.defaults[simple(name)]?.(typeArguments(name)) ?? primitive;
     const cls = lookupType(name,owner);
     if (cls?.kind==='enum') return 0;
     if (cls?.kind!=='struct' && !cls?.recordStruct) return null;
@@ -418,6 +449,10 @@ export function instantiate(unit,className,options,extra) {
     objects.set(receiver,info);
     for (const cls of isStatic ? [type] : info.chain) for (const f of cls.fields) if (!!f.static === isStatic) {
       if (blocked.has(f.name)) throw new Error('Invalid field ' + f.name);
+      if (f.refReturn && !f.property) {
+        info.fields.set(f,aliasCell(f.type,undefined,f.readonlyReturn,copyValue));
+        continue;
+      }
       const initial = f.get && !f.set ? primitiveDefault(f.type) : defaultValue(f.type,cls);
       info.fields.set(f,cell(initial,f.type,coerce));
     }
@@ -479,7 +514,7 @@ export function instantiate(unit,className,options,extra) {
     const key = simple(expand(name,owner));
     if (own(factories,key)) return hostCall(host.bind(factories[key],factories),args,typeArguments(name));
     if (own(clr.classes,key)) {
-      const value = clr.classes[key](...args);
+      const value = hostCall(clr.classes[key],args,typeArguments(name));
       if (value && typeof value === 'object' && !runtimeTypes.has(value))
         runtimeTypes.set(value,[name,key]);
       return value;

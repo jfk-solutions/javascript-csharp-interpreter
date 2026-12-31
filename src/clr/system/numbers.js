@@ -1,5 +1,5 @@
 import { format, isWhiteSpace } from './strings.js';
-import { Thrown } from '../../runtime/errors.js';
+import { Thrown, makeException } from '../../runtime/errors.js';
 import { isReference } from '../../runtime/references.js';
 import { compact, fit64 } from '../../integer.js';
 import { withArgumentTypes } from '../../runtime/host.js';
@@ -82,6 +82,7 @@ const resultTypes = new Map(Object.entries({
   ToByte:'byte', ToSByte:'sbyte', ToInt16:'short', ToUInt16:'ushort', ToInt32:'int', ToUInt32:'uint',
   ToInt64:'long', ToUInt64:'ulong', ToSingle:'float', ToDouble:'double', ToDecimal:'decimal',
   ToBoolean:'bool', ToChar:'char', ToString:'string', GetBytes:'byte[]',
+  ToHexString:'string', ToHexStringLower:'string', FromHexString:'byte[]',
 }));
 export function numericResult(target, key) {
   if (target === math) return mathResult(key);
@@ -183,9 +184,61 @@ function view(bytes, start, size) {
   return result;
 }
 
+function encodeHex(tick,digits,bytes,...range) {
+  if (bytes == null)
+    throw new Thrown(makeException('ArgumentNullException','Expected a byte array',null,'inArray'));
+  if (!Array.isArray(bytes) && !(bytes instanceof Uint8Array)) throw new TypeError('Expected byte array');
+  if (range.length && range.length !== 2) throw new TypeError('Expected offset and length');
+  const [offset,length] = range.length ? range : [0,bytes.length];
+  if (!Number.isSafeInteger(offset) || offset < 0)
+    throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid offset',null,'offset'));
+  if (!Number.isSafeInteger(length) || length < 0)
+    throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid length',null,'length'));
+  if (offset > bytes.length - length)
+    throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid byte range',null,'offset'));
+  if (length > 524288) throw new RangeError('String limit');
+  let text = '';
+  for (let i=offset; i<offset+length; i++) {
+    tick();
+    const byte = read(bytes,i,1);
+    text += digits[byte >>> 4] + digits[byte & 15];
+  }
+  return text;
+}
+
+function hexDigit(code) {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  throw new Thrown({Name:'FormatException',Message:'Invalid hexadecimal character'});
+}
+
+function decodeHex(tick,input) {
+  if (input == null)
+    throw new Thrown(makeException('ArgumentNullException','Expected hexadecimal text',null,'s'));
+  const text = typeof input === 'string';
+  if (!text && !Array.isArray(input) && !(input instanceof Uint8Array))
+    throw new TypeError('Expected hexadecimal text or UTF-8 bytes');
+  if (input.length > 1048576) throw new RangeError('String limit');
+  if (input.length % 2) throw new Thrown({Name:'FormatException',Message:'Expected an even number of hex digits'});
+  const code = text ? i => input.charCodeAt(i) : i => read(input,i,1);
+  const bytes = [];
+  for (let i=0; i<input.length; i+=2) {
+    tick();
+    bytes.push((hexDigit(code(i)) << 4) | hexDigit(code(i+1)));
+  }
+  return bytes;
+}
+
 export function conversions(tick) {
   const methods = Object.freeze({
     ...Convert,
+    ToHexString: (...args) => encodeHex(tick,'0123456789ABCDEF',...args),
+    ToHexStringLower: (...args) => encodeHex(tick,'0123456789abcdef',...args),
+    FromHexString(value) {
+      if (arguments.length !== 1) throw new TypeError('Expected one hex input');
+      return decodeHex(tick,value);
+    },
     ToBase64String(bytes) {
       if (!(Array.isArray(bytes) || bytes instanceof Uint8Array)) throw new TypeError('Expected byte array');
       if (bytes.length > 786432) throw new RangeError('String limit');

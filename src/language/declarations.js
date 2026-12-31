@@ -34,12 +34,15 @@ export function declarations(p) {
   function prefix(owner) {
     const flags = new Set();
     flags.attributes = attributes();
+    flags.modifiers = [];
     while (modifiers.has(peek())) {
       if (['async','partial','scoped','safe'].includes(peek()) &&
           constructorName(owner) && followsConstructorParameters()) break;
       if (['async','scoped','safe','partial','file','closed','required'].includes(peek()) &&
           isContextualType(owner)) break;
-      flags.add(next());
+      const modifier = next();
+      flags.modifiers.push(modifier);
+      flags.add(modifier);
     }
     return flags;
   }
@@ -83,7 +86,7 @@ export function declarations(p) {
   }
 
   function metadata(flags) {
-    return {attributes:flags.attributes,modifiers:[...flags]};
+    return {attributes:flags.attributes,modifiers:flags.modifiers};
   }
 
   function typeParameters() {
@@ -248,9 +251,12 @@ export function declarations(p) {
     const receiver = {type:type(),name:peek() === ')' ? null : id(),...flags,attributes:attrs,extension:true};
     expect(')');
     const clauses = constraints();
-    expect('{');
     const block = {namespace:cls.namespace, name:cls.name, generic, constraints:clauses, receiver, fields:[], methods:[]};
-    while (!take('}')) member(block);
+    if (!take(';')) {
+      expect('{');
+      while (!take('}')) member(block);
+      take(';');
+    }
     (cls.extensions ??= []).push(block);
     function addMethod(method) {
       if (!method.static && !receiver.name) fail('Instance extension requires a receiver name');
@@ -262,7 +268,12 @@ export function declarations(p) {
     }
     for (const method of block.methods) addMethod(method);
     for (const field of block.fields) {
-      if (!field.get && !field.set) {
+      // Extern accessors carry a signature only. A null body uses the same
+      // missing-implementation handling as an ordinary extern method.
+      const external = field.modifiers?.includes('extern');
+      const hasGet = field.get || (external && field.accessors?.get);
+      const hasSet = field.set || (external && field.accessors?.set);
+      if (!hasGet && !hasSet) {
         if (!field.static) fail('Expected extension property');
         cls.fields.push({...field,extensionType:receiver.type});
         continue;
@@ -271,9 +282,9 @@ export function declarations(p) {
       // fields on the helper class would conflate same-named static properties.
       const indices = field.parameters ?? [];
       const accessor = {static:field.static,generic:[],modifiers:field.modifiers,attributes:field.attributes};
-      if (field.get) addMethod({...accessor,name:'get_' + field.name,result:field.type,body:field.get,
+      if (hasGet) addMethod({...accessor,name:'get_' + field.name,result:field.type,body:field.get ?? null,
         refReturn:field.refReturn,readonlyReturn:field.readonlyReturn,parameters:indices});
-      if (field.set) addMethod({...accessor,name:'set_' + field.name,result:'void',body:field.set,
+      if (hasSet) addMethod({...accessor,name:'set_' + field.name,result:'void',body:field.set ?? null,
         parameters:[...indices,{name:'value',type:field.type}]});
     }
     leave();
@@ -330,7 +341,12 @@ export function declarations(p) {
     const event = take('event');
     const isStatic = flags.has('static') || flags.has('const');
     const destructor = take('~');
-    const refReturn = flags.has('ref'), readonlyReturn = refReturn && flags.has('readonly');
+    // In "readonly ref readonly T", the first readonly restricts rebinding
+    // the field and the second restricts writes through its reference.
+    const refIndex = flags.modifiers.indexOf('ref');
+    const refReturn = refIndex >= 0;
+    const readonlyReturn = refReturn && flags.modifiers[refIndex + 1] === 'readonly';
+    const readonlyBinding = flags.has('readonly') && (!refReturn || flags.modifiers.indexOf('readonly') < refIndex);
     let result, name, generic = [], checked = false, explicitInterface;
     if (ctor || destructor) {
       result = 'void';
@@ -375,7 +391,7 @@ export function declarations(p) {
     do {
       const field = {name,type:result,static:isStatic,init:null,event,public:flags.has('public'),explicitInterface,...metadata(flags),
         refReturn,readonlyReturn,required:flags.has('required'),partial:flags.has('partial'),
-        readonly:flags.has('readonly') || flags.has('const')};
+        readonly:readonlyBinding || flags.has('const')};
       cls.fields.push(field);
       if (flags.has('fixed')) {
         expect('[');

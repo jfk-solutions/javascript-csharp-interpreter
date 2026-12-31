@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tokenize, stringParts } from '../src/language/lexer.js';
+import { parse } from '../src/parser.js';
 
 const words = s => tokenize(s).slice(0, -1).map(token => token.text);
 
@@ -175,4 +176,37 @@ test('malformed literals and excessive nesting stop with syntax errors', () => {
   }
   assert.throws(() => tokenize(' '.repeat(1_000_001)), /length limit/);
   assert.throws(() => tokenize(';'.repeat(100_001)), /Token limit/);
+});
+
+// Roslyn's SourceSpan.Start counts UTF-16 code units within the original file.
+function errorAt(source, position) {
+  const index = typeof position === 'number' ? position : source.lastIndexOf(position);
+  assert.ok(index >= 0);
+  assert.throws(() => parse(source), error =>
+    error instanceof SyntaxError && error.message.endsWith(' at offset ' + index), source);
+}
+
+test('diagnostics point to the invalid directive argument, including in an inactive branch', () => {
+  errorAt('// 💡\r\n#if ALPHA && (B == )\r\n#endif', ')');
+  errorAt('#if OK\n#elif Δ && // missing operand\n#endif', '\n#endif');
+  errorAt('#if false\n#define FEATURE extra\n#endif', 'extra');
+  errorAt('#if true\n#else unexpected\n#endif', 'unexpected');
+  errorAt('#nullable enable annotations extra', 'extra');
+  errorAt('#line (2,1) - (1,1) "generated.cs"', '(1,1)');
+  errorAt('#line (1,1) - (2,1) 0 "generated.cs"', '0');
+  errorAt('#error message // keep this text', 'message');
+});
+
+test('errors in nested interpolation expressions, alignments and raw text use absolute source offsets', () => {
+  const start = 'class C { string M() => ';
+  errorAt(start + '$"💡 {x +   :N2}"; }', ':N2');
+  errorAt(start + '$"value={x +,4:N2}"; }', ',4');
+  errorAt(start + '$"value={x, width + :N2}"; }', ':N2');
+  errorAt(start + '$"value={   }"; }', '}"');
+  errorAt(start + '$"value={x + \\z}"; }', '\\z');
+  errorAt(start + '$"prefix {$"nested {x + }"}"; }', '}"}');
+  errorAt(start + '$$"""\r\n   ok{{a}}\r\n   {{f(1) + }}\r\n   """; }', '}}');
+  errorAt(start + '$$"""\n   ok{{a +\n 2}}\n  x\n   """; }', '  x');
+  errorAt(start + '"""\n    first\n \tx\n    """; }', ' \tx');
+  errorAt(start + '"""\n text"""; }', '"""');
 });

@@ -2,6 +2,86 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('virtual process variables are opt-in snapshots and never inherit machine values',()=>{
+  const source = `using System; class App {
+    string Read(string key) => Environment.GetEnvironmentVariable(key);
+    string Process(string key) => Environment.GetEnvironmentVariable(key, EnvironmentVariableTarget.Process);
+    string Machine() => Environment.GetEnvironmentVariable("Mode", EnvironmentVariableTarget.Machine);
+  }`;
+  const variables = Object.assign(Object.create({Inherited:'no'}),{Mode:'initial',Empty:''});
+  const engine = new CSharpInterpreter({environment:{platform:'Win32NT',variables}});
+  variables.Mode = 'changed';
+  const app = engine.create(source);
+  assert.equal(app.invoke('Read','MODE'),'initial');
+  assert.equal(app.invoke('Process','Mode'),'initial');
+  assert.equal(app.invoke('Read','Empty'),'');
+  assert.equal(app.invoke('Read','PATH'),null);
+  assert.equal(app.invoke('Read','Inherited'),null);
+  assert.equal(app.invoke('Machine'),null);
+  app.dispose();
+  const unix = new CSharpInterpreter({environment:{platform:'Unix',variables}}).create(source);
+  assert.equal(unix.invoke('Read','MODE'),null);
+  unix.dispose();
+  const trap = {get Hidden(){throw Error('must not execute');}};
+  assert.throws(()=>new CSharpInterpreter({environment:{variables:trap}}),/Invalid entry/);
+});
+
+const clockProbe = `
+  class ClockProbe {
+    int Cores() => Environment.ProcessorCount;
+    int Ticks() => System.Environment.TickCount;
+    long Uptime() => Environment.TickCount64;
+    string Types() {
+      var ticks = Environment.TickCount64;
+      return $"{ticks.GetType().Name} {Environment.TickCount.GetType().Name} {Environment.ProcessorCount.GetType().Name}";
+    }
+    void SetCores() { Environment.ProcessorCount = 8; }
+    void Reset() { Environment.TickCount64 = 0; }
+  }`;
+
+test('virtual processor and clock defaults are independent of host machine properties',()=>{
+  const environment = Object.create({processorCount:99,tickCount64:()=>-1});
+  const instance = new CSharpInterpreter({environment}).create(clockProbe);
+  assert.equal(instance.invoke('Cores'),1);
+  const start = instance.invoke('Uptime');
+  assert.ok(Number.isSafeInteger(start) && start >= 0);
+  assert.ok(instance.invoke('Uptime') >= start);
+  assert.equal(instance.invoke('Types'),'Int64 Int32 Int32');
+  assert.throws(()=>instance.invoke('SetCores'),/assignment|Read-only/);
+  assert.throws(()=>instance.invoke('Reset'),/assignment|Read-only/);
+});
+
+test('virtual clock is sampled once per access and TickCount wraps the low signed 32 bits',()=>{
+  let ms = 0, calls = 0;
+  const environment = {processorCount:4,tickCount64:()=>{ calls++; return ms; }};
+  const engine = new CSharpInterpreter({environment});
+  environment.processorCount = 9;
+  environment.tickCount64 = ()=>-1;
+  const instance = engine.create(clockProbe);
+  assert.equal(instance.invoke('Cores'),4);
+  assert.equal(calls,0);
+  for (const [time,uptime,low] of [
+    [42.9,42,42], [2147483648,2147483648,-2147483648], [4294967296n,4294967296,0],
+    [9007199254740993n,9007199254740993n,1], [9223372036854775807n,9223372036854775807n,-1]
+  ]) {
+    ms = time;
+    const before = calls;
+    assert.equal(instance.invoke('Ticks'),low);
+    assert.equal(instance.invoke('Uptime'),uptime);
+    assert.equal(calls,before+2);
+  }
+});
+
+test('environment validates processor counts and rejects invalid virtual clock results without coercion',()=>{
+  for (const processorCount of [0,-1,1.1,2147483648,'2',null])
+    assert.throws(()=>new CSharpInterpreter({environment:{processorCount}}),/environment\.processorCount/);
+  assert.throws(()=>new CSharpInterpreter({environment:{tickCount64:0}}),/environment\.tickCount64/);
+  let ms;
+  const instance = new CSharpInterpreter({environment:{tickCount64:()=>ms}}).create(clockProbe);
+  for (ms of [-1,-1n,Infinity,NaN,Number.MAX_SAFE_INTEGER+1,9223372036854775808n,{valueOf:()=>0}])
+    assert.throws(()=>instance.invoke('Ticks'),/environment\.tickCount64/);
+});
+
 const source = `
   using System.Runtime.InteropServices;
   class Probe {

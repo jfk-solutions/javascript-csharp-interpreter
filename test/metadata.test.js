@@ -260,3 +260,66 @@ test('wide enums parse the full signed and unsigned ranges and preserve exact fl
       && !Enum.TryParse<Access>("18446744073709551616", out var unsigned);
   `,sample),true);
 });
+
+test('enum arrays are typed, independent snapshots in unsigned value order',()=>{
+  assert.equal(run(`
+    var type = typeof(Status);
+    var values = Enum.GetValues<Status>();
+    var names = Enum.GetNames(type);
+    var raw = Enum.GetValuesAsUnderlyingType<Status>();
+    values[0] = Status.Last;
+    names[0] = "changed";
+    return type.GetEnumUnderlyingType() == typeof(short)
+      && type.GetEnumValues().GetType() == typeof(Status[])
+      && type.GetEnumNames().GetType() == typeof(string[])
+      && type.GetEnumValuesAsUnderlyingType().GetType() == typeof(short[])
+      && Enum.GetValuesAsUnderlyingType(type).GetType().GetElementType() == typeof(short)
+      && raw[0] == 0 && raw[1] == 10 && raw[2] == -1
+      && Enum.GetValues<Status>()[0] == Status.First
+      && Enum.GetNames<Status>()[0] == "First";
+  `,'enum Status : short { Last = -1, First = 0, Other = 10 }'),true);
+});
+
+test('enum lookup and parsing infer type arguments from enum values and out variables',()=>{
+  assert.equal(run(`
+    Access value;
+    if (!Enum.TryParse("read", true, out value)) return false;
+    object parsed;
+    return Enum.TryParse(typeof(Access), "Write", out parsed)
+      && (Access)parsed == Access.Write
+      && Enum.GetName(value) == "Read" && Enum.IsDefined(Access.Execute)
+      && !Enum.IsDefined((Access)7) && Enum.GetName((Access)7) == null
+      && Enum.Parse<Access>("write", true).ToString() == "Write"
+      && Access.Execute.GetTypeCode() == TypeCode.Byte
+      && Access.Read.CompareTo(Access.Write) < 0
+      && Enum.GetName(TypeCode.Boolean) == "Boolean"
+      && Enum.IsDefined(typeof(BindingFlags), "Public");
+  `,permissions),true);
+});
+
+test('enum formatting distinguishes names, flags, decimal and fixed-width hexadecimal',()=>{
+  assert.equal(run(`
+    Access value = (Access)Enum.ToObject(typeof(Access), 259);
+    return value.ToString("G") == "Read, Write"
+      && Enum.Format(typeof(Access), value, "d") == "3"
+      && Enum.Format(typeof(Access), value, "X") == "03"
+      && Enum.Format(typeof(Signed), (Signed)3, "F") == "A, B"
+      && Enum.Format(typeof(Signed), (Signed)3, "G") == "3"
+      && Signed.Minus.ToString("x") == "FFFF"
+      && Wide.Minus.ToString("X") == "FFFFFFFFFFFFFFFF";
+  `,permissions + ' enum Signed : short { A = 1, B = 2, Minus = -1 } enum Wide : long { Minus = -1 }'),true);
+});
+
+test('enum parse failures and unsupported format strings are catchable without host coercion',()=>{
+  let touched = false;
+  assert.equal(run(`
+    int checks = 0;
+    try { Enum.Parse<Access>("999"); } catch (OverflowException) { checks++; }
+    try { Enum.Parse<Access>(null); } catch (ArgumentNullException) { checks++; }
+    try { Enum.Format(typeof(Access), 1, "Q"); } catch (FormatException) { checks++; }
+    try { Enum.Format(typeof(Access), External, "D"); } catch (ArgumentException) { checks++; }
+    try { Enum.ToObject(typeof(Access), External); } catch (ArgumentException) { checks++; }
+    return checks;
+  `,permissions,{globals:{External:{valueOf(){touched=true; return 1;},toString(){touched=true; return '1';}}}}),5);
+  assert.equal(touched,false);
+});

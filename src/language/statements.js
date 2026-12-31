@@ -1,3 +1,5 @@
+import {withQueryParameters} from './query.js';
+
 export function statements(p) {
   const {peek, take, next, expect, fail, enter, leave, id, identifier, type,
     mark, reset, expression, pattern, parameters, methodBody} = p;
@@ -143,7 +145,7 @@ export function statements(p) {
       const target = attempt(() => binding(inferred,steps));
       if (target && take('=')) {
         const first = {kind:'var',type:'var',...target,init:expression()};
-        return steps.length ? {kind:'declarations',items:[first,...steps]} : first;
+        return steps.length ? {kind:'declarations',deconstruction:true,items:[first,...steps]} : first;
       }
       reset(start);
     }
@@ -177,7 +179,8 @@ export function statements(p) {
       const signature = parameters();
       const constraints = p.constraints();
       const body = modifiers.includes('extern') && take(';') ? null :
-        p.withAsync(modifiers.includes('async'),()=>methodBody(result));
+        withQueryParameters(p,signature.params,() =>
+          p.withAsync(modifiers.includes('async'),()=>methodBody(result)));
       if (body && modifiers.includes('async')) body.async = true;
       return {kind:'function',name,result,generic,constraints,attributes,modifiers,...signature,body,modifier};
     }

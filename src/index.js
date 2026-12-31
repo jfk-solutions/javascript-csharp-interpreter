@@ -1,6 +1,7 @@
 import { parse } from './parser.js';
 import { captureEnvironment, loadNamespaces } from './clr/index.js';
 import { instantiate } from './runtime/instance.js';
+import { markCooperative } from './runtime/cooperative.js';
 
 export { parse };
 export { decimal as createDecimal, isDecimal, decimalText } from './decimal.js';
@@ -16,7 +17,7 @@ function limit(n, fallback) {
 }
 
 export class CSharpInterpreter {
-  constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep,
+  constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
     hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap() } = {}) {
     this.hostScalarTypes = hostScalarTypes;
     this.hostTypes = hostTypes;
@@ -24,6 +25,9 @@ export class CSharpInterpreter {
     this.onError = onError;
     if (sleep !== undefined && typeof sleep !== 'function') throw new TypeError('Expected a sleep callback');
     this.sleep = sleep;
+    if (typeof cooperativeSleep!=='boolean' || cooperativeSleep && sleep)
+      throw new TypeError('Expected boolean cooperativeSleep without a synchronous sleep adapter');
+    this.cooperativeSleep = cooperativeSleep;
     this.environment = captureEnvironment(environment);
     this.symbols = [...symbols];
     this.globals = globals;
@@ -44,6 +48,8 @@ export class CSharpInterpreter {
 
   async createAsync(source, className) {
     const unit = parse(source,this.symbols,true);
-    return instantiate(unit, className, this, await loadNamespaces(unit));
+    const modules = await loadNamespaces(unit);
+    if (this.cooperativeSleep && modules.some(([name])=>name==='System.Threading')) markCooperative(unit);
+    return instantiate(unit, className, this, modules);
   }
 }

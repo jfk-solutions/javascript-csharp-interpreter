@@ -2,6 +2,165 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('Dictionary TryAdd, Remove(out) and defaults honor the key comparer and value type', async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Report {
+      string Name<T>(T value) => typeof(T).Name;
+      bool Run() {
+        var d = new Dictionary<string,long>(StringComparer.OrdinalIgnoreCase);
+        if (!d.TryAdd("Key",4L) || d.TryAdd("KEY",5L)) return false;
+        if (!d.ContainsValue(4L) || d.ContainsValue(5L)) return false;
+        if (Name(d.GetValueOrDefault("KEY")) != "Int64") return false;
+        if (!d.Remove("key",out long original) || original != 4L) return false;
+        if (d.Remove("key",out original) || original != 0L) return false;
+        if (d.GetValueOrDefault("missing",7L) != 7L) return false;
+        return d.Count == 0 && CollectionExtensions.GetValueOrDefault(d,"missing") == 0L;
+      }
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Run'),true);
+});
+
+test('HashSet relations ignore duplicates and preserve the original representative', async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Report {
+      bool Run() {
+        var s = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "A","B" };
+        var same = new[] { "b","B","a" };
+        if (!s.SetEquals(same) || s.IsProperSubsetOf(same) || s.IsProperSupersetOf(same)) return false;
+        if (!s.IsSubsetOf(same) || !s.IsSupersetOf(same)) return false;
+        if (!s.IsProperSubsetOf(new[] { "a","b","C" }) || !s.IsProperSupersetOf(new[] {"a","A"})) return false;
+        if (!s.Overlaps(new[] {"z","a"}) || s.Overlaps(new[] {"x","y"})) return false;
+        if (!s.TryGetValue("a",out var found) || found != "A") return false;
+        if (s.TryGetValue("missing",out found) || found != null) return false;
+        s.UnionWith(new[] { "b","C","c" });
+        s.SymmetricExceptWith(new[] { "a","A","D","d" });
+        if (!s.SetEquals(new[] { "b","c","d" })) return false;
+        if (!s.TryGetValue("d",out found) || found != "D") return false;
+        s.SymmetricExceptWith(s);
+        return s.Count == 0 && s.IsSubsetOf(s) && !s.IsProperSupersetOf(s);
+      }
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Run'),true);
+});
+
+test('HashSet operations use script comparers, stop early and copy only requested entries', async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class LastDigit : IEqualityComparer<int> {
+      public int GetHashCode(int value) => 0;
+      public bool Equals(int a,int b) => a%10 == b%10;
+    }
+    class Report {
+      int reads;
+      IEnumerable<int> Stream() { while (true) { reads++; yield return 21; } }
+      bool Run() {
+        var s = new HashSet<int>(new LastDigit()) { 1 };
+        if (!s.IsSubsetOf(Stream()) || !s.Overlaps(Stream()) || reads != 2) return false;
+        s.UnionWith(new[] {11,12,13});
+        s.SymmetricExceptWith(new[] {2,22,4,14});
+        if (!s.SetEquals(new[] {11,3,14})) return false;
+        int[] output = new int[3];
+        s.CopyTo(output,1,1);
+        if (output[0] != 0 || !s.Contains(output[1]) || output[2] != 0) return false;
+        if (s.RemoveWhere(n => n > 1) != 2) return false;
+        return s.TryGetValue(31,out int actual) && actual == 1
+          && !s.TryGetValue(32,out actual) && actual == 0;
+      }
+      bool Infinite() => new HashSet<int>{2}.SetEquals(StreamOfTwos());
+      IEnumerable<int> StreamOfTwos() { while (true) yield return 2; }
+    }`,'Report');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Run'),true);
+  assert.throws(()=>app.invoke('Infinite'),/Step limit/);
+});
+
+test('KeyValuePair factories and constructors feed immutable dictionaries directly', async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Collections.Immutable;
+    class Report {
+      string Name<T>(T value) => typeof(T).Name;
+      string Run() {
+        var first = KeyValuePair.Create("alpha",1L);
+        var second = new KeyValuePair<string,long>("beta",2L);
+        var map = ImmutableDictionary.CreateRange(new[] { first, second, KeyValuePair.Create<string,long>("gamma",3) });
+        return $"{first.Key} {Name(first.Value)} {Name(map["gamma"])} {map.Count} {map["beta"]} {map.GetValueOrDefault("missing")}";
+      }
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Run'),'alpha Int64 Int64 3 2 0');
+});
+
+test('KeyValuePair defaults, explicit type arguments and typed out arguments', async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Report {
+      string Run() {
+        var empty = default(KeyValuePair<int,bool>);
+        var zero = new KeyValuePair<int,bool>();
+        var pairs = new KeyValuePair<int,bool>[1];
+        var pair = KeyValuePair.Create<string,int>("label",42);
+        pair.Deconstruct(out string name,out int number);
+        return $"{empty.Equals(zero)} {pairs[0].ToString()} {name} {number} {pair.ToString()}";
+      }
+      void Write() { var pair = KeyValuePair.Create(1,2); pair.Key = 3; }
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Run'),'True [0, False] label 42 [label, 42]');
+  assert.throws(()=>app.invoke('Write'),/assignment|read.only/i);
+});
+
+test('KeyValuePair stores and returns struct copies and retains class identity', async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    struct Counter { public int Value; }
+    class Key { public int Id; }
+    class Report {
+      int Run() {
+        var counter = new Counter { Value = 4 };
+        var key = new Key { Id = 1 };
+        var pair = KeyValuePair.Create(key,counter);
+        counter.Value++;
+        var other = pair.Value;
+        other.Value++;
+        key.Id = 7;
+        return pair.Key.Id * 10 + pair.Value.Value;
+      }
+    }`,'Report');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Run'),74);
+});
+
+test('immutable ranges retain typed defaults and deconstruct only registered pairs', async t=>{
+  const fake = {get Key(){ assert.fail('Read foreign Key'); },get Value(){ assert.fail('Read foreign Value'); }};
+  const app = await new CSharpInterpreter({globals:{fake}}).createAsync(`
+    using System.Collections.Generic;
+    using System.Collections.Immutable;
+    class Report {
+      string Name<T>(T value) => typeof(T).Name;
+      string Run() {
+        var empty = ImmutableDictionary.CreateRange(new KeyValuePair<string,int>[0]);
+        var pair = KeyValuePair.Create("alpha",2L);
+        var (key,value) = pair;
+        var entries = ImmutableDictionary.CreateRange(new[] { pair });
+        entries.TryGetValue("unknown",out long missing);
+        string text = $"{pair} {Name(value)} {missing} {empty.GetValueOrDefault("other")}";
+        foreach (var (k,v) in entries) text += $" {k} {Name(v)}";
+        return text;
+      }
+      void Reject() { var (key,value) = fake; }
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Run'),'[alpha, 2] Int64 0 0 alpha Int64');
+  assert.throws(()=>app.invoke('Reject'),/Expected tuple/);
+});
+
 test('async namespace loading composes with synchronous callbacks and out arguments', async () => {
   const script = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;

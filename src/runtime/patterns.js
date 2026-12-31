@@ -1,5 +1,5 @@
 import { binary } from './operators.js';
-import { referenceArgument } from './references.js';
+import { deconstruction } from './deconstruction.js';
 import { simple, typeArguments } from './types.js';
 import { scalarType } from './generics.js';
 import { decimalOp, isDecimal } from '../decimal.js';
@@ -28,6 +28,7 @@ export function itemType(type) {
 }
 
 export function patterns(p,evaluate) {
+  const {fields} = deconstruction(p);
   const {tick,scope,declare,isType,member,format} = p;
   // Keep bindings provisional until the whole pattern succeeds. A failed
   // alternative must leave no names behind for the following alternative.
@@ -45,24 +46,13 @@ export function patterns(p,evaluate) {
   }
 
   function deconstruct(value,items) {
-    const type = p.scriptType(value);
-    const method = type?.methods.find(m=>m.name === 'Deconstruct' && !m.static &&
-      m.parameters.length === items.length && m.parameters.every(arg=>arg.modifier === 'out'));
-    const names = method?.params ?? (type?.kind === 'record' ? type.methods.find(m=>m.primary)?.params : null);
-    if (names && names.length !== items.length) return;
-    for (const [i,sub] of items.entries()) {
-      if (sub.label && names && sub.label !== names[i]) throw new Error('Invalid positional label ' + sub.label);
-    }
-    if (method) {
-      const slots = method.parameters.map(({type,modifier})=> {
-        let current;
-        return referenceArgument(type,modifier,()=>current,v=>{current=v;},p.signal);
-      });
-      p.call(member(value,'Deconstruct',{call:true}).get(),slots,[]);
-      return slots;
-    }
+    const declared = fields(value,items.length,items);
+    if (declared) return declared;
+    const pair = p.deconstruct(value);
+    if (pair) return pair.values.length===items.length ?
+      pair.values.map((v,i)=>({get:()=>v,type:pair.types[i]})) : undefined;
     if (Array.isArray(value) && value.length !== items.length) return;
-    return items.map((sub,i)=>member(value,names?.[i] ?? sub.label ?? 'Item'+(i+1),{optional:true}));
+    return items.map((sub,i)=>member(value,sub.label ?? 'Item'+(i+1),{optional:true}));
   }
 
   function sliceOf(value,index,count) {

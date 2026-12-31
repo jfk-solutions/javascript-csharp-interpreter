@@ -18,12 +18,15 @@ export function equality(comparer, {tick,structKey,scriptType,isType,member}) {
     equals: comparer.Equals,
     keys() {
       const first = new Map();
-      return (value,insert = true) => {
+      function select(value,insert = true) {
         const key = normalize(value);
         if (first.has(key)) return first.get(key);
         if (insert) first.set(key,value);
         return value;
-      };
+      }
+      select.delete = value => first.delete(normalize(value));
+      select.clear = () => first.clear();
+      return select;
     }
   };
   if (!scriptType?.(comparer) || !isType(comparer,'IEqualityComparer'))
@@ -40,10 +43,14 @@ export function equality(comparer, {tick,structKey,scriptType,isType,member}) {
   }
   return {equals, keys() {
     const buckets = new Map();
-    return (value,insert = true) => {
+    function hashCode(value) {
       tick();
       const code = value == null ? 0 : hash(value);
       if (!Number.isInteger(code) || (code|0) !== code) throw new TypeError('Expected Int32 hash code');
+      return code;
+    }
+    function select(value,insert = true) {
+      const code = hashCode(value);
       const bucket = buckets.get(code);
       if (bucket) for (const other of bucket) if (equals(other,value)) return other;
       if (insert) {
@@ -51,6 +58,18 @@ export function equality(comparer, {tick,structKey,scriptType,isType,member}) {
         else buckets.set(code,[value]);
       }
       return value;
+    }
+    // A materialized HashSet or Dictionary can remove and then reinsert
+    // an equal key, whose new representative must retain its own value.
+    select.delete = value => {
+      const code = hashCode(value);
+      const bucket = buckets.get(code);
+      if (!bucket) return;
+      const index = bucket.findIndex(item => equals(item, value));
+      if (index >= 0) bucket.splice(index, 1);
+      if (!bucket.length) buckets.delete(code);
     };
+    select.clear = () => buckets.clear();
+    return select;
   }};
 }

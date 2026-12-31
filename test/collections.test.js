@@ -10,6 +10,155 @@ const runtime = library({ tick, isType: (value, type) => typeof value === type }
 const get = (value, key) => runtime.member(value, key).get();
 const call = (value, key, ...args) => runtime.member(value, key, {call: true}).get()(...args);
 
+test('List range insertion snapshots its own source and copies sliced storage', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Example {
+      int[] Run() {
+        var items = new List<int> { 1, 2, 3 };
+        items.InsertRange(1, items);
+        var subset = items.GetRange(1, 4);
+        items.RemoveRange(1, 4);
+        subset.Reverse(1, 3);
+        items.InsertRange(1, subset.Slice(1, 2));
+        var output = new int[6];
+        items.CopyTo(0, output, 1, 4);
+        return output;
+      }
+    }`);
+  assert.deepEqual(instance.invoke('Run'), [0, 1, 2, 3, 3, 0]);
+});
+
+test('List search overloads respect starting indices and count in both directions', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    class Example {
+      int[] Run() {
+        List<int> v = [1, 2, 3, 2, 4, 2];
+        return new[] { v.IndexOf(2, 2, 2), v.LastIndexOf(2, 4), v.LastIndexOf(2, 4, 1),
+          v.FindIndex(2, x => x == 2), v.FindIndex(3, 0, x => true),
+          v.FindLastIndex(x => x == 2), v.FindLastIndex(2, 2, x => x == 2),
+          v.FindLast(x => x > 2), v.FindLast(x => x > 10),
+          new List<int>().FindLastIndex(x => true) };
+      }
+    }`);
+  assert.deepEqual(instance.invoke('Run'), [3, 3, -1, 3, -1, 5, 1, 4, 0, -1]);
+});
+
+test('BinarySearch returns a matching index or complemented insertion point', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Descending : IComparer<int> {
+      public int Compare(int a, int b) => b - a;
+    }
+    class Example {
+      int[] Run() {
+        var descending = new Descending();
+        var v = new List<int> { 0, 2, 8, 4, 9 };
+        var words = new List<string> { "aa", "BB", "cc" };
+        v.Sort(1, 3, descending);
+        return new[] { v.BinarySearch(1, 3, 4, descending), v.BinarySearch(1, 3, 6, descending),
+          new List<int>().BinarySearch(1), words.BinarySearch("bb", StringComparer.OrdinalIgnoreCase) };
+      }
+    }`, 'Example');
+  assert.deepEqual(instance.invoke('Run'), [2, ~2, -1, 1]);
+});
+
+test('List operations enforce budgets, do not inspect unknown comparers and reject invalid ranges', async () => {
+  const source = `
+    using System;
+    using System.Collections.Generic;
+    class Example {
+      int Search(int[] values) {
+        var list = new List<int>(values);
+        return list.FindLastIndex(item => false);
+      }
+      int Invalid() {
+        var list = new List<int> { 2, 3 };
+        int failures = 0;
+        try { list.RemoveRange(1,2); } catch (ArgumentException) { failures++; }
+        try { list.FindLastIndex(0,2,n=>true); } catch (ArgumentOutOfRangeException) { failures++; }
+        try { list.InsertRange(0,null); } catch (ArgumentNullException) { failures++; }
+        try { list.GetRange(-1,1); } catch (ArgumentOutOfRangeException) { failures++; }
+        return failures * 10 + list.Count;
+      }
+    }`;
+  const instance = await new CSharpInterpreter().createAsync(source);
+  assert.equal(instance.invoke('Invalid'), 42);
+  const limited = await new CSharpInterpreter({maxSteps:150}).createAsync(source);
+  assert.throws(() => limited.invoke('Search', Array(90).fill(1)), /Step limit/);
+  const unknown = {get Compare() { assert.fail('Unexpected host comparer access'); }};
+  assert.throws(() => call(runtime.classes.List([2]), 'BinarySearch', 2, unknown), /Unsupported list comparer/);
+});
+
+test('ToHashSet projects and snapshots distinct values, including qualified calls', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    class Report {
+      string Run() {
+        string[] labels = { "A", "a", "Z" };
+        var known = labels.Select(label => label).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        labels[0] = "changed";
+        var added = Enumerable.ToHashSet<string>(new[] { "A", "B", "B" });
+        var diff = added.Except(known).ToList();
+        return known.Count + ":" + known.Contains("z") + ":" + diff.Single();
+      }
+      int Empty() => Enumerable.Empty<int>().ToHashSet().FirstOrDefault();
+    }`);
+  assert.equal(instance.invoke('Run'), '2:True:B');
+  assert.equal(instance.invoke('Empty'), 0);
+});
+
+test('materialized sets and dictionaries keep script equality after deletion and collisions', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Linq;
+    class SameParity : IEqualityComparer<int> {
+      public bool Equals(int x, int y) => x % 2 == y % 2;
+      public int GetHashCode(int x) => 0;
+    }
+    class Report {
+      int[] Run() {
+        var comparer = new SameParity();
+        var set = new[] { 1, 3, 4, 6 }.ToHashSet(comparer);
+        set.Remove(9);
+        set.Add(7);
+        var dict = new Dictionary<int, int>(comparer);
+        dict[1] = 8;
+        dict[3] = 9;
+        var result = new[] { set.Count, set.Single(n => n % 2 == 1), dict.Count, dict[5] };
+        dict.Clear();
+        dict[11] = 2;
+        return result.Concat(dict.Keys).ToArray();
+      }
+    }`, 'Report');
+  assert.deepEqual(instance.invoke('Run'), [2, 7, 1, 9, 11]);
+});
+
+test('Stack.ElementAt and SortedList.Values.CopyTo respect collection order', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Linq;
+    class Report {
+      readonly Stack<int> history = new();
+      int[] Run() {
+        var rows = new SortedList<uint, int>();
+        rows.Add(3, 6);
+        rows.Add(1, 2);
+        rows.Add(2, 4);
+        var buffer = new int[rows.Count];
+        rows.Values.CopyTo(buffer, 0);
+        foreach (var item in buffer) history.Push(item);
+        int top = history.ElementAt(0);
+        history.Pop();
+        return new[] { top, history.ElementAt(0), history.ElementAt(1) };
+      }
+    }`);
+  assert.deepEqual(instance.invoke('Run'), [6, 4, 2]);
+});
+
 test('list insertion, indexing, callbacks and materialization copy struct storage', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;

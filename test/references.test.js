@@ -2,6 +2,60 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter, createReference, isReference } from '../src/index.js';
 
+test('ref struct copies duplicate bindings without copying or reading the referenced data',()=>{
+  const instance = new CSharpInterpreter().create(`
+    ref struct Slot {
+      public ref int Value;
+      public Slot(ref int n) { Value = ref n; }
+    }
+    class App {
+      int Run() {
+        int x=1, y=2;
+        var a = new Slot(ref x);
+        var b = a;
+        a.Value++;
+        if (b.Value != 2) return -1;
+        b.Value = ref y;
+        b.Value += 5;
+        a.Value++;
+        return x * 10 + y;
+      }
+      int Empty() {
+        Slot a = default;
+        Slot b = a;
+        try { return b.Value; } catch (System.NullReferenceException) { return 7; }
+      }
+    }`,'App');
+  assert.equal(instance.invoke('Run'),37);
+  assert.equal(instance.invoke('Empty'),7);
+  instance.dispose();
+});
+
+test('readonly ref restricts reassignment, ref readonly restricts writes',()=>{
+  const instance = new CSharpInterpreter().create(`
+    ref struct Slot {
+      public readonly ref int Fixed;
+      public ref readonly int View;
+      public Slot(ref int n) { Fixed=ref n; View=ref n; }
+    }
+    class App {
+      int Run() {
+        int x=2,y=4;
+        var slot=new Slot(ref x);
+        slot.Fixed++;
+        slot.View=ref y;
+        y++;
+        return slot.Fixed*10 + slot.View;
+      }
+      void BadWrite() { int x=2; var slot=new Slot(ref x); slot.View=5; }
+      void BadRebind() { int x=2,y=3; var slot=new Slot(ref x); slot.Fixed=ref y; }
+    }`,'App');
+  assert.equal(instance.invoke('Run'),35);
+  assert.throws(()=>instance.invoke('BadWrite'),/Invalid assignment/);
+  assert.throws(()=>instance.invoke('BadRebind'),/reassignable/);
+  instance.dispose();
+});
+
 test('writable ref returns evaluate receivers once and ref conditionals select one location',()=>{
   const instance = new CSharpInterpreter().create(`
     class App {

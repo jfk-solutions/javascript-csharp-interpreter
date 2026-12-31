@@ -24,6 +24,77 @@ test('CLR string lengths, literal replacements and ordinal comparisons', () => {
   assert.equal(member(1, 'toString'), undefined);
 });
 
+test('String search distinguishes comparison enums from offsets and bounds reverse matches', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Search {
+      int[] Find() {
+        string s = "abAba";
+        return new[] {
+          s.IndexOf("AB", StringComparison.OrdinalIgnoreCase),
+          s.IndexOf("ab", 2, StringComparison.OrdinalIgnoreCase),
+          s.IndexOf("ab", 2, 1, StringComparison.OrdinalIgnoreCase),
+          s.LastIndexOf("AB", 2, StringComparison.OrdinalIgnoreCase),
+          s.LastIndexOf("AB", 3, 2, StringComparison.OrdinalIgnoreCase),
+          s.IndexOfAny(new[] {'A', 'b'}, 2, 2),
+          s.LastIndexOfAny(new[] {'a', 'b'}, 3, 2)
+        };
+      }
+    }`);
+  assert.deepEqual(script.invoke('Find'), [0,2,-1,0,2,2,3]);
+  assert.equal(method('abc', 'LastIndexOfAny')(['b'],2,1), -1);
+  assert.equal(method('', 'LastIndexOf')(''), 0);
+  assert.equal(method('', 'LastIndexOfAny')(['x']), -1);
+  assert.throws(() => method('abc', 'IndexOfAny')(['a'],2,2), RangeError);
+  assert.throws(() => method('abc', 'LastIndexOf')('x',1,3), RangeError);
+  assert.throws(() => method('abc', 'IndexOfAny')(['ab']), TypeError);
+});
+
+test('String.Split handles count, overlapping separators and trimmed empty fields', () => {
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Fields {
+      string[] Keep(int n) => "a;;b;c".Split(';', n);
+      string[] Trim() => " ::a::  --b::c  ".Split(new[]{"::","--"}, 2,
+          StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+      string[] Overlap() => "a::b".Split(new string[]{":","::"}, StringSplitOptions.None);
+      string[] Chars() => "a,b;c".Split(',', ';');
+    }`);
+  assert.deepEqual(script.invoke('Keep',0), []);
+  assert.deepEqual(script.invoke('Keep',1), ['a;;b;c']);
+  assert.deepEqual(script.invoke('Keep',2), ['a',';b;c']);
+  assert.deepEqual(script.invoke('Trim'), ['a','b::c']);
+  assert.deepEqual(script.invoke('Overlap'), ['a','','b']);
+  assert.deepEqual(script.invoke('Chars'), ['a','b','c']);
+});
+
+test('String slicing, comparison, line endings and composite formatting support CLR overloads', () => {
+  const script = new CSharpInterpreter({environment:{platform:'Win32NT'}}).create(`
+    using System;
+    class Text {
+      string[] Render() => new[] {
+        new string("abcd".ToCharArray(),1,2),
+        string.Join("/", new[]{"a","b","c","d"},1,2),
+        string.Format("{{{0 , -5 :D2}}}", 3),
+        "a\\nb".ReplaceLineEndings(),
+        "aA".Replace("a", "!", true, null)
+      };
+      bool Invalid() {
+        try { string.Format("{1}", 0); return false; }
+        catch (FormatException) { return true; }
+      }
+    }`);
+  assert.deepEqual(script.invoke('Render'), ['bc','b/c','{03   }','a\r\nb','!!']);
+  assert.equal(script.invoke('Invalid'), true);
+  assert.equal(globals.String.Compare('abc',1,'BC',0,8,true), 0);
+  assert.equal(globals.String.CompareOrdinal('abc',1,'bc',0,8), 0);
+  assert.equal(globals.String.Copy(method('abc','Clone')()), 'abc');
+  assert.equal(method('a\r\nb\u0085c\u2029d','ReplaceLineEndings')('$&'), 'a$&b$&c$&d');
+  assert.throws(() => method('\n\n','ReplaceLineEndings')('x'.repeat(524289)), RangeError);
+  assert.throws(() => globals.String.Join(',', ['a'],1,1), RangeError);
+  assert.throws(() => globals.String.Format('{0}}',1), err => err.value.Name === 'FormatException');
+});
+
 test('CLR numeric rounding, parsing, byte order and overflow', () => {
   const { Convert, Math, BitConverter, uint, char, bool } = globals;
   assert.equal(Math.Round(1.125, 2), 1.12);
@@ -36,6 +107,50 @@ test('CLR numeric rounding, parsing, byte order and overflow', () => {
   assert.throws(() => uint.Parse('1a'), e => e.value.Name === 'FormatException');
   assert.equal(format(254,'X4'),'00FE');
   assert.equal(format(1600.5,'n2'),'1,600.50');
+});
+
+test('Convert hex round trips byte arrays, slices and UTF-8 input', () => {
+  const { Convert } = globals;
+  const bytes = Uint8Array.from({length:256},(_,i)=>i);
+  const text = Convert.ToHexString(bytes);
+  assert.equal(text.length,512);
+  assert.equal(text.slice(0,8),'00010203');
+  assert.equal(Convert.ToHexStringLower(bytes,252,4),'fcfdfeff');
+  assert.equal(Convert.ToHexString(bytes,256,0),'');
+  assert.deepEqual(Convert.FromHexString(text),[...bytes]);
+  assert.deepEqual(Convert.FromHexString(''),[]);
+  assert.deepEqual(Convert.FromHexString(new Uint8Array([48,102,70,97])),[15,250]);
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Hex {
+      string Slice() => Convert.ToHexString(new byte[] { 0, 10, 255, 34 }, 1, 2);
+      string Lower() => Convert.ToHexStringLower(Convert.FromHexString("Ce09"u8));
+      int Read() => BitConverter.ToUInt16(Convert.FromHexString("CDab"), 0);
+      bool Invalid(string text) {
+        try { Convert.FromHexString(text); return false; }
+        catch (FormatException) { return true; }
+      }
+    }`);
+  assert.equal(script.invoke('Slice'),'0AFF');
+  assert.equal(script.invoke('Lower'),'ce09');
+  assert.equal(script.invoke('Read'),0xabcd);
+  for (const invalid of ['A','0x','-1',' A','AB\nC','ＦＦ']) assert.equal(script.invoke('Invalid',invalid),true);
+});
+
+test('Convert hex reports range, null, size and execution limits', () => {
+  const { Convert } = globals;
+  for (const [offset,length,param] of [[-1,1,'offset'],[0,-1,'length'],[2,0,'offset'],[1,1,'offset']])
+    assert.throws(()=>Convert.ToHexString([0],offset,length),
+      error=>error.value.Name === 'ArgumentOutOfRangeException' && error.value.ParamName === param);
+  assert.throws(()=>Convert.ToHexString(null),error=>error.value.Name === 'ArgumentNullException');
+  assert.throws(()=>Convert.FromHexString(null),error=>error.value.Name === 'ArgumentNullException');
+  assert.throws(()=>Convert.ToHexString([256]),/Expected a byte/);
+  assert.throws(()=>Convert.ToHexStringLower(new Uint8Array(524289)),/String limit/);
+  assert.throws(()=>Convert.FromHexString('00'.repeat(524289)),/String limit/);
+  const script = new CSharpInterpreter({maxSteps:50}).create(`
+    class C { byte[] Decode(string value) => Convert.FromHexString(value); }
+  `);
+  assert.throws(()=>script.invoke('Decode','0F'.repeat(100)),/Step limit/);
 });
 
 test('CLR clocks interoperate with host dates and preserve UTC through arithmetic', () => {
@@ -259,6 +374,24 @@ test('Calendar methods cooperate with optional globalization metadata', async ()
       }
     }`);
   assert.equal(script.invoke('Run'), true);
+});
+
+test('SuppressFinalize validates its argument without executing a destructor',()=>{
+  const app = new CSharpInterpreter().create(`
+    using System;
+    class Example {
+      int calls;
+      ~Example() { calls++; }
+      int Run() {
+        GC.SuppressFinalize(this);
+        GC.SuppressFinalize(this);
+        try { GC.SuppressFinalize(null); }
+        catch (ArgumentNullException ex) { return calls + (ex.ParamName=="obj" ? 7 : 0); }
+        return -1;
+      }
+    }`);
+  assert.equal(app.invoke('Run'),7);
+  app.dispose();
 });
 
 const environmentSource = `

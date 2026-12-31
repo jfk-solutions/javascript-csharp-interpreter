@@ -1,5 +1,6 @@
 import { Thrown } from './errors.js';
 import { simple } from './types.js';
+import { preserveTask, taskValue } from './tasks.js';
 
 // Only branches that can suspend require a continuation. Ordinary subtrees
 // still use the synchronous evaluator (including its access checks).
@@ -9,7 +10,7 @@ function asynchronous(node) {
   if (!node || typeof node !== 'object') return false;
   if (!suspends.has(node)) {
     const nested = node.kind === 'lambda' || node.kind === 'function' || node.kind === 'literal';
-    suspends.set(node, !nested && (node.awaited || node.kind === 'yield' || node.op === 'await' || Object.values(node).some(asynchronous)));
+    suspends.set(node, !nested && (node.cooperative || node.awaited || node.kind === 'yield' || node.op === 'await' || Object.values(node).some(asynchronous)));
   }
   return suspends.get(node);
 }
@@ -48,7 +49,7 @@ export function asyncBody(p, body, locals) {
   }
 
   function* awaitValue(value,context = {}) {
-    if (value instanceof Promise) return yield value;
+    if (value instanceof Promise) return taskValue(yield value);
     const getAwaiter = p.member(value,'GetAwaiter',{call:true,optional:true})?.get();
     if (typeof getAwaiter !== 'function') throw new TypeError('Expected task or awaitable');
     const awaiter = getAwaiter();
@@ -190,7 +191,9 @@ export function asyncBody(p, body, locals) {
         Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints});
         context.type = typeof callee.result === 'function' ? callee.result(hints,node.types) : callee.result;
         context.types = node.types;
-        return p.call(fn,args,node.args.map(arg=>arg.argName),context);
+        context.cooperative = node.cooperative;
+        const result = p.call(fn,args,node.args.map(arg=>arg.argName),context);
+        return node.cooperative && p.suspended(result) ? yield result : result;
       }
       case 'new': case 'with': {
         if (node.arg) reduced.arg = yield* snapshot(node.arg);
@@ -288,7 +291,13 @@ export function asyncBody(p, body, locals) {
     switch (node.kind) {
       case 'block': return yield* block(node.items,scope(frame));
       case 'label': return yield* execute(node.body,frame);
-      case 'declarations': return yield* block(node.items,frame);
+      case 'declarations': {
+        if (!node.deconstruction) return yield* block(node.items,frame);
+        const {outputs,commit} = p.prepareDeconstruction(node,frame);
+        for (const item of outputs) yield* execute(item,frame);
+        commit();
+        break;
+      }
       case 'var': {
         const hint = {};
         const value = yield* expression(node.init,frame,node.type,hint);
@@ -450,7 +459,9 @@ export function asyncBody(p, body, locals) {
       });
     }});
   }
-  const task = drive(execute(body,locals)).then(step => step.value?.value);
+  const nested = ['Task','ValueTask'].includes(simple(taskResult(locals.result)));
+  const task = drive(execute(body,locals)).then(step =>
+    nested ? preserveTask(step.value?.value) : step.value?.value);
   task.catch(() => {});
   return task;
 }
