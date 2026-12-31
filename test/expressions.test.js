@@ -37,6 +37,52 @@ test('checked and unchecked expressions enforce explicit numeric bounds',()=>{
   assert.equal(run('int x=2147483647; try { return checked(x+1); } catch (OverflowException) { return 7; }'),7);
 });
 
+test('checked and unchecked casts select distinct user-defined conversions',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class Reading {
+      public int Value;
+      public static explicit operator byte(Reading r) => unchecked((byte)r.Value);
+      public static explicit operator checked byte(Reading r) => checked((byte)r.Value);
+    }
+    class Demo {
+      int Run() {
+        var r = new Reading { Value = 258 };
+        int regular = (byte)r;
+        checked {
+          int nested = unchecked((byte)r);
+          try { return (byte)r; }
+          catch (OverflowException) { return regular + nested; }
+        }
+      }
+    }
+  `,'Demo');
+  assert.equal(instance.invoke('Run'),4);
+});
+
+test('target conversion overloads distinguish compact source values and honor checked fallback',()=>{
+  const instance = new CSharpInterpreter().create(`
+    class Token {
+      public int Id;
+      public static explicit operator Token(int n) => new Token { Id = 1 };
+      public static explicit operator Token(long n) => new Token { Id = 2 };
+      public static explicit operator checked Token(long n) => new Token { Id = 3 };
+    }
+    class Demo {
+      int Run() {
+        int narrow = 1;
+        long wide = 1;
+        object boxed = wide;
+        if (boxed as Token != null) return -1;
+        Token a = checked((Token)narrow);
+        Token b = unchecked((Token)wide);
+        Token c = checked((Token)wide);
+        return 100 * a.Id + 10 * b.Id + c.Id;
+      }
+    }
+  `,'Demo');
+  assert.equal(instance.invoke('Run'),123);
+});
+
 test('failed compound patterns discard provisional bindings',()=>{
   assert.equal(run('if ([2,3] is [var x, 0]) return 0; return x;', {globals:{x:5}}),5);
   assert.equal(run('int i=0; while (++i is int n && n < 3) {} return i;'),3);

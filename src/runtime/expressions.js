@@ -352,8 +352,11 @@ export function expressions(p) {
         context.type = node.name;
         context.constant = source.constant;
         if (simple(node.name) === 'object') context.boxedType = source.boxedType ?? source.type;
-        return node.soft ? (isType(value,node.name,source.boxedType ?? source.type) ? value : null) :
-          convert(checked(value,node.name,locals),node.name,'explicit');
+        // "as" tests compatibility without invoking a conversion operator.
+        // Explicit operators are selected by the operand's declared type,
+        // including small long/ulong values stored as JavaScript numbers.
+        if (node.soft) return isType(value,node.name,source.boxedType ?? source.type) ? value : null;
+        return convert(checked(value,node.name,locals),node.name,'explicit',locals.checked,source.type);
       }
       case 'default':
         context.type = node.name || expectedType;
@@ -415,7 +418,9 @@ export function expressions(p) {
           return ref.event(node.op,run(node.right));
         if (node.op === '=') {
           const hint = {};
-          const result = write(ref,evaluate(node.right,locals,ref.type,hint));
+          const value = evaluate(node.right,locals,ref.type,hint);
+          const apply = p.userConversion?.(value,ref.type,'implicit',false,hint.type);
+          const result = write(ref,apply ? apply() : value);
           context.type = ref.type ?? hint.type;
           if (['object','dynamic'].includes(simple(ref.type)))
             context.boxedType = ref.boxedType = hint.boxedType ?? hint.type;

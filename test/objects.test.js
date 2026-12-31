@@ -4,6 +4,26 @@ import { CSharpInterpreter } from '../src/index.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
 
+test('implicit conversions preserve small unsigned inputs across storage and returns',()=>{
+  assert.equal(run(`
+    class Code {
+      public int Id;
+      public static implicit operator Code(uint n) => new Code { Id = 1 };
+      public static implicit operator Code(int n) => new Code { Id = 2 };
+    }
+    class Test {
+      Code field = 1U;
+      Code Make() => 3U;
+      public int Run() {
+        int Read(Code c, Code d) => c.Id + d.Id;
+        Code local = 2U;
+        Code assigned = 0;
+        assigned = 4U;
+        return field.Id + local.Id + assigned.Id + Make().Id + Read(d:5, c:1U);
+      }
+    }`),7);
+});
+
 test('synchronous bodies can use await as an identifier, including nested lambdas and interpolation', () => {
   assert.equal(run(`
     class Test {

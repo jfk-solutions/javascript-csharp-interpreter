@@ -239,5 +239,20 @@
     "RoundZero": "-1.9",
     "Scientific": "1.234567890123E-006",
     "TinyText": "0.0000000000000000000000000001"
+  },
+  "UserConversions": {
+    "ArgumentConversion": "13",
+    "CheckedCast": "11",
+    "CheckedOverflow": "throws OverflowException",
+    "ExactMatchWins": "int",
+    "ExplicitCast": "10",
+    "FieldAssignment": "14",
+    "FieldInitializer": "18",
+    "LiftedExplicitNull": "True",
+    "LiftedImplicit": "17",
+    "LocalAssignment": "12",
+    "LocalInitializer": "16",
+    "ReturnConversion": "15",
+    "SpecificTargetWins": "code 11"
   }
 }

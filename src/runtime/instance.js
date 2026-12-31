@@ -12,6 +12,7 @@ import { statements } from './statements.js';
 import { simple, defaultValue, convert, primitiveMatch, typeArguments } from './types.js';
 import { blocked, own, read, scope, cell, declare, hostReference, select, bind } from './bindings.js';
 
+import {scriptConversions} from './conversions.js';
 export function instantiate(unit,className,options,extra) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
   const {root,lookupType:definition,namespace,namespaceMember,nested,declaring,expand,imports,fullName} = names(unit);
@@ -85,13 +86,20 @@ export function instantiate(unit,className,options,extra) {
   const hostTypes = {get:value=>runtimeTypes.get(value) ?? options.hostTypes.get(value)};
   isType.hostTypes = hostTypes;
   isType.hostConversions = options.hostConversions;
+  isType.lookupType = lookupType;
+  const userConversion = isType.userConversion = scriptConversions(unit.classes,objects,lookupType,isType,
+    (owner,method,value,sourceType)=>{
+      const args = [value];
+      Object.defineProperty(args,Symbol.for('csharp.hints'),{value:[{type:sourceType}]});
+      return invoke(staticObject(owner),[method],args);
+    });
   const execution = {tick,run,resume,capture,running:()=>depth>0,signal:lifetime.signal};
   const clr = library({...execution,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,
     tag:(value,...types)=>runtimeTypes.set(value,types),
     defaultValue,staticObject,currentMethod:()=>currentMethod,
     scriptType:value=>objects.get(value)?.chain[0]},extra);
-  function coerce(value,type,mode = 'implicit') {
+  function coerce(value,type,mode = 'implicit',checked=false,sourceType) {
     if (type && !['var','object','dynamic','System.Object'].includes(type)) {
       const converter = options.hostConversions.get(value);
       if (converter) {
@@ -99,14 +107,19 @@ export function instantiate(unit,className,options,extra) {
         if (result !== undefined) return convert(result,type);
       }
     }
-    return clr.convert(value,type) ?? convert(value,type);
+    const apply = userConversion?.(value,type,mode,checked,sourceType);
+    return apply ? apply() : clr.convert(value,type) ?? convert(value,type);
   }
-  function local(frame,key,value,type,constant) {
-    const initial = options.hostConversions.get(value) || simple(type) === 'decimal'
-      ? coerce(value,type) : clr.convert(value,type) ?? value;
-    return declare(frame,key,initial,type,constant,coerce);
+  function local(frame,key,value,type,constant,elementType,sourceType) {
+    if (elementType && userConversion) value = value.map((v,i)=>implicit(v,elementType,sourceType?.[i]));
+    return declare(frame,key,implicit(value,type,elementType ? undefined : sourceType),type,constant,coerce);
   }
-  const p = {...execution,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,
+  function implicit(value,type,sourceType,local=true) {
+    if (options.hostConversions.get(value) || simple(type) === 'decimal') return coerce(value,type,'implicit',false,sourceType);
+    const apply = userConversion?.(value,type,'implicit',false,sourceType);
+    return apply ? apply() : local ? clr.convert(value,type) ?? value : value;
+  }
+  const p = {...execution,scope,invokeBody,declare:local,reference,member,construct,convert:coerce,isType,lookupType,userConversion,callback,
     defaultValue,format:clr.format,clone,call,operator,statement:(...args)=>statement(...args)};
   p.scriptType = value=>objects.get(value)?.chain[0];
   p.describe = (type,owner)=>clr.describe(type,owner);
@@ -119,9 +132,8 @@ export function instantiate(unit,className,options,extra) {
     if (!body) throw new Error('Missing method implementation');
     if (body.async) return asyncBody(p,body,locals);
     if (body.iterator) return iteratorBody(p,body,locals);
-    const result = statement(body,locals)?.value;
-    return options.hostConversions.get(result) || simple(locals.result) === 'decimal'
-      ? coerce(result,locals.result) : result;
+    const result = statement(body,locals);
+    return implicit(result?.value,locals.result,result?.type,false);
   }
   function invokeBody(body,locals) {
     return run(()=>bodyValue(body,locals));
@@ -161,14 +173,17 @@ export function instantiate(unit,className,options,extra) {
       }
     }
   }
+  function callback(dispatch,arity) {
+    const fn = (...args)=>dispatch(args);
+    if (arity!=null) Object.defineProperty(fn,'length',{value:arity});
+    callbacks.set(fn,dispatch);
+    return fn;
+  }
   function methodGroup(info,key,methods) {
     if (!info.methods.has(key)) {
       const dispatch = (args,names,context)=>invoke(info.receiver,methods,args,names,context);
-      const fn = (...args)=>dispatch(args);
       const arity = methods[0].params.length;
-      if (methods.every(m=>m.params.length === arity)) Object.defineProperty(fn,'length',{value:arity});
-      callbacks.set(fn,dispatch);
-      info.methods.set(key,fn);
+      info.methods.set(key,callback(dispatch,methods.every(m=>m.params.length === arity) ? arity : undefined));
     }
     return read(info.methods.get(key));
   }
@@ -185,7 +200,7 @@ export function instantiate(unit,className,options,extra) {
           const frame = scope(null,info.receiver);
           if (field.params) declare(frame,field.params[0],index);
           if (body === field.set || body === field.add || body === field.remove)
-            declare(frame,'value',value,field.type);
+            local(frame,'value',value,field.type);
           frame.result = field.type;
           frame.bindings.set('field',storage);
           return invokeBody(body,frame);
@@ -319,8 +334,12 @@ export function instantiate(unit,className,options,extra) {
       ctor = selection.method;
     } else if (args.length) throw new Error('Wrong constructor argument count');
     if (fields) for (const f of cls.fields) {
-      if (!!f.static === info.static && !f.get && f.init)
-        info.fields.get(f).set(evaluate(f.init,frame,f.type));
+      if (!!f.static === info.static && !f.get && f.init) {
+        const hint = {};
+        const value = evaluate(f.init,frame,f.type,hint);
+        const apply = userConversion?.(value,f.type,'implicit',false,hint.type);
+        info.fields.get(f).set(apply ? apply() : value);
+      }
     }
     const init = ctor?.initializer;
     const baseArgs = init?.args.map(n=>evaluate(n,frame)) ?? [];

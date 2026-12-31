@@ -7,6 +7,73 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('implicit source operators run only for selected arguments and never for rejected overloads', t=>{
+  const script = create(`
+    class Amount {
+      public static int Calls;
+      public static implicit operator int(Amount value) { Calls++; return 7; }
+      public static implicit operator string(Amount value) { Calls++; return "seven"; }
+    }
+    int Read(object value) => -1;
+    int Read(int value) => value;
+    int Exact(int value) => -1;
+    int Exact(Amount value) => 0;
+    int Choose(int value) => 1;
+    int Choose(string value) => 2;
+    int Count() => Amount.Calls;
+    int Ambiguous() => Choose(new Amount());
+    int Identity() => Exact(new Amount());
+    int Selected() => Read(new Amount());
+    int Sum(params int[] values) => values[0] + values[1];
+    int Expanded() => Sum(new Amount(),new Amount());
+  `);
+  t.after(()=>script.dispose());
+  assert.throws(()=>script.invoke('Ambiguous'),/Ambiguous/);
+  assert.equal(script.invoke('Identity'),0);
+  assert.equal(script.invoke('Count'),0);
+  assert.equal(script.invoke('Selected'),7);
+  assert.equal(script.invoke('Count'),1);
+  assert.equal(script.invoke('Expanded'),14);
+  assert.equal(script.invoke('Count'),3);
+});
+
+test('destination operators distinguish implicit and explicit conversions during overload selection', t=>{
+  const script = create(`
+    class Token {
+      public int Number;
+      public static implicit operator Token(int n) => new Token { Number = n };
+      public static explicit operator Token(string n) => new Token { Number = n.Length };
+    }
+    int Take(Token value) => value.Number;
+    int Take(object value) => -1;
+    int Implicit() => Take(17);
+    int ExplicitOnly() => Take("abc");
+    int Cast() => Take((Token)"abc");
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Implicit'),17);
+  assert.equal(script.invoke('ExplicitOnly'),-1);
+  assert.equal(script.invoke('Cast'),3);
+});
+
+test('named and expanded arguments retain the source type used to choose a conversion', t=>{
+  const script = create(`
+    class Token {
+      public int Number;
+      public static implicit operator Token(int n) => new Token { Number = 1 };
+      public static implicit operator Token(uint n) => new Token { Number = 2 };
+      public static implicit operator Token(float n) => new Token { Number = 3 };
+    }
+    int Read(Token first,Token second) => first.Number * 10 + second.Number;
+    int Pack(params Token[] items) => Read(items[0],items[1]);
+    int Named() => Read(second:1,first:1U);
+    int Expanded() => Pack(1.25f,1U);
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Named'),21);
+  assert.equal(script.invoke('Expanded'),32);
+});
+
 test('decimal overloads preserve exact values and never accept implicit binary fractions', t => {
   const script = create(`
     string Kind(System.Decimal amount) => "M";

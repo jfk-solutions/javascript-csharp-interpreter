@@ -203,6 +203,8 @@ try {
 
 The [C# 15 fixture suite](test/syntax) checks parser acceptance and selected syntax tree structures. Run `npm run test:syntax` with the .NET 11 SDK to check the same inputs with Roslyn. The 22 valid fixtures exercise 247 of 250 concrete Roslyn node classes, including structured comments and directives. The other three appear in the malformed fixture. This inventory measures the diversity of the inputs. It cannot establish full grammar or execution compatibility.
 
+Script types can declare implicit and explicit conversion operators, including checked explicit conversions. Overload selection checks applicability before invoking an operator. Complex chains of standard and user-defined conversions have partial support.
+
 Closed script types such as `Box<int>` and `Box<string>` have separate static storage. Generic methods support explicit arguments and inference from common primitive, array and constructed types.
 
 The same syntax command checks a separate [contextual keyword matrix](test/syntax/contextual.json) with both parsers. It places 49 identifiers in 14 positions, including pattern variables, method calls and local declarations. The matrix uses the `@` prefix where the surrounding grammar requires an escaped identifier.
@@ -245,7 +247,7 @@ Core types also include `Version` and `Uri`. URI parsing uses the JavaScript URL
 
 ### Compatibility limits
 
-- Signed and unsigned 64-bit integer operations use exact integer arithmetic. Values inside the JavaScript safe integer range use `number`. Wider integers use `bigint`, including in host callbacks and literal syntax nodes. Supply a `bigint` for wide inputs because rounding that has already occurred in a JavaScript number cannot be undone. Native `JSON.stringify` requires a replacer for `bigint`. The interpreter's JSON module can write these values directly. Binary floating-point arithmetic use JavaScript numbers.
+- Signed and unsigned 64-bit integer operations use exact integer arithmetic. Values inside the JavaScript safe integer range use `number`. Wider integers use `bigint`, including in host callbacks and literal syntax nodes. Supply a `bigint` for wide inputs because rounding that has already occurred in a JavaScript number cannot be undone. Native `JSON.stringify` requires a replacer for `bigint`. The interpreter's JSON module can write these values directly. Binary floating-point arithmetic uses JavaScript numbers.
 - Type checks, generic binding, overload resolution and metadata are incomplete. Attributes do not load assemblies. Unsafe pointer operations are rejected at execution.
 - LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
 - The package supplies no filesystem, `System.IO.Path`, socket or process access. An application must explicitly register any external service it wants to expose.
@@ -258,7 +260,7 @@ The parser limits input to 1,000,000 characters, 100,000 tokens and 128 tracked 
 
 ## Development
 
-Run `npm run test:parity` with the .NET 11 SDK to compare the [integer fixtures](test/parity) with the compiled C# reference results. The verifier only compiles this repository's test cases. The ordinary `npm test` suite checks the interpreter against the committed reference output without requiring an SDK.
+Run `npm run test:parity` with the .NET 11 SDK to compare the [integer, decimal and user-defined conversion fixtures](test/parity) with the compiled C# reference results. The verifier only compiles this repository's test cases. The ordinary `npm test` suite checks the interpreter against the committed reference output without requiring an SDK.
 
 - Add grammar rules under [src/language](src/language) and connect them in [src/parser.js](src/parser.js). Test malformed input alongside valid syntax.
 - Implement evaluation under [src/runtime](src/runtime). Preserve access checks, budgets and disposal when adding execution paths.

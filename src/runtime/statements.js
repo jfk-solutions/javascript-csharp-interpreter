@@ -20,8 +20,8 @@ export function statements(p) {
     }
   }
 
-  function bind(node, value, locals) {
-    if (!node.names) return declare(locals,node.name,value,node.type,node.constant);
+  function bind(node, value, locals, sourceType) {
+    if (!node.names) return declare(locals,node.name,value,node.type,node.constant,undefined,sourceType);
     if (!Array.isArray(value) || value.length !== node.names.length)
       throw new TypeError('Expected tuple with ' + node.names.length + ' elements');
     node.names.forEach(({type,name},i) => {
@@ -30,12 +30,14 @@ export function statements(p) {
   }
 
   function localFunction(node, locals) {
-    declare(locals,node.name,(...args) => {
+    const fn = p.callback((args,names,context) => {
       const frame = scope(locals);
       frame.result = node.result;
-      bindParameters(frame,select([node],args,undefined,isType),evaluate);
+      if (context) context.type = node.result;
+      bindParameters(frame,select([node],args,names,isType,p.scriptType),evaluate,declare);
       return invokeBody(node.body,frame);
-    });
+    },node.parameters.length);
+    declare(locals,node.name,fn);
   }
 
   function acquire(node, locals, resources) {
@@ -239,7 +241,7 @@ export function statements(p) {
         const hint = {};
         const value = node.init ? evaluate(node.init,locals,node.type,hint) : defaultValue(node.type);
         const type = node.type === 'var' && hint.type ? hint.type : node.type;
-        const cell = bind(type === node.type ? node : {...node,type},value,locals);
+        const cell = bind(type === node.type ? node : {...node,type},value,locals,hint.type);
         if (cell && ['object','dynamic'].includes(simple(type))) cell.boxedType = hint.boxedType ?? hint.type;
         break;
       }
@@ -247,8 +249,11 @@ export function statements(p) {
       case 'expressions':
         for (const item of node.items) evaluate(item,locals,undefined,{discard:true});
         break;
-      case 'return':
-        return {value:node.expr ? evaluate(node.expr,locals,locals.result) : undefined};
+      case 'return': {
+        const hint = {};
+        const value = node.expr ? evaluate(node.expr,locals,locals.result,hint) : undefined;
+        return {value,type:hint.type};
+      }
       case 'if': {
         const branch = evaluate(node.test,locals) ? node.yes : node.no;
         return branch ? yield* execute(branch,locals) : undefined;

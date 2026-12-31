@@ -116,8 +116,20 @@ function conversion(value,source,target,isType,hint) {
   if (type === 'string' && source === 'char') return;
   if (isType(value,target)) return 1;
   if (type === 'string' || type === 'bool' || type === 'DateTime' || type.endsWith('[]')) return;
+  // A concrete script conversion target must not fall through as an erased
+  // alias. An explicit-only operator is inapplicable at an ordinary call.
+  const destination = isType.userConversion && isType.lookupType?.(target);
+  if (destination?.methods) {
+    const convertsToTarget = m=>/^(?:implicit|explicit) operator /.test(m.name) && bindingType(m.result) === type;
+    if (destination.methods.some(convertsToTarget) ||
+        isType.lookupType(declared ?? source)?.methods?.some(convertsToTarget)) return;
+  }
   // Erased type parameters, delegates, enum constants and host-defined aliases.
   return 2;
+}
+
+function elementType(type) {
+  return type.endsWith('[]') ? type.slice(0,-2) : type.match(/<(.+)>$/)?.[1] ?? 'object';
 }
 
 function candidate(method,args,names,isType,scriptType) {
@@ -126,7 +138,7 @@ function candidate(method,args,names,isType,scriptType) {
   const rest = params[last]?.modifier === 'params';
   if (!rest && args.length > params.length) return;
   const values = [], supplied = new Set(), conversions = [];
-  let displaced = false, expanded = false;
+  let displaced = false, expanded = false, sourceTypes;
   for (let i=0;i<args.length;i++) {
     const value = args[i], name = names?.[i], hint = args[hintsTag]?.[i];
     if (displaced && !name) return;
@@ -147,14 +159,25 @@ function candidate(method,args,names,isType,scriptType) {
         if (name) return;
         if (!expanded) values[last] = [];
         expanded = true;
-        target = target.endsWith('[]') ? target.slice(0,-2) : target.match(/<(.+)>$/)?.[1] ?? 'object';
+        target = elementType(target);
       }
     }
     const source = argumentType(value,hint,scriptType,isType);
     if (method.generic?.includes(target) && source) target = source;
     if (byRef && source && source !== bindingType(target)) return;
-    const rank = byRef ? 0 : conversion(value,source,target,isType,hint);
-    if (rank == null) return;
+    let rank = byRef ? 0 : conversion(value,source,target,isType,hint);
+    if (rank == null) {
+      // Probe applicability only. The selected method's local bindings run
+      // conversions, so rejected or ambiguous calls cannot trigger user code.
+      const sourceType = hint?.type ?? source;
+      if (!isType.userConversion?.(value,target,'implicit',false,sourceType)) return;
+      // Preserve source types across argument reordering and params packing.
+      // A JS number alone cannot distinguish e.g. 1U from 1.
+      sourceTypes ??= [];
+      if (expanded) (sourceTypes[last] ??= [])[values[last].length] = sourceType;
+      else sourceTypes[index] = sourceType;
+      rank = 2;
+    }
     const type = bindingType(target);
     conversions.push({rank,type,nullable:target.endsWith('?') && widening.has(type),implicitIn:readOnly && !mode});
     let bound = value;
@@ -175,7 +198,7 @@ function candidate(method,args,names,isType,scriptType) {
     supplied.add(last);
   }
   if (params.some((p,i)=>!supplied.has(i) && !p.init)) return;
-  return {method,values,supplied,conversions,expanded,defaults:supplied.size < params.length};
+  return {method,values,supplied,conversions,expanded,sourceTypes,defaults:supplied.size < params.length};
 }
 
 // Compare each argument independently. A better conversion on one argument
@@ -222,7 +245,8 @@ export function bind(locals,selection,evaluate,define = declare) {
     if (isReference(value)) {
       locals.bindings.set(name,{type,get:value.get,set:readonly || modifier === 'in' ? undefined : value.set});
     } else {
-      const ref = define(locals,name,value,type);
+      const element = selection.expanded && modifier === 'params' && define !== declare ? elementType(type) : undefined;
+      const ref = define(locals,name,value,type,false,element,selection.sourceTypes?.[i]);
       if (readonly || modifier === 'in') delete ref.set;
     }
   });
