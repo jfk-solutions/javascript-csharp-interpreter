@@ -46,6 +46,7 @@ export function immutable(context) {
     const type = keyType && valueType && 'ImmutableDictionary<'+keyType+','+valueType+'>';
     if (type) context.tag?.(result,type,'ImmutableDictionary');
     tables.set(result, {table, comparer, keyType, valueType, type});
+    generic.registerImmutable(result,table,[keyType,valueType]);
     return result;
   }
 

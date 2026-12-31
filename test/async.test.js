@@ -107,6 +107,82 @@ test('deferred iterators use their producing entry on every yield and early disp
   } finally { session.dispose(); }
 });
 
+test('awaited arguments and extension receivers preserve caller text without requiring diagnostics',async()=>{
+  const source = `using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+static class Extensions {
+  public static string Describe(this int value, int other,
+    [CallerArgumentExpression("value")] string first = "",
+    [CallerArgumentExpression("other")] string second = "",
+    [CallerMemberName] string member = "",
+    [CallerLineNumber] int line = -1)
+    => first + "|" + second + "|" + member + "|" + line;
+}
+class Stamp {
+  public string Text;
+  public Stamp(int value,
+    [CallerArgumentExpression("value")] string expr = "",
+    [CallerMemberName] string member = "",
+    [CallerLineNumber] int line = -1)
+    { Text = expr + "|" + member + "|" + line; }
+  public Stamp(ref int prior, int value,
+    [CallerArgumentExpression("prior")] string left = "",
+    [CallerArgumentExpression("value")] string right = "",
+    [CallerMemberName] string member = "",
+    [CallerLineNumber] int line = -1)
+    { prior += value; Text = left + "|" + right + "|" + member + "|" + line; }
+}
+class C {
+  async Task<int> Read(int n) { await Task.Yield(); return n; }
+  string Log(int value,
+    [CallerArgumentExpression("value")] string expr = "",
+    [CallerMemberName] string member = "",
+    [CallerFilePath] string file = "",
+    [CallerLineNumber] int line = -1)
+    => expr + "|" + member + "|" + file + "|" + line;
+  public async Task<string> Probe() {
+    return Log(value: await Read(/* keep */ 1) + 2);
+  }
+  public async Task<string> Receiver() {
+    return (await Read(1)).Describe(other: await Read(2) + 3);
+  }
+  public async Task<string> Create() {
+    var stamp = new Stamp(await Read(4));
+    int n = 1;
+    var second = new Stamp(ref n, await Read(5));
+    return stamp.Text + "/" + second.Text + "/" + n;
+  }
+}`;
+  const script = await new CSharpInterpreter().createAsync([{path:'scripts/flow.cs',source}],'C');
+  try {
+    const [call,receiver,constructor] = await Promise.all([
+      script.invoke('Probe'),script.invoke('Receiver'),script.invoke('Create')
+    ]);
+    assert.equal(call,'await Read(/* keep */ 1) + 2|Probe|scripts/flow.cs|34');
+    assert.equal(receiver,'await Read(1)|await Read(2) + 3|Receiver|37');
+    assert.equal(constructor,'await Read(4)|Create|40/n|await Read(5)|Create|42/6');
+  } finally { script.dispose(); }
+});
+
+test('awaited index arguments retain source metadata and an explicit caller value wins',async()=>{
+  const script = await new CSharpInterpreter({diagnostics:true}).createAsync(`
+    using System.Runtime.CompilerServices;
+    using System.Threading.Tasks;
+    class C {
+      string this[int x, [CallerArgumentExpression("x")] string expr = "",
+        [CallerFilePath] string file = "", [CallerLineNumber] int line = 0]
+        => expr + "|" + file + "|" + line;
+      async Task<int> Value() { await Task.Yield(); return 2; }
+      async Task<string> Probe() {
+#line 71 "generated.cs"
+        var a = this[await Value() + 1];
+        var b = this[await Value(), "explicit"];
+        return a + "/" + b;
+      }
+    }`);
+  assert.equal(await script.invoke('Probe'),'await Value() + 1|generated.cs|71/explicit|generated.cs|72');
+});
+
 test('async starts synchronously, preserves operand order, and resumes with host results', async () => {
   const calls = [];
   let release;

@@ -500,6 +500,8 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (context.index && info) {
       // Only the literal accessor name is looked up. Its arguments are data.
       const indices = context.indices ?? [key];
+      if (!context.indices && context.callerLocation)
+        Object.defineProperty(indices,Symbol.for('csharp.caller'),{value:context.callerLocation});
       if (!context.indices && context.indexHint)
         Object.defineProperty(indices,Symbol.for('csharp.hints'),{value:[context.indexHint]});
       if (context.indexName) context.indexNames = [context.indexName];
@@ -585,11 +587,12 @@ export function createSession(unit,options,extra,perEntry=true) {
       const {target,context} = p.receiver(node.target,locals);
       return member(target,key,{...context,types:node.typeArgs});
     }
-    if (node.kind !== 'name' || blocked.has(key)) throw new Error('Unavailable member: ' + key);
+    if (node.kind !== 'name') throw new Error('Unavailable member: ' + key);
+    for (let frame=locals;!node.receiver && !node.global && !node.aliasRoot && frame;frame=frame.parent)
+      if (frame.bindings.has(key)) return frame.bindings.get(key);
+    if (blocked.has(key)) throw new Error('Unavailable member: ' + key);
     if (node.global || node.aliasRoot) return typeReference(node,locals.owner ?? p.scriptType(locals.receiver));
     if (node.receiver && key === 'this') return {get:()=>locals.receiver,type:locals.declaring && fullName(locals.declaring)};
-    for (let frame=locals;frame;frame=frame.parent)
-      if (frame.bindings.has(key)) return frame.bindings.get(key);
     const info = objects.get(locals.receiver);
     if (info && node.receiver && key === 'base' && info.chain.length > 1) {
       const base = Object.create(null);
@@ -698,7 +701,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       }
     }
     const init = ctor?.initializer;
-    const baseArgs = init?.args.map(n=>evaluate(n,frame)) ?? [];
+    const baseArgs = init ? p.argumentsList(init.args,frame,init) : [];
     const baseNames = init?.args.map(n=>n.argName);
     if (init?.target === 'this') resume(()=>initialize(info,level,baseArgs,false,baseNames));
     else if (!info.static) initialize(info,level+1,baseArgs,true,baseNames);

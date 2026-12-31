@@ -124,11 +124,11 @@ export const catalog = [
       type('LinkedList<T>', 'Count First Last AddFirst AddLast AddBefore AddAfter Clear Contains CopyTo Find FindLast GetEnumerator Remove RemoveFirst RemoveLast',
         'Add a value or reattach an existing detached node. Structural changes invalidate active enumerators.'),
       type('LinkedListNode<T>', 'List Next Previous Value', 'A detached node retains its value and has no list or neighbors.'),
-      type('Dictionary<TKey, TValue>', managedDictionaryMembers,
+      type('Dictionary<TKey, TValue>', managedDictionaryMembers + ' AsReadOnly',
         'Supports indexing, equality comparers and Remove(key, out value). A missing indexer key raises KeyNotFoundException. Keys and Values return snapshots.'),
       type('KeyNotFoundException', 'Message InnerException StackTrace GetBaseException ToString',
         'Catch this exception when reading a missing key, or use TryGetValue to test for it.'),
-      type('CollectionExtensions', 'GetValueOrDefault'),
+      type('CollectionExtensions', 'GetValueOrDefault TryAdd Remove AsReadOnly'),
       type('SortedList<TKey, TValue>', managedDictionaryMembers, 'Enumerates entries in key order.'),
       type('KeyValuePair', 'Create'),
       type('KeyValuePair<TKey, TValue>', 'Key Value Deconstruct ToString'),
@@ -308,7 +308,8 @@ export const catalog = [
     types:[
       type('Stopwatch', 'StartNew Start Stop Restart Reset IsRunning Elapsed ElapsedMilliseconds',
         'Elapsed returns a TimeSpan measured with a monotonic clock.'),
-      type('Debug', 'WriteLine', 'Messages go to the configured output callback or console.debug.'),
+      type('Debug', 'Write WriteLine WriteIf WriteLineIf Assert Fail Flush Print', 'WriteLine falls back to console.debug when no output callback is set.'),
+      type('Trace', 'Write WriteLine WriteIf WriteLineIf Assert Fail Flush TraceInformation TraceWarning TraceError', 'Warnings, errors and assertion failures use the error callback when supplied.'),
     ],
   },
   {
@@ -429,6 +430,13 @@ export const catalog = [
     name:'System.Net.Sockets',
     description:'Identify address families. Opening sockets, TCP connections and network streams is unavailable.',
     types:[type('AddressFamily','Unknown Unspecified InterNetwork InterNetworkV6')],
+  },
+  {
+    name:'System.Runtime.CompilerServices',
+    description:'Inspect type layouts and track object identity within a session.',
+    types:[
+      type('RuntimeHelpers','GetHashCode IsReferenceOrContainsReferences','Unknown host types are treated conservatively as containing references.'),
+    ],
   },
   {
     name:'System.Runtime.InteropServices',

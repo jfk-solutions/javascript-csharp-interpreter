@@ -7,7 +7,7 @@ import { canonicalToken, typeArguments } from '../runtime/types.js';
 import { canonical, delegateSignature, nullableSyntax, scalarType, widening } from '../runtime/generics.js';
 import { projectionType } from '../runtime/lambdas.js';
 import { aliasBoxes, boxedAt, markBox } from '../runtime/boxing.js';
-import { genericMethod, withCallContext } from '../runtime/host.js';
+import { genericMethod, hostCall, withCallContext } from '../runtime/host.js';
 import { decimalOp, isDecimal } from '../decimal.js';
 import { queueOperations } from './queue.js';
 import { linkedLists } from './linked-list.js';
@@ -22,6 +22,7 @@ const viewSources = new WeakMap();
 const listEnumerators = new WeakMap();
 const objectMaps = new WeakMap();
 const objectSets = new WeakMap();
+const readOnlyMaps = new WeakMap();
 const elementType = Symbol.for('csharp.elementType');
 const argumentType = hint => hint?.boxedType ?? hint?.type;
 const contextual = fn => withCallContext((...args) => fn({},[],...args),fn);
@@ -354,6 +355,15 @@ export function collections(runtime) {
   });
 
   function index(target,key,hint) {
+    const view = readOnlyMaps.get(target);
+    if (view?.live) {
+      const source = index(view.dictionary,key,hint);
+      if (source) return {type:source.type,get:source.get,get boxedType() { return source.boxedType; }};
+      return {type:view.types[1],get() {
+        if (!Map.prototype.has.call(view.dictionary,key)) fail('KeyNotFoundException','Dictionary key not found');
+        return copyValue(Map.prototype.get.call(view.dictionary,key),view.types[1]);
+      }};
+    }
     const objectMap = objectMaps.get(target);
     if (objectMap) target = objectMap.table;
     if (!(target instanceof KeyedMap)) return;
@@ -376,7 +386,13 @@ export function collections(runtime) {
   }
 
   function getValueOrDefault(result,hints,dictionary,key,fallback) {
+    if (dictionary == null) fail('ArgumentNullException','Missing dictionary');
     if (key == null) fail('ArgumentNullException','Null dictionary key');
+    const view = readOnlyMaps.get(dictionary);
+    if (view) {
+      dictionary = view.dictionary;
+      result.type ??= view.types[1];
+    }
     const objectMap = objectMaps.get(dictionary);
     if (objectMap) {
       dictionary = objectMap.table;
@@ -387,11 +403,46 @@ export function collections(runtime) {
     const managed = dictionary instanceof KeyedMap;
     const prototype = managed ? KeyedMap.prototype : Map.prototype;
     const exists = prototype.has.call(dictionary,key);
-    result.type ??= typeArguments(isType?.hostTypes?.get(dictionary)?.[0] ?? hints[0]?.type ?? '')[1];
+    result.type ??= result.types?.[1] ?? typeArguments(isType?.hostTypes?.get(dictionary)?.[0] ?? hints[0]?.type ?? '')[1];
     if (managed && objectSlot(result.type))
       result.boxedType = exists ? dictionary.box(key) : argumentType(hints[2]);
     if (exists) return prototype.get.call(dictionary,key,result.type);
     return fallback === undefined ? defaultValue(result.type) : copyValue(fallback,result.type);
+  }
+
+  function dictionaryOperation(operation) {
+    return contextual((result,hints,dictionary,...args) => {
+      if (dictionary == null) fail('ArgumentNullException','Missing dictionary');
+      if (args.length !== 2) throw new TypeError('Expected a key and a value or out argument');
+      if (readOnlyMaps.has(dictionary)) fail('NotSupportedException','Dictionary is read-only');
+      if (!(dictionary instanceof Map) && !objectMaps.has(dictionary)) throw new TypeError('Expected dictionary');
+      const receiverType = result.types?.length === 2 ? 'Dictionary<' + result.types.join(',') + '>' :
+        isType?.hostTypes?.get(dictionary)?.[0] ?? hints[0]?.type;
+      const fn = member(dictionary,operation,{call:true,receiverType}).get();
+      // Reuse the instance operation, including its out reference checks,
+      // custom comparer and per-argument boxed types.
+      Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints.slice(1)});
+      result.type = 'bool';
+      return hostCall(fn,args,undefined,result);
+    });
+  }
+
+  function asReadOnly(source,types) {
+    if (source == null) fail('ArgumentNullException','Missing collection');
+    if (lists.has(source) && !views.has(source)) return member(source,'AsReadOnly',{call:true}).get()();
+    if (!(source instanceof Map) && !objectMaps.has(source)) throw new TypeError('Expected list or dictionary');
+    const result = deferred(function* () {
+      for (const pair of iterate(source,tick)) {
+        if (objectMaps.has(source)) yield pair;
+        else yield pairs.construct(types.length === 2 ? types : ['object','object'],pair.Key,pair.Value);
+      }
+    });
+    readOnlyMaps.set(result,{dictionary:source,types,live:true});
+    if (types.length === 2) {
+      const args = '<' + types.join(',') + '>';
+      runtime.tag?.(result,'ReadOnlyDictionary'+args,'IReadOnlyDictionary'+args,'ReadOnlyDictionary');
+    }
+    return result;
   }
 
   function HashSet(input, comparer) {
@@ -510,6 +561,12 @@ export function collections(runtime) {
   const listBindings = new WeakMap();
   const boxedMethods = new WeakMap();
   function member(value, key, context = {}) {
+    const view = readOnlyMaps.get(value);
+    if (view?.live) {
+      if (['Count','Keys','Values','ContainsKey','TryGetValue','GetValueOrDefault'].includes(key))
+        return member(view.dictionary,key,{...context,receiverType:'Dictionary<' + view.types.join(',') + '>'});
+      return;
+    }
     const cached = boxedMethods.get(value);
     if (cached && typeof key === 'string' && Object.hasOwn(cached,key)) return read(cached[key]);
     const state = lists.get(value);
@@ -680,6 +737,7 @@ export function collections(runtime) {
         });
       }
       const managed = value instanceof KeyedMap;
+      if (key === 'AsReadOnly') return read(() => asReadOnly(receiver,args));
       const boxed = managed && objectSlot(args[1]);
       if (managed) {
         if (key === 'Capacity') return read(value.capacity);
@@ -1165,7 +1223,11 @@ export function collections(runtime) {
     globals: {
       KeyValuePair:pairs.factory,
       CollectionExtensions: Object.freeze({
-        GetValueOrDefault:contextual(getValueOrDefault)
+        GetValueOrDefault:contextual(getValueOrDefault),
+        TryAdd:dictionaryOperation('TryAdd'),
+        Remove:dictionaryOperation('Remove'),
+        AsReadOnly:contextual((result,hints,source) => asReadOnly(source,result.types ??
+          typeArguments(isType?.hostTypes?.get(source)?.[0] ?? hints[0]?.type ?? '')))
       })
     },
     classes: {
@@ -1187,6 +1249,7 @@ export function collections(runtime) {
     collectionTargets:['List','HashSet','Dictionary','SortedList','Queue','Stack','LinkedList'],
     defaults: {KeyValuePair:pairs.empty},
     objectSetFactory,
+    registerImmutable:(value,dictionary,types) => readOnlyMaps.set(value,{dictionary,types}),
     addObject:(set,item,hint) => objectSets.get(set).add(item,hint),
     deconstruct:pairs.deconstruct,
     index,

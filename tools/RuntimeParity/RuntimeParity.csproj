@@ -35,5 +35,6 @@
     <Compile Include="../../test/parity/EmptyQueries.cs" Link="EmptyQueries.cs" />
     <Compile Include="../../test/parity/DtoQueries.cs" Link="DtoQueries.cs" />
     <Compile Include="../../test/parity/NamespaceLookup.cs" Link="NamespaceLookup.cs" />
+    <Compile Include="../../test/parity/CallerInfo.cs" Link="CallerInfo.cs" />
   </ItemGroup>
 </Project>

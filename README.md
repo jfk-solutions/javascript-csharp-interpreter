@@ -86,6 +86,26 @@ try {
 
 Files share the parser token budget. Preprocessor definitions and ordinary imports stay local to each file. Global imports apply across files, and partial types merge in input order. For a merged class, inspect each method or field's `sourcePath` to locate its declaration. A syntax error in a file carries its `path` and uses positions relative to that file.
 
+### Capture caller information
+
+Optional parameters can record the calling member and the original argument text.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const probe = await new CSharpInterpreter().createAsync(`
+  using System.Runtime.CompilerServices;
+  class Probe {
+    string Describe(int n, [CallerArgumentExpression("n")] string text = "",
+                    [CallerMemberName] string caller = "") => caller + " / " + text;
+    public string Run() => Describe(2 + 3);
+  }`, 'Probe');
+console.log(probe.invoke('Run')); // Run / 2 + 3
+probe.dispose();
+```
+
+`CallerLineNumber` and `CallerFilePath` use the call site and the supplied source path. A bare source string has an empty path. A `#line` directive can override these values without changing physical error locations or reading files. Explicit arguments take precedence. Calls from JavaScript via `invoke` use the declared defaults.
+
 ## Restrict external calls to selected overloads
 
 `invokeWhere` checks each candidate before overload resolution. Only a synchronous `true` admits a method. Use a host-owned allowlist for the type, method and signature. A script can declare its own attributes, so an attribute alone cannot establish trust.
@@ -388,7 +408,8 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Threading` | Cooperative cancellation, immediate event polling and single-threaded `Interlocked.Increment` |
 | `System.Collections`, `System.Collections.Specialized` | `ArrayList` and `NameValueCollection` |
 | `System.Collections.Concurrent`, `System.Collections.Immutable` | Queue and dictionary operations within one interpreter, nonblocking collection access and immutable dictionary snapshots |
-| `System.Diagnostics` | `Stopwatch` and `Debug.WriteLine` |
+| `System.Diagnostics` | `Stopwatch`, `Debug` and `Trace` output, assertions and conditional writes. Calls execute when reached regardless of the DEBUG and TRACE compilation symbols. |
+| `System.Runtime.CompilerServices` | `RuntimeHelpers.GetHashCode` and `IsReferenceOrContainsReferences<T>()` |
 | `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 address literals, numeric scope IDs, address mapping and `AddressFamily`. No DNS queries or socket operations |
 | `System.Runtime.InteropServices` | `Marshal.SizeOf` for fixed-width primitives and sequential structs, including literal `Pack` and `Size`. Virtual `RuntimeInformation`, `OSPlatform` and `Architecture` |
 | `System.ComponentModel`, `System.Drawing` | Property change arguments, invalid enum exceptions and selected named colors |

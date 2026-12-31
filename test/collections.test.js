@@ -771,6 +771,86 @@ test('boxed set equality honors custom comparers and iteration is bounded', asyn
   assert.throws(() => instance.invoke('Scan',Array(400).fill(1)), /Step limit/);
 });
 
+test('CollectionExtensions static operations preserve comparers, defaults, and inferred out types', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Example {
+      string Pick(long x) => "long";
+      string Pick(int x) => "int";
+      string Run() {
+        IDictionary<string,long> d = new Dictionary<string,long>(StringComparer.OrdinalIgnoreCase);
+        if (!CollectionExtensions.TryAdd(d,"Tag",4L)) return "add";
+        if (CollectionExtensions.TryAdd<string,long>(d,"tag",7L)) return "duplicate";
+        if (!CollectionExtensions.Remove(d,"TAG",out var found)) return "remove";
+        if (CollectionExtensions.Remove<string,long>(d,"tag",out var missing)) return "stale";
+        return $"{Pick(found)}={found}/{Pick(missing)}={missing}/{d.Count}";
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 'long=4/long=0/0');
+});
+
+test('CollectionExtensions static operations preserve boxes and fail safely on invalid targets', async () => {
+  const hostile = {get TryAdd() { assert.fail('Unexpected host member probe'); }};
+  const instance = await new CSharpInterpreter({globals:{hostile}}).createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Example {
+      bool Run() {
+        var d = new Dictionary<object,object>();
+        CollectionExtensions.TryAdd(d,1L,2U);
+        CollectionExtensions.TryAdd(d,1,2L);
+        if (CollectionExtensions.GetValueOrDefault(d,1L) is not uint) return false;
+        if (!CollectionExtensions.Remove(d,1,out var found) || found is not long) return false;
+        if (CollectionExtensions.Remove(d,1,out found) || found != null) return false;
+        int failures = 0;
+        try { CollectionExtensions.TryAdd<object,object>(null,1,2); } catch (ArgumentNullException) { failures++; }
+        try { CollectionExtensions.Remove<object,object>(null,1,out var x); } catch (ArgumentNullException) { failures++; }
+        try { CollectionExtensions.GetValueOrDefault<object,object>(null,1); } catch (ArgumentNullException) { failures++; }
+        return failures == 3 && d.Count == 1;
+      }
+      void Host() => CollectionExtensions.TryAdd(hostile,1,2);
+    }`);
+  assert.equal(instance.invoke('Run'), true);
+  assert.throws(() => instance.invoke('Host'), /Expected dictionary/);
+});
+
+test('CollectionExtensions read-only views retain live sources and support immutable lookup', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    using System.Collections.Immutable;
+    class Example {
+      string Pick(long x) => "long";
+      string Pick(int x) => "int";
+      string Run() {
+        var d = new Dictionary<string,long>(StringComparer.OrdinalIgnoreCase);
+        var readOnly = CollectionExtensions.AsReadOnly(d);
+        var second = d.AsReadOnly();
+        d["Tag"] = 4L;
+        if (!readOnly.TryGetValue("tag", out var x) || second.Count != 1) return "live";
+        if (CollectionExtensions.GetValueOrDefault(readOnly,"TAG") != 4L) return "comparer";
+        var immutable = ImmutableDictionary.CreateRange<string,long>(new KeyValuePair<string,long>[0]);
+        var fallback = CollectionExtensions.GetValueOrDefault(immutable,"missing",2L);
+        var missing = CollectionExtensions.GetValueOrDefault(immutable,"missing");
+        var list = new List<int>();
+        var view = CollectionExtensions.AsReadOnly(list);
+        list.Add(3);
+        if (view.Count != 1 || view[0] != 3) return "list";
+        try { CollectionExtensions.TryAdd(readOnly,"extra",3L); return "mutable"; }
+        catch (NotSupportedException) {}
+        return $"{Pick(x)}={readOnly["tag"]}/{Pick(fallback)}={fallback}/{Pick(missing)}={missing}";
+      }
+      void Write() {
+        var d = new Dictionary<int,string>();
+        var view = d.AsReadOnly();
+        view[1] = "forbidden";
+      }
+    }`);
+  assert.equal(instance.invoke('Run'), 'long=4/long=2/long=0');
+  assert.throws(() => instance.invoke('Write'), /read.only|assign|writ/i);
+});
+
 test('Dictionary TryGetValue and Remove infer the declared out type on hits and misses', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;

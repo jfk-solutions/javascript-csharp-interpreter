@@ -46,13 +46,27 @@ export function expressions(p) {
     }
     return items;
   }
+  // The compiler reports the bound argument, without names, ref modifiers
+  // or transparent wrappers. Preserve the innermost capture through grouping.
+  function capture(node, start, end, conditional = false) {
+    if (!start || !p.callerText || node.callerText !== undefined) return;
+    const text = p.callerText(start, end ?? mark());
+    if (text !== undefined) node.callerText = conditional && text.startsWith('?.') ? text.slice(1) : text;
+  }
+  function callSite(node, start) {
+    const location = start && p.callerLocation?.(start);
+    if (location) node.callerLocation = location;
+    return node;
+  }
   function argument() {
     const argName = identifier() && peek(1) === ':' ? id() : null;
     if (argName) expect(':');
     const modifier = ['ref','out','in'].includes(peek()) ? next() : null;
+    const start = p.callerText && mark();
     let arg;
     if (modifier === 'out') arg = attempt(() => ({kind:'out', type:type(), name:id()}));
     arg ??= expression();
+    capture(arg, start);
     if (modifier) arg.modifier = modifier;
     if (argName) arg.argName = argName;
     return arg;
@@ -76,8 +90,9 @@ export function expressions(p) {
     expect('{');
     return list('}', () => {
       if (peek() === '[' && afterBracket() === '=') {
+        const start = p.callerLocation && mark();
         next();
-        const left = {kind:'index', target:null, args:list(']', argument)};
+        const left = callSite({kind:'index', target:null, args:list(']', argument)}, start);
         if (!left.args.length) fail('Expected initializer index');
         expect('=');
         return {kind:'assign', op:'=', left, right:initializerValue()};
@@ -465,9 +480,13 @@ export function expressions(p) {
     }
     if (take('unsafe') || take('checked') || take('unchecked')) {
       expect('(');
+      const start = p.callerText && mark();
       const arg = expression();
+      const result = {kind:'unary', op:t, arg};
+      if (arg.callerText !== undefined) result.callerText = arg.callerText;
+      else capture(result,start);
       expect(')');
-      return {kind:'unary', op:t, arg};
+      return result;
     }
     if (t === 'await' && !p.isAsync())
       return {kind:'name',name:id()};
@@ -595,19 +614,30 @@ export function expressions(p) {
   function expression(min = 1, beforeColon = 0) {
     const location = p.location?.();
     enter();
-    const result = expressionTail(primary(min,beforeColon),min,beforeColon);
+    const start = (p.callerLocation || p.callerText) && mark();
+    const head = primary(min,beforeColon);
+    if (start && !head.callerLocation && (head.kind === 'new' || head.kind === 'call' || head.constructorArgs))
+      callSite(head,start);
+    const result = expressionTail(head,min,beforeColon,start);
     leave();
     if (location) result.location ??= location;
     return result;
   }
 
-  function expressionTail(left, min, beforeColon) {
+  function expressionTail(left, min, beforeColon, start) {
+    let method = start, receiverEnd, receiverStart = start, conditionalStart;
     for (let chain = 0; ; chain++) {
       if (chain > 256) fail('Expression length limit exceeded');
       const spaced = peek() === '?' && peek(1) === '.';
       if (spaced || peek() === '.' || peek() === '?.' || peek() === '->') {
+        if (start) {
+          receiverEnd = mark();
+          receiverStart = conditionalStart ?? start;
+        }
         const op = next();
+        if (start && (spaced || op === '?.')) conditionalStart = spaced ? mark() : receiverEnd;
         if (spaced) next();
+        if (start) method = mark();
         left = {kind:op === '->' ? 'pointer' : 'member', target:left, name:id(), optional:spaced || op === '?.'};
         continue;
       }
@@ -616,16 +646,30 @@ export function expressions(p) {
         const types = attempt(genericArguments);
         if (types) { left.typeArgs = types; continue; }
       }
-      if (peek() === '(') { left = {kind:'call', callee:left, args:args(), types:left.typeArgs}; continue; }
-      const optional = optionalIndex(beforeColon);
-      if (optional) next();
-      if (take('[')) {
-        const indices = list(']', argument);
-        if (!indices.length) fail('Expected index');
-        left = {kind:'index', target:left, args:indices, optional};
+      if (peek() === '(') {
+        if (receiverEnd && left.kind === 'member')
+          capture(left.target,receiverStart,receiverEnd,receiverStart !== start);
+        left = callSite({kind:'call', callee:left, args:args(), types:left.typeArgs}, method);
         continue;
       }
-      if (take('!')) continue;
+      const optional = optionalIndex(beforeColon);
+      if (start && (optional || peek() === '['))
+        capture(left,conditionalStart ?? start,undefined,!!conditionalStart);
+      if (optional) next();
+      if (peek() === '[') {
+        const bracket = start && mark();
+        if (optional) conditionalStart = bracket;
+        next();
+        const indices = list(']', argument);
+        if (!indices.length) fail('Expected index');
+        left = callSite({kind:'index', target:left, args:indices, optional}, bracket);
+        continue;
+      }
+      if (peek() === '!') {
+        capture(left,start);
+        next();
+        continue;
+      }
       if (peek() === '++' || peek() === '--') {
         left = {kind:'unary', op:next(), arg:left, postfix:true};
         continue;

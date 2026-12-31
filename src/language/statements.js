@@ -92,7 +92,9 @@ export function statements(p) {
   function nameofTarget() {
     let node;
     if (peek() === 'nameof' && peek(1) === '(') {
+      const location = p.callerLocation?.(mark());
       node = {kind:'call',callee:{kind:'name',name:id()},args:p.args()};
+      if (location) node.callerLocation = location;
     } else {
       const op = ['checked','unchecked'].includes(peek()) ? next() : null;
       expect('(');
@@ -187,12 +189,10 @@ export function statements(p) {
   }
 
   function localTypeParameters() {
-    const names = [];
-    if (take('<')) {
-      do { p.attributes(); names.push(id()); } while (take(','));
-      expect('>');
-    }
-    return names;
+    const signature = p.typeParameters();
+    if (signature.genericParameters?.some(param => param.variance))
+      fail('Unexpected variance on a local function');
+    return signature;
   }
 
   function deconstruction() {
@@ -273,7 +273,8 @@ export function statements(p) {
     const head = attempt(() => {
       const result = type();
       if (!identifier()) return null;
-      return {result,name:id(),generic:allowFunction ? localTypeParameters() : []};
+      const name = id();
+      return allowFunction && peek() === '<' ? {name,result,...localTypeParameters()} : {name,result,generic:[]};
     });
     if (!head) {
       reset(start);
@@ -288,7 +289,7 @@ export function statements(p) {
         withQueryParameters(p,signature.params,() =>
           p.withAsync(modifiers.includes('async'),()=>methodBody(result)));
       if (body && modifiers.includes('async')) body.async = true;
-      return {kind:'function',name,result,generic,constraints,attributes,modifiers,...signature,body,modifier};
+      return {kind:'function',...head,constraints,attributes,modifiers,...signature,body,modifier};
     }
     if (modifiers.length || attributes.length || generic.length) fail('Expected local function');
     const items = [];

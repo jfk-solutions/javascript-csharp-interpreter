@@ -4,8 +4,10 @@ import {scalarType} from './generics.js';
 import {extensionTypes,extensionBlockTypes} from './extension-types.js';
 
 const hints = Symbol.for('csharp.hints');
-function argumentsWithHints(values,types) {
+const caller = Symbol.for('csharp.caller');
+function argumentsWithHints(values,types,site) {
   Object.defineProperty(values,hints,{value:types});
+  if (site) Object.defineProperty(values,caller,{value:site});
   return values;
 }
 
@@ -72,7 +74,11 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
             receiver = referenceArgument(type,'ref',ref.get,ref.set,p.signal);
             hint.modifier = 'ref';
           }
-          values = argumentsWithHints([receiver,...args],[hint,...(args[hints] ?? [])]);
+          // A reduced extension call supplies its receiver as argument zero.
+          // Keep the original syntax even for a ref receiver or a named call.
+          const site = args[caller];
+          if (site) hint.callerText = site.receiverText;
+          values = argumentsWithHints([receiver,...args],[hint,...(args[hints] ?? [])],site);
         }
         const match = selectCandidate(entry,type,values,!staticType && names ? [undefined,...names] : names,result.types);
         if (!match) continue;
@@ -86,13 +92,14 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
     if (calls?.length) return read(callback((args,names,result)=>dispatch(calls,args,names,result)));
     const get = applicable(getters), set = applicable(setters);
     if (!get?.length && !set?.length) return;
-    const args = context.indices ?? (context.index ? argumentsWithHints([key],[context.indexHint ?? {}]) : []);
+    const args = context.indices ?? (context.index
+      ? argumentsWithHints([key],[context.indexHint ?? {}],context.callerLocation) : []);
     const names = context.indexNames ?? (context.indexName ? [context.indexName] : undefined);
     const ref = {
       property:true,
       get:()=>dispatch(get ?? [],args,names,ref),
       set:set?.length ? (value,type,boxedType)=>dispatch(set,
-        argumentsWithHints([...args,value],[...(args[hints] ?? []),{type,boxedType}]),
+        argumentsWithHints([...args,value],[...(args[hints] ?? []),{type,boxedType}],args[caller]),
         names?.some(Boolean) ? [...names,'value'] : undefined) : undefined
     };
     return ref;

@@ -17,6 +17,34 @@ test('Unicode names, number boundaries, operators and UTF-16 offsets', () => {
   assert.throws(() => tokenize('\\u0020'), SyntaxError);
 });
 
+test('optional token ends retain the original spelling and exclude surrounding trivia', () => {
+  const first = '@\\u0063lass', last = 'r\u200de\\u0073ult';
+  const argument = first + ' /* interior */ +\r\n    ' + last;
+  const prefix = '/* 🛠 */\r\n#if ENABLED\r\nCheck(/* before */ ';
+  const source = prefix + argument + ' /* after */); // comment\r\n#else\r\nignored\r\n#endif\r\n';
+  const tokens = tokenize(source, ['ENABLED'], true);
+  assert.deepEqual(tokens.map(({text}) => text), ['Check','(','@class','+','@result',')',';','']);
+  assert.deepEqual(tokens.map(({index,end}) => source.slice(index,end)), ['Check','(',first,'+',last,')',';','']);
+  assert.equal(tokens[2].index, prefix.length);
+  assert.equal(tokens[4].end, prefix.length + argument.length);
+  assert.equal(source.slice(tokens[2].index, tokens[4].end), argument);
+  assert.deepEqual(tokens.at(-1), {text:'',index:source.length,end:source.length});
+  assert.deepEqual(tokens.map(({text,index}) => ({text,index})), tokenize(source, ['ENABLED']));
+});
+
+test('token ends include literal suffixes, interpolation bodies and entire operators', () => {
+  const literals = [
+    '@name', '\\U00000061', '0x_FFuL', '.5e-2m', "'\\u03b1'", '"a\\"b"u8', '@"a""b"U8',
+    '"""raw"""u8', '$$"""\r\n  💡 {{F(@x, $"{y,4:D}")}}\r\n  """', '?.', '??=', '>>>=', '..',
+  ];
+  const source = literals.join(' /* gap */ ');
+  const tokens = tokenize(source, undefined, true);
+  assert.deepEqual(tokens.map(({index,end}) => source.slice(index,end)), [...literals,'']);
+  assert.equal(tokens.at(-2).end, source.length);
+  for (const empty of ['', ' // 💡\n', '#if OMIT\nignored\n#endif'])
+    assert.deepEqual(tokenize(empty, [], true), [{text:'',index:empty.length,end:empty.length}]);
+});
+
 test('a conditional before a fractional literal or open range keeps the dot with its operand', () => {
   assert.deepEqual(tokenize('ok?.5e+2f:.25m'), [
     {text:'ok',index:0}, {text:'?',index:2}, {text:'.5e+2f',index:3},
@@ -217,6 +245,32 @@ test('line maps and nullable directives accept valid spans, targets and quoted p
     '#line (2,1)-(1,1) "file"', '#line (1,1)-(1,65537) "file"', '#line (1,2)-(1,1) "file"',
     '#line (1,1)-(1,1) 0 "file"', '#line (1,1)-(1,1)', '#nullable', '#nullable enable ignored',
   ]) assert.throws(() => tokenize(bad), SyntaxError, bad);
+});
+
+test('active line directives expose validated metadata and physical UTF-16 offsets', () => {
+  const source = [
+    '// 📍', '  #line 100 "a//b\\c.cs" // keep path', 'first',
+    '#if OFF', '#line 1 "inactive"', '#line invalid', '#else',
+    '#line 40', '#endif', '#line hidden', 'second', '#line default',
+    '#line (12,3)-(14,5) 7 "mapped.cs"', '#line 60 ""', '#line\u001a70 "a\u001ab"',
+  ].join('\r\n');
+  const seen = [], spans = [];
+  const tokens = tokenize(source, [], true, (index, mapping, isSpan) => {
+    seen.push([index,mapping]);
+    spans.push(isSpan);
+  });
+  assert.deepEqual(spans, [false,false,false,false,true,false,false]);
+  assert.deepEqual(seen, [
+    [source.indexOf('#line 100'), {line:100, path:'a//b\\c.cs'}],
+    [source.indexOf('#line 40'), {line:40, path:undefined}],
+    [source.indexOf('#line hidden'), {line:'hidden', path:undefined}],
+    [source.indexOf('#line default'), {line:'default', path:undefined}],
+    [source.indexOf('#line ('), {line:12, path:'mapped.cs'}],
+    [source.indexOf('#line 60'), {line:60, path:''}],
+    [source.indexOf('#line\u001a'), {line:70, path:'a\u001ab'}],
+  ]);
+  assert.deepEqual(tokens.map(({index,end}) => source.slice(index,end)), ['first','second','']);
+  assert.throws(() => tokenize('#line 1 "x" extra', [], false, () => assert.fail()), SyntaxError);
 });
 
 test('script reference syntax preserves quoted slashes and never resolves a reference', () => {

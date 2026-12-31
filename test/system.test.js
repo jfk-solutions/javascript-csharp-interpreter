@@ -726,6 +726,83 @@ test('Optional Diagnostics supports Debug output and Stopwatch without process a
   assert.throws(() => script.invoke('Invalid'), /Unavailable/);
 });
 
+test('Debug and Trace separate informational output from failed assertions and warnings',async t=>{
+  const output = [], errors = [];
+  const instance = await new CSharpInterpreter({
+    write:s=>output.push(s),writeError:s=>errors.push(s),environment:{platform:'Win32NT'}
+  }).createAsync(`
+    using System.Diagnostics;
+    class Probe {
+      int Check() {
+        Debug.Assert(true,"ignored");
+        Trace.Assert(true);
+        Debug.Assert(false,"count","expected {0:D2}",3);
+        Debug.Fail("failure","detail");
+        Trace.Assert(false);
+        Trace.Fail("bad state");
+        Trace.TraceWarning("warm {0}",42);
+        Trace.TraceError("bad {0}","input");
+        Trace.TraceInformation("done {0}",true);
+        Trace.Flush();
+        return 7;
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Check'),7);
+  assert.deepEqual(errors,[
+    'Fail: count expected 03\r\n','Fail: failure detail\r\n','Fail: Assertion failed.\r\n',
+    'Fail: bad state\r\n','Warning: warm 42\r\n','Error: bad input\r\n'
+  ]);
+  assert.deepEqual(output,['Information: done True\r\n']);
+});
+
+test('diagnostic writes preserve categories, conditional output and declared formatting widths',async t=>{
+  const output = [];
+  const instance = await new CSharpInterpreter({write:s=>output.push(s)}).createAsync(`
+    using System.Diagnostics;
+    class Probe {
+      void Log() {
+        long n = -1;
+        Debug.Write("part");
+        Debug.WriteLine("ready","state");
+        Debug.WriteLine("{0:X}",n);
+        Debug.Print("{0:D3} {1}",new object[] { 7, "files" });
+        Trace.WriteIf(false,"ignored");
+        Debug.WriteLineIf(false,"ignored");
+        Trace.WriteIf(true,12,"count");
+        Debug.WriteLineIf(true,"!");
+        Trace.WriteLine("stop");
+        Trace.TraceError("fallback");
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  instance.invoke('Log');
+  assert.deepEqual(output,['part','state: ready\n','FFFFFFFFFFFFFFFF\n','007 files\n',
+    'count: 12','!\n','stop\n','Error: fallback\n']);
+});
+
+test('diagnostics do not invoke host coercion or untrusted params array accessors',async t=>{
+  let touched = false;
+  const fake = {toString(){touched=true; return 'bad';}};
+  const args = Object.defineProperty([],0,{get(){touched=true; return fake;}});
+  const instance = await new CSharpInterpreter({globals:{Fake:fake,Args:args}}).createAsync(`
+    using System.Diagnostics;
+    class Probe {
+      void Failures() { Debug.Assert(false); Trace.Fail("bad"); Trace.TraceError("error"); }
+      void Skip() { Debug.Assert(true,"skipped","{0}",Args); Trace.WriteLineIf(false,Fake); }
+      void Format() => Trace.TraceError("{0}",Args);
+      void Write() => Debug.WriteLine(Fake);
+      void Access() => Trace.Listeners.Clear();
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  instance.invoke('Failures');
+  instance.invoke('Skip');
+  assert.throws(()=>instance.invoke('Format'),/argument data/);
+  assert.throws(()=>instance.invoke('Write'),/scalar value/);
+  assert.throws(()=>instance.invoke('Access'),/Unavailable/);
+  assert.equal(touched,false);
+});
+
 test('Int64 and UInt64 parsing preserves every bit and resets failed out parameters', () => {
   const script = new CSharpInterpreter().create(`
     using System;

@@ -540,8 +540,72 @@ test('local function modifiers, generic attributes and scoped value declarations
   assert.equal(top.modifier,'ref');
   assert.equal(top.scoped,true);
   assert.deepEqual(copy.generic,['T']);
+  assert.equal(copy.genericParameters[0].attributes[0].name,'Example');
   assert.deepEqual(read.modifiers,['async','static']);
   assert.equal(read.body.async,true);
+});
+
+test('local functions retain generic parameter positions and caller attributes', () => {
+  const tree = new CSharpInterpreter().parse(`
+    class Sample {
+      void Run() {
+        static string Read<T, [Marker(2)] U, V>(T first, U second, V third,
+          [param: CallerArgumentExpression(nameof(second))] string text = "") => text;
+      }
+    }`);
+  const local = tree.classes[0].methods[0].body.items[0];
+  assert.deepEqual(local.generic,['T','U','V']);
+  assert.deepEqual(local.genericParameters.map(p => [p.name,p.attributes.length,p.variance]),
+    [['T',0,null],['U',1,null],['V',0,null]]);
+  const marker = local.genericParameters[1].attributes[0];
+  assert.equal(marker.name,'Marker');
+  assert.equal(marker.args[0].value,2);
+  const [attribute] = local.parameters[3].attributes;
+  assert.equal(attribute.target,'param');
+  assert.equal(attribute.name,'CallerArgumentExpression');
+  assert.equal(attribute.args[0].value,'second');
+});
+
+test('generic local calls use the enclosing member and the immediate source expression', () => {
+  const source = `
+    using System.Runtime.CompilerServices;
+    public class Sample {
+      public string Run() {
+        static string Describe<T>(T value,
+          [CallerMemberName] string member = "",
+          [CallerArgumentExpression(nameof(value))] string text = "",
+          [CallerLineNumber] int line = -1)
+            => member + "/" + text + "/" + line;
+        static string Forward<T>(T item) => Describe(item);
+        string Local(int n) => Describe(value: n /* increment */ + 1);
+        return Forward(42) + "|" + Local(2) + "|" + Describe(1, "manual", "explicit", 7);
+      }
+    }
+  `.trim();
+  for (const diagnostics of [false,true]) {
+    const instance = new CSharpInterpreter({diagnostics}).create(source);
+    assert.equal(instance.invoke('Run'),'Run/item/9|Run/n /* increment */ + 1/10|manual/explicit/7');
+  }
+});
+
+test('a ref-returning local named nameof receives the caller of its deconstruction target', () => {
+  const instance = new CSharpInterpreter().create(`
+    using System.Runtime.CompilerServices;
+    public class Sample {
+      public string Run() {
+        int[] cells = { 0 };
+        string seen = "";
+        ref int nameof(int index, [CallerMemberName] string site = "", [CallerArgumentExpression("index")] string text = "") {
+          seen = site + "/" + text;
+          return ref cells[index];
+        }
+        int i = 0;
+        (nameof(i), int n) = (2, 3);
+        return seen + "/" + (cells[0] + n);
+      }
+    }
+  `);
+  assert.equal(instance.invoke('Run'),'Run/i/5');
 });
 
 test('extern and ref-returning local functions and scoped ref readonly foreach', () => {

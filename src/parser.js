@@ -4,6 +4,8 @@ import { statements } from './language/statements.js';
 import { declarations } from './language/declarations.js';
 import { queryKeyword } from './language/query.js';
 import { compilation } from './language/compilation.js';
+import { lineMap } from './language/line-map.js';
+import { callerMemberName } from './language/caller-names.js';
 
 const reserved = new Set(('return if else while for foreach do break continue goto switch case try catch finally throw lock unsafe using namespace class struct interface delegate new true false null as is out ref in default typeof sizeof stackalloc public private protected internal static abstract sealed override const enum operator params readonly this').split(' '));
 
@@ -34,6 +36,7 @@ function labelLocations(classes) {
     const className = [cls.namespace,cls.declaringType,cls.name].filter(Boolean).join('.');
     for (const member of [...cls.methods,...cls.fields]) {
       const sourcePath = member.sourcePath ?? null;
+      const memberName = callerMemberName(cls, member);
       pending.push(member,member.name);
       while (pending.length) {
         const owner = pending.pop(), node = pending.pop();
@@ -45,9 +48,13 @@ function labelLocations(classes) {
         seen.add(node);
         const methodName = node.kind === 'function' ? node.name : owner;
         if (node.location) node.location = {...node.location,sourcePath,className,methodName};
+        if (node.callerLocation) {
+          node.callerLocation.memberName = memberName;
+          node.callerLocation.sourcePath ??= sourcePath ?? '';
+        }
         for (const key of Object.keys(node)) {
           const value = node[key];
-          if (key !== 'location' && key !== 'lexical' && value && typeof value === 'object')
+          if (key !== 'location' && key !== 'callerLocation' && key !== 'lexical' && value && typeof value === 'object')
             pending.push(value,methodName);
         }
       }
@@ -57,6 +64,12 @@ function labelLocations(classes) {
 
 export function parse(source, symbols, retainTupleNames = false, diagnostics = false, analysis) {
   let remaining = 100000;
+  // An attribute in one source file can affect call sites in every file.
+  // Avoid retaining source text in ordinary projects and public parse results.
+  const needsCaller = text => typeof text === 'string' &&
+    /Caller(?:ArgumentExpression|FilePath|MemberName|LineNumber)|\\[uU]|\p{Cf}/u.test(text);
+  const callers = retainTupleNames && !analysis && (Array.isArray(source)
+    ? source.some(file=>needsCaller(file?.source)) : needsCaller(source));
   // Speculative branches routinely backtrack (e.g. a call can start
   // like a declaration). Reuse one private exception within this parse.
   let mismatch;
@@ -73,9 +86,10 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
     try { return read(); }
     finally { asynchronous = previous; }
   }
-  function parser(text, initialDepth = 0, position, base = 0) {
-    const tokens = tokenize(text,symbols);
-    if (diagnostics) position ??= sourcePositions(text);
+  function parser(text, initialDepth = 0, position, base = 0, mapping) {
+    if (diagnostics || callers) position ??= sourcePositions(text);
+    if (callers) mapping ??= lineMap(position);
+    const tokens = tokenize(text,symbols,callers,base ? undefined : mapping?.directive);
     remaining -= tokens.length - 1;
     if (remaining < 0) throw new SyntaxError('Token limit exceeded');
     // Keep dotted names from real tokens, excluding strings and comments.
@@ -209,7 +223,7 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
       const {source,format,span} = part;
       const literalStart = tokens[i - 1].index;
       try {
-        const nested = parser(source,depth + 1,position,base + literalStart + span.start);
+        const nested = parser(source,depth + 1,position,base + literalStart + span.start,mapping);
         const expr = nested.expression();
         const alignment = nested.take(',') ? nested.expression() : part.alignment;
         if (nested.peek()) nested.fail('Unexpected token in interpolation');
@@ -236,6 +250,14 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
     const p = {peek,take,expect,fail,enter,leave,id,identifier,type,typeArgs,mark,reset,next,parseExpression,parseInterpolation,
       withAsync,isAsync:()=>asynchronous,queryContext,inQuery:false,parameterArrow,retainTupleNames};
     if (diagnostics) p.location = () => position(base + tokens[i].index);
+    if (callers) {
+      p.callerLocation = (start=mark())=>mapping.caller(base+tokens[start.i].index);
+      p.callerText = (start,end)=>{
+        const offset = end.suffix?.index === end.i
+          ? tokens[end.i].end - end.suffix.text.length : tokens[end.i-1]?.end;
+        if (offset !== undefined) return text.slice(tokens[start.i].index,offset);
+      };
+    }
     for (const key of ['statement','parameters','methodBody','expression','args','pattern'])
       p[key] = (...args) => p[key](...args);
     for (const build of [expressions, statements, declarations]) Object.assign(p,build(p));
@@ -250,6 +272,6 @@ export function parse(source, symbols, retainTupleNames = false, diagnostics = f
     }
   }
   const unit = Array.isArray(source) ? compilation(source,parseFile,analysis) : parseFile(source);
-  if (diagnostics) labelLocations(unit.classes);
+  if (diagnostics || callers) labelLocations(unit.classes);
   return {...unit,qualified};
 }

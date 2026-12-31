@@ -1,10 +1,11 @@
-import {assignMemberScope,mergePartials} from './declarations.js';
+import {assignMemberScope,bindAttributeAliases,mergePartials} from './declarations.js';
 
 // Paths identify syntax trees and diagnostics. They are never resolved or read.
 export function compilation(files,parseFile,analysis) {
   if (!files.length) throw new TypeError('Expected at least one source file');
   const paths = new Set(), declarations = new Map(), classes = [];
   const usings = [], externAliases = [], assemblyAttributes = [];
+  const attributeScopes = new Map();
   let program;
   for (const file of files) {
     const {path,source} = file ?? {};
@@ -14,6 +15,7 @@ export function compilation(files,parseFile,analysis) {
     paths.add(path);
     try {
       const unit = parseFile(source);
+      for (const [scope,sites] of unit.attributeScopes) attributeScopes.set(scope,sites);
       for (const directive of unit.usings) {
         directive.sourcePath = path;
         if (analysis && directive.global) analysis.directives.set(directive,path);
@@ -57,6 +59,7 @@ export function compilation(files,parseFile,analysis) {
     }
   }
   const globalUsings = usings.filter(u=>u.global);
+  bindAttributeAliases(attributeScopes,globalUsings);
   const scopes = new WeakMap();
   for (const cls of classes) {
     if (globalUsings.length) {

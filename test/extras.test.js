@@ -2,6 +2,86 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('RuntimeHelpers hashes object identity without inspecting host objects or dispatching overrides',async t=>{
+  let touched = false;
+  const external = {
+    get GetHashCode(){ touched = true; throw new Error('member'); },
+    toString(){ touched = true; throw new Error('conversion'); },
+  };
+  const script = await new CSharpInterpreter({globals:{External:external}}).createAsync(`
+    using System.Runtime.CompilerServices;
+    class Item {
+      public int Id;
+      public override int GetHashCode() => throw new System.Exception();
+    }
+    class Example {
+      Item item = new Item();
+      int Host() => RuntimeHelpers.GetHashCode(External);
+      bool Check() {
+        var alias = item;
+        int before = RuntimeHelpers.GetHashCode(item);
+        alias.Id = 7;
+        return before == RuntimeHelpers.GetHashCode(alias)
+          && before != RuntimeHelpers.GetHashCode(new Item())
+          && RuntimeHelpers.GetHashCode(null) == 0
+          && RuntimeHelpers.GetHashCode("abc") == RuntimeHelpers.GetHashCode("abc");
+      }
+    }
+  `,'Example');
+  t.after(()=>script.dispose());
+  const hash = script.invoke('Host');
+  assert.equal(Number.isInteger(hash),true);
+  assert.equal(script.invoke('Check'),true);
+  assert.equal(script.invoke('Host'),hash);
+  assert.equal(touched,false);
+});
+
+test('RuntimeHelpers inspects closed generic storage without invoking getters or initializers',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    using System.Runtime.CompilerServices;
+    enum Code { A, B }
+    struct Plain {
+      static Plain() { throw new Exception(); }
+      public static object Ignored;
+      public string Computed => throw new Exception();
+      private Guid id;
+      public int? Count {get;set;}
+      public Code State;
+    }
+    struct Box<T> { private T stored; }
+    readonly record struct Pair<T>(int Key, T Value);
+    struct Mixed { public string Text {get;set;} }
+    class Example {
+      bool Inspect<T>() => RuntimeHelpers.IsReferenceOrContainsReferences<T>();
+      bool PlainTypes() => !Inspect<Plain>() && !Inspect<Box<Plain>>() && !Inspect<Pair<int?>>()
+        && !Inspect<KeyValuePair<int,DateTime>>() && !Inspect<(int,Code)>();
+      bool References() => Inspect<string>() && Inspect<int[]>() && Inspect<Example>()
+        && Inspect<Box<Mixed>>() && Inspect<Pair<string>>() && Inspect<(int,string)>()
+        && Inspect<KeyValuePair<int,object>>() && Inspect<Mixed?>();
+    }
+  `,'Example');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('PlainTypes'),true);
+  assert.equal(script.invoke('References'),true);
+});
+
+test('RuntimeHelpers bounds recursive and wide metadata walks',async t=>{
+  const script = await new CSharpInterpreter({maxSteps:100}).createAsync(`
+    using System.Runtime.CompilerServices;
+    struct Cycle { public Cycle Child; }
+    struct Wide { ${Array.from({length:100},(_,i)=>'public int A'+i+';').join(' ')} }
+    class Example {
+      bool Recursive() => RuntimeHelpers.IsReferenceOrContainsReferences<Cycle>();
+      bool Many() => RuntimeHelpers.IsReferenceOrContainsReferences<Wide>();
+    }
+  `,'Example');
+  t.after(()=>script.dispose());
+  assert.throws(()=>script.invoke('Recursive'),/Recursive struct layout/);
+  assert.throws(()=>script.invoke('Many'),/limit/i);
+});
+
 test('histogram measurements are synchronous primitive snapshots scoped to one meter',async()=>{
   const events = [];
   const instance = await new CSharpInterpreter({onMeasurement:sample=>events.push(sample)}).createAsync(`

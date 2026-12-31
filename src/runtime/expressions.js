@@ -118,6 +118,7 @@ export function expressions(p) {
 
   function indexReference(node,locals,target,context = {}) {
     if (arguments.length < 3) ({target,context} = receiver(node.target,locals));
+    if (node.callerLocation) context.callerLocation = {...node.callerLocation,receiverText:node.target?.callerText};
     const span = spanAccess(target,context.receiverType);
     if (span) {
       if (node.args.length!==1) throw new TypeError('Expected one span index');
@@ -128,7 +129,7 @@ export function expressions(p) {
       return {type:span.type,get:()=>span.slice(start,end-start)};
     }
     if (node.args.length > 1 && !Array.isArray(target) && typeof target !== 'string') {
-      const indices = argumentsList(node.args,locals);
+      const indices = argumentsList(node.args,locals,node);
       return member(target,indices[0],{...context,index:true,indices,indexNames:node.args.map(arg=>arg.argName)});
     }
     const type = Array.isArray(target) ? target[arrayType] : undefined;
@@ -158,7 +159,9 @@ export function expressions(p) {
         }};
       } else {
         const pos = key?.[fromEnd] !== undefined ? offset(key,member(target,'Length').get()) : key;
-        ref = member(target,pos,{...context,index:true,indexHint:pos===key ? hint : {type:'int'},indexName:arg.argName});
+        if (hint && arg.callerText !== undefined) hint.callerText = arg.callerText;
+        ref = member(target,pos,{...context,index:true,indexHint:pos===key ? hint : {type:'int'},
+          indexName:arg.argName});
         const row = rowTypes.get(target);
         if (row && Number.isInteger(pos)) ref = {...ref,...row[pos]};
       }
@@ -175,15 +178,19 @@ export function expressions(p) {
     return ref;
   }
 
-  function argumentsList(nodes,locals) {
+  function argumentsList(nodes,locals,node) {
     const hints = nodes.map(()=>({}));
     const values = nodes.map((arg,i)=>argument(arg,locals,hints[i]));
     Object.defineProperty(values,Symbol.for('csharp.hints'),{value:hints});
+    if (node?.callerLocation) Object.defineProperty(values,Symbol.for('csharp.caller'),{
+      value:{...node.callerLocation,receiverText:(node.callee ?? node).target?.callerText}
+    });
     return values;
   }
 
   function argument(node,locals,hint) {
     hint.modifier = node.modifier;
+    if (node.callerText !== undefined) hint.callerText = node.callerText;
     hint.typeOwner = locals.owner ?? p.scriptType(locals.receiver);
     if (node.kind !== 'out' && !['ref','out'].includes(node.modifier)) return evaluate(node,locals,undefined,hint);
     if (node.name === '_') return referenceArgument(node.type ?? 'var',node.modifier,()=>null,()=>{},p.signal);
@@ -395,7 +402,7 @@ export function expressions(p) {
           context.type = value[arrayType];
           return value;
         }
-        const value = construct(type,argumentsList(node.args,locals),locals,node.args.map(arg=>arg.argName));
+        const value = construct(type,argumentsList(node.args,locals,node),locals,node.args.map(arg=>arg.argName));
         return initialize(value,node.init,locals);
       }
       case 'with': return initialize(p.clone(run(node.arg)),node.init,locals);
@@ -426,7 +433,7 @@ export function expressions(p) {
         }
         if (node.constructorArgs) {
           if (!expectedType || expectedType === 'var') throw new TypeError('Missing collection target type');
-          const args = argumentsList(node.constructorArgs,locals);
+          const args = argumentsList(node.constructorArgs,locals,node);
           const result = construct(expectedType,args,locals,node.constructorArgs.map(arg=>arg.argName));
           const add = member(result,'Add',{call:true}).get();
           for (const [value,hint] of elements(node.items,locals,itemType(expectedType))) {
@@ -470,7 +477,7 @@ export function expressions(p) {
           return lifted.finishAccess(context,node,skip());
         }
         if (typeof fn !== 'function') throw new TypeError('Expected callable');
-        const args = argumentsList(node.args,locals);
+        const args = argumentsList(node.args,locals,node);
         context.type = typeof callee.result === 'function'
           ? callee.result(args[Symbol.for('csharp.hints')],node.types) : callee.result;
         context.types = node.types;
@@ -737,5 +744,5 @@ export function expressions(p) {
     }
   }
 
-  return {evaluate,match,indexReference,initialize,receiver,elements};
+  return {evaluate,match,indexReference,initialize,receiver,elements,argumentsList};
 }

@@ -37,6 +37,7 @@ export interface UsingDirective {
 }
 export interface ParameterDeclaration {
   readonly name: string;
+  readonly attributes?: readonly AttributeDeclaration[];
   readonly definitionName?: string;
   readonly type: string;
   readonly modifier?: string | null;
@@ -54,6 +55,7 @@ export interface GenericConstraint {
 export type Architecture = 'X86' | 'X64' | 'Arm' | 'Arm64' | 'Wasm' | 'S390x' | 'LoongArch64' | 'Armv6' | 'Ppc64le' | 'RiscV64';
 export interface AttributeDeclaration {
   readonly name: string;
+  readonly aliasTarget?: string;
   readonly target: string | null;
   readonly args: readonly SyntaxNode[];
 }

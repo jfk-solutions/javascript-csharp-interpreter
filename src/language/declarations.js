@@ -7,6 +7,7 @@ const overloadable = new Set(('! ~ ++ -- true false + - * / % & | ^ << >> >>> ==
 export function declarations(p) {
   const {peek, take, next, expect, fail, enter, leave, id, type, mark, reset} = p;
   const classes = [], usings = [], topLevel = [], externAliases = [], assemblyAttributes = [];
+  const attributeScopes = new Map();
   let visibleUsings = [];
 
   function startsType() {
@@ -22,9 +23,16 @@ export function declarations(p) {
       const target = peek(1) === ':' ? next() : null;
       if (target) expect(':');
       do {
+        const absolute = peek() === 'global' && peek(1) === '::';
+        const verbatim = peek().startsWith('@');
         const name = type({array:false,nullable:false,pointer:false});
         const args = peek() === '(' ? p.args() : [];
-        result.push({name,target,args});
+        const attr = {name,target,args};
+        result.push(attr);
+        if (!absolute) {
+          if (!attributeScopes.has(visibleUsings)) attributeScopes.set(visibleUsings,[]);
+          attributeScopes.get(visibleUsings).push({attr,verbatim});
+        }
       } while (take(',') && peek() !== ']');
       expect(']');
     }
@@ -234,6 +242,10 @@ export function declarations(p) {
       items.push({kind:'expr',expr:{kind:'assign',op:'=',
         left:{kind:'member',target:{kind:'name',name:'this',receiver:true},name},right:{kind:'name',name}}});
     }
+    // Field/property-targeted attributes belong to the synthesized record
+    // member. Only parameter targets participate in constructor binding.
+    for (const parameter of signature.parameters)
+      parameter.attributes = parameter.attributes.filter(a=>a.target == null || a.target === 'param');
     cls.methods.push({name:cls.name,result:'void',...signature,initializer,primary:true,static:false,
       attributes:cls.attributes.filter(a=>a.target === 'method'),body:{kind:'block',items}});
   }
@@ -413,7 +425,9 @@ export function declarations(p) {
       if (genericParameters) method.genericParameters = genericParameters;
       if (ctor && take(':')) {
         if (!['this','base'].includes(peek())) fail('Expected constructor initializer');
+        const location = p.callerLocation?.();
         method.initializer = {target:next(),args:p.args()};
+        if (location) method.initializer.callerLocation = location;
       }
       method.constraints = ctor || destructor ? [] : constraints();
       if ((cls.kind === 'interface' || flags.has('abstract') || flags.has('extern') || flags.has('partial')) && take(';'))
@@ -463,8 +477,12 @@ export function declarations(p) {
     let initializer;
     if (take(':')) {
       do {
+        const location = p.callerLocation?.();
         bases.push(type());
-        if (peek() === '(') initializer = {target:'base',args:p.args()};
+        if (peek() === '(') {
+          initializer = {target:'base',args:p.args()};
+          if (location) initializer.callerLocation = location;
+        }
       } while (take(','));
       cls.base = bases[0];
     }
@@ -554,10 +572,30 @@ export function declarations(p) {
     // disabled conditional code. Class selection belongs to instantiation.
     if (peek()) fail('Expected type declaration');
     // A project merges after file-local scopes and global imports are known.
-    return {classes:merge ? mergePartials(classes) : classes,usings,externAliases,assemblyAttributes};
+    if (!merge) return {classes,usings,externAliases,assemblyAttributes,attributeScopes};
+    bindAttributeAliases(attributeScopes);
+    return {classes:mergePartials(classes),usings,externAliases,assemblyAttributes};
   }
 
-  return {unit,parameters,methodBody,constraints,attributes};
+  return {unit,parameters,methodBody,constraints,attributes,typeParameters};
+}
+
+// Resolve aliases before combining partial signatures: each attribute has
+// the imports of its own declaration, even when the body is in another file.
+export function bindAttributeAliases(scopes,globals = []) {
+  const global = new Map();
+  for (const u of globals) if (u.alias) global.set(u.alias,u.name);
+  for (const [usings,sites] of scopes) {
+    const local = new Map();
+    for (const u of usings) if (u.alias) local.set(u.alias,u.name);
+    if (!local.size && !global.size) continue;
+    const alias = key=>local.get(key) ?? global.get(key);
+    for (const {attr,verbatim} of sites) {
+      const root = attr.name.split(/[.<]/,1)[0];
+      const path = alias(root) ?? (!verbatim && root === attr.name ? alias(root+'Attribute') : undefined);
+      if (path) attr.aliasTarget = path + attr.name.slice(root.length);
+    }
+  }
 }
 
 function containsAwait(items) {

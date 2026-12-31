@@ -1,8 +1,9 @@
 import { TimeSpan } from './system/dates.js';
-import { format } from './system/strings.js';
+import { format, typedComposite } from './system/strings.js';
+import { withArgumentTypes } from '../runtime/host.js';
 
 export function diagnostics({ tag, now = () => performance.now(), environment,
-  write = text => console.debug(text.replace(/\r?\n$/, '')) } = {}) {
+  tick = ()=>{}, write, writeError } = {}) {
   // A monotonic clock avoids changes to wall-clock time while measuring an
   // interval. Store complete 100 ns units so elapsed and TimeSpan stay aligned.
   const timestamp = () => Math.floor(now() * 10000);
@@ -39,8 +40,78 @@ export function diagnostics({ tag, now = () => performance.now(), environment,
       return result;
     },
   });
+  // Keep the original Debug.WriteLine fallback. New sinks are opt-in.
+  const debugLine = write ?? (text => console.debug(text.replace(/\r?\n$/, '')));
+  const error = writeError ?? write;
+  const newline = environment?.newLine ?? '\n';
+  const typed = fn=>withArgumentTypes((...args)=>fn([],...args),fn);
+  function emit(sink,text,line=true) {
+    const output = line ? text + newline : text;
+    if (output.length>1048576) throw new RangeError('Diagnostic string limit');
+    sink?.(output);
+  }
+  function message(types,pattern,...args) {
+    if (!args.length) return format(pattern,undefined,types[0]);
+    if (typeof pattern!=='string') throw new TypeError('Expected a diagnostic format string');
+    // Explicit params arrays might have been supplied by a host. Never let
+    // formatting a placeholder implicitly invoke an array accessor.
+    if (args.length===1 && Array.isArray(args[0])) {
+      const source = args[0], values = [];
+      if (source.length>100000) throw new RangeError('Diagnostic argument limit');
+      for (let i=0;i<source.length;i++) {
+        tick();
+        const item = Object.getOwnPropertyDescriptor(source,i);
+        if (!item || !Object.hasOwn(item,'value')) throw new TypeError('Expected diagnostic argument data');
+        values.push(item.value);
+      }
+      args[0] = values;
+    }
+    return typedComposite(types,pattern,...args);
+  }
+  function writeMessage(types,line,value,category,sink=write) {
+    if (category!=null && typeof category!=='string') throw new TypeError('Expected a category string');
+    const prefix = category==null ? '' : category + ': ';
+    emit(sink,prefix + format(value,undefined,types[0]),line);
+  }
+  function condition(value) {
+    if (typeof value !== 'boolean') throw new TypeError('Expected a diagnostic condition');
+    return value;
+  }
+  function fail(text,detail) {
+    const reason = format(text) || 'Assertion failed.';
+    emit(error,'Fail: '+reason+(detail==null ? '' : ' '+format(detail)));
+  }
+  const common = {
+    Write:typed((types,value,category)=>writeMessage(types,false,value,category)),
+    WriteLine:typed((types,value,category)=>writeMessage(types,true,value,category)),
+    WriteIf:typed((types,test,value,category)=>{
+      if (condition(test)) writeMessage(types.slice(1),false,value,category);
+    }),
+    WriteLineIf:typed((types,test,value,category)=>{
+      if (condition(test)) writeMessage(types.slice(1),true,value,category);
+    }),
+    Fail:fail,
+    Assert:typed((types,test,text,detail,...args)=>{
+      if (!condition(test)) fail(text,args.length ? message(types.slice(2),detail,...args) : detail);
+    }),
+    Flush() {} // Every write is delivered synchronously.
+  };
   const Debug = Object.freeze({
-    WriteLine(message) { write(format(message) + (environment?.newLine ?? '\n')); },
+    ...common,
+    Print:typed((types,...args)=>emit(write,message(types,...args))),
+    WriteLine:typed((types,value,...args)=>{
+      // A second string selects WriteLine(message, category).
+      if (!args.length || args.length===1 && (args[0]==null || typeof args[0]==='string'))
+        writeMessage(types,true,value,args[0],debugLine);
+      else emit(debugLine,message(types,value,...args));
+    })
   });
-  return { globals: { Stopwatch, Debug }, classes: { Stopwatch: create } };
+  const trace = (sink,level)=>typed((types,...args)=>emit(sink,level+': '+message(types,...args)));
+  const Trace = Object.freeze({
+    ...common,
+    TraceInformation:trace(write,'Information'),
+    TraceWarning:trace(error,'Warning'),
+    TraceError:trace(error,'Error')
+  });
+  return { globals: { Stopwatch, Debug, Trace }, classes: { Stopwatch: create } };
 }

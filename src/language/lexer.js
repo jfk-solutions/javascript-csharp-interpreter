@@ -75,8 +75,8 @@ function symbol(name, index) {
 
 // Validate #line's two grammars. Paths are metadata, so keep slashes inside
 // the quoted path intact and never resolve it against the host file system.
-function lineDirective(rest, index) {
-  let at = 0;
+function lineDirective(rest, index, directiveStart, onLine) {
+  let at = 0, mappedLine, mappedPath;
   function space(required = false) {
     const from = at;
     while (at < rest.length && horizontal.test(rest[at])) at++;
@@ -109,12 +109,15 @@ function lineDirective(rest, index) {
   function path() {
     const end = rest[at] === '"' ? rest.indexOf('"', at + 1) : -1;
     if (end === -1) invalid('Expected quoted path in #line', index + at);
+    if (onLine) mappedPath = rest.slice(at + 1, end);
     at = end + 1;
   }
 
   space(true);
-  if (rest[at] === '(') {
+  const isSpan = rest[at] === '(';
+  if (isSpan) {
     const first = point();
+    mappedLine = first.line;
     expect('-');
     const last = point();
     if (last.line < first.line || (last.line === first.line && last.column < first.column))
@@ -126,20 +129,25 @@ function lineDirective(rest, index) {
     }
     path();
   } else if (/\d/.test(rest[at])) {
-    positive(2147483647);
-    if (at === rest.length) return;
-    space(true);
-    if (at !== rest.length) path();
+    mappedLine = positive(2147483647);
+    if (at !== rest.length) {
+      space(true);
+      if (at !== rest.length) path();
+    }
   } else {
     const name = match(word, rest, at);
     if (name !== 'default' && name !== 'hidden') invalid('Invalid #line directive', index + at);
+    mappedLine = name;
     at += name.length;
   }
   space();
   if (at < rest.length) invalid('Unexpected #line argument', index + at);
+  onLine?.(directiveStart, {line:mappedLine, path:mappedPath}, isSpan);
 }
 
-export function tokenize(source, predefined = []) {
+// Optional token spans are half-open UTF-16 offsets into the original input.
+// Normalizing escapes and format characters can change an identifier's length.
+export function tokenize(source, predefined = [], includeEnds = false, onLine) {
   if (typeof source !== 'string') throw new TypeError('Expected C# source');
   if (source.length > 1_000_000) throw new SyntaxError('Source length limit exceeded');
   const tokens = [];
@@ -228,7 +236,10 @@ export function tokenize(source, predefined = []) {
           if (active && (tokens.length || !/^\s*"[^"]*"\s*(?:\/\/.*)?$/.test(rest)))
             invalid('Expected a quoted script reference before code',index);
           break;
-        case 'line': if (active) lineDirective(rest, end - rest.length); break;
+        case 'line':
+          // Use the original payload, including any U+001A inside the path.
+          if (active) lineDirective(line[2], end - rest.length, index, onLine);
+          break;
         case 'nullable': {
           if (!active) break;
           const valid = /^(?:enable|disable|restore)(?!\ufeff)(?=\s|$)(?:\s+(?:warnings|annotations)(?!\ufeff)(?=\s|$))?/.exec(arg);
@@ -304,12 +315,12 @@ export function tokenize(source, predefined = []) {
       if (!text) invalid('Invalid token', index);
       index += text.length;
     }
-    tokens.push({ text, index:start });
+    tokens.push(includeEnds ? { text, index:start, end:index } : { text, index:start });
     if (tokens.length > 100_000) throw new SyntaxError('Token limit exceeded');
   }
   if (branches.length) invalid('Expected #endif', index);
   if (regions.length) invalid('Expected #endregion', index);
-  tokens.push({ text: '', index });
+  tokens.push(includeEnds ? { text:'', index, end:index } : { text:'', index });
   return tokens;
 }
 

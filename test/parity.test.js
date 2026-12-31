@@ -15,11 +15,12 @@ const fixtures = [
   'UserConversions', 'GenericConstraints', 'StructValues', 'ExtensionMembers', 'ConditionalOperators',
   'NullableOperators', 'QueryExpressions', 'Tuples', 'References', 'Deconstruction', 'Dispatch', 'Patterns',
   'Boxing', 'HotLoops', 'OverloadSelection', 'IndexersAndKeys', 'NaturalLambdas', 'LambdaInference',
-  'EmptyQueries', 'DtoQueries', 'NamespaceLookup'
+  'EmptyQueries', 'DtoQueries', 'NamespaceLookup', 'CallerInfo'
 ];
 for (const fixture of fixtures) {
   describe('.NET 11 parity for ' + fixture, async () => {
-    const source = read(fixture + '.cs');
+    const text = read(fixture + '.cs');
+    const source = fixture === 'CallerInfo' ? [{path:'/virtual/test/parity/CallerInfo.cs',source:text}] : text;
     const methods = parse(source).classes[0].methods.filter(m => m.modifiers.includes('public'));
     const script = await new CSharpInterpreter().createAsync(source, fixture);
     after(() => script.dispose());

@@ -44,12 +44,16 @@ export function statements(p) {
           throw new TypeError('Expected a writable ref return');
         frame.referenceResult = context;
       }
-      const method = p.resolveMethod(node,args,names,context?.types,p.scriptType(frame.receiver));
+      const owner = frame.owner ?? p.scriptType(frame.receiver);
+      const method = p.resolveMethod(node,args,names,context?.types,owner);
       if (!method) throw new TypeError('Invalid type arguments for '+node.name);
       frame.result = method.result;
       if (method.body?.async && method.body.iterator) frame.iteratorParameters = method.parameters;
-      if (context) context.type = method.result;
-      bindParameters(frame,select([method],args,names,isType,p.scriptType),evaluate,declare);
+      if (context) {
+        context.type = method.result;
+        context.typeOwner = owner;
+      }
+      bindParameters(frame,select([method],args,names,isType,p.scriptType,owner),evaluate,declare);
       return invokeBody(method.body,frame,context);
     },node.parameters.length);
     declare(locals,node.name,fn);

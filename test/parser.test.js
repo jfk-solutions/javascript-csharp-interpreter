@@ -2,6 +2,46 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from '../src/parser.js';
 
+test('caller information preserves source spelling and individual chained call sites', () => {
+  const [type] = parse(`using System.Runtime.CompilerServices;
+class C {
+  C Run(int n) =>
+    new C()
+      .Test(number: /*before*/ checked((@n + /*keep*/ 0x0_F)) /*after*/)
+      .Next(ref @n, out int answer);
+  C Test(int number, [CallerArgumentExpression("number")] string text = "",
+      [CallerLineNumber] int line = 0) => this;
+  C Next(ref int n, out int value) { value = n; return this; }
+}`,undefined,true).classes;
+  const next = type.methods[0].body.expr;
+  const testCall = next.callee.target;
+  const created = testCall.callee.target;
+  assert.deepEqual(next.args.map(arg => arg.callerText), ['@n','int answer']);
+  assert.equal(testCall.args[0].callerText, '@n + /*keep*/ 0x0_F');
+  assert.equal(created.callerText, 'new C()');
+  assert.equal(testCall.callerText, 'new C()\n      .Test(number: /*before*/ checked((@n + /*keep*/ 0x0_F)) /*after*/)');
+  assert.deepEqual([created,testCall,next].map(node => node.callerLocation.line), [4,5,6]);
+});
+
+test('caller argument source distinguishes grouping, internal parentheses and conditional access', () => {
+  const [type] = parse(`using System.Runtime.CompilerServices;
+class C {
+  C Value => this;
+  C Read(int n, [CallerArgumentExpression("n")] string text = "") => this;
+  C Run(C item, int n) => (item!)?.Value.Read(((n + 1) * 2)!).Read((n));
+  int At(int[] list, int n) => list[checked(n + 1)];
+}`,undefined,true).classes;
+  const last = type.methods.find(method => method.name === 'Run').body.expr;
+  const first = last.callee.target;
+  assert.equal(last.args[0].callerText,'n');
+  assert.equal(first.args[0].callerText,'(n + 1) * 2');
+  assert.equal(first.callee.target.callerText,'.Value');
+  assert.equal(last.callee.target.callerText,'.Value.Read(((n + 1) * 2)!)');
+  const index = type.methods.find(method => method.name === 'At').body.expr;
+  assert.equal(index.target.callerText,'list');
+  assert.equal(index.args[0].callerText,'n + 1');
+});
+
 test('nullable array patterns leave the surrounding collection conditional intact',()=>{
   for (const pattern of ['int?[] x','int?[] { Length: 1 }','int?[,] x',
       'int?[] and not null','string?[] x','int?[]?[] x']) {

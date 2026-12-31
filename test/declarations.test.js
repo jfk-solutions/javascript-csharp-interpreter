@@ -131,6 +131,71 @@ test('parameter attributes and variance survive partial declarations and extensi
   assert.deepEqual(labels(tools.methods[0].parameters[0]),['receiver']);
 });
 
+test('caller attributes retain arguments, targets and aliases across callable declarations', () => {
+  const {classes:[report,entry,primary,logger,tools]} = parse(`
+    using System.Runtime.CompilerServices;
+    using Expr = global::System.Runtime.CompilerServices.CallerArgumentExpressionAttribute;
+    using Info = System.Runtime.CompilerServices;
+    delegate string Report(int value, [param: CallerArgumentExpression(nameof(value))] string expr = "");
+    record Entry([property: System.Obsolete] [param: CallerMemberName] string Member = "");
+    class Primary([CallerFilePath] string file = "") {}
+    partial class Logger {
+      public Logger([CallerLineNumber] int line = 0) {}
+      public void Write([global::System.Runtime.CompilerServices.CallerMemberNameAttribute] string member = "") {
+        static string Local(int n, [Expr(parameterName: nameof(n))] string expr = "") => expr;
+      }
+      public partial string Capture(int argument, [Expr("argument")] string expr = "");
+    }
+    partial class Logger {
+      public partial string Capture(int input, string source) => source;
+    }
+    static class Tools {
+      public static string Describe(this string text, [Info.CallerArgumentExpression("text")] string expr = "") => expr;
+      extension(string receiver) {
+        public string Name([CallerArgumentExpression(nameof(receiver))] string expr = "") => expr;
+      }
+    }
+  `,undefined,true);
+  const [ctor,write,capture] = logger.methods;
+  const [local] = write.body.items;
+  const attr = method=>method.parameters.at(-1).attributes[0];
+  assert.equal(attr(report.methods[0]).target,'param');
+  assert.equal(attr(report.methods[0]).args[0].value,'value');
+  assert.deepEqual(entry.methods[0].parameters[0].attributes.map(a=>a.name),['CallerMemberName']);
+  assert.deepEqual(entry.fields[0].attributes.map(a=>a.name),['System.Obsolete']);
+  assert.equal(attr(primary.methods[0]).name,'CallerFilePath');
+  assert.equal(attr(ctor).name,'CallerLineNumber');
+  assert.equal(attr(write).name,'global::System.Runtime.CompilerServices.CallerMemberNameAttribute');
+  assert.equal(attr(local).args[0].argName,'parameterName');
+  assert.equal(attr(local).args[0].value,'n');
+  assert.equal(attr(local).aliasTarget,'System.Runtime.CompilerServices.CallerArgumentExpressionAttribute');
+  assert.equal(attr(capture).args[0].value,capture.parameters[0].definitionName);
+  assert.equal(attr(capture).aliasTarget,attr(local).aliasTarget);
+  assert.equal(attr(tools.methods[0]).aliasTarget,'System.Runtime.CompilerServices.CallerArgumentExpression');
+  assert.equal(attr(tools.methods[1]).args[0].value,tools.methods[1].parameters[0].name);
+});
+
+test('caller aliases use the defining file and later global imports before partial merging', () => {
+  const {classes:[type]} = parse([
+    {path:'definition.cs',source:`
+      using Origin = System.Runtime.CompilerServices.CallerFilePathAttribute;
+      partial class C { public partial void M([Origin] string file = "", [Line] int line = 0); }
+    `},
+    {path:'body.cs',source:`
+      using Origin = System.Runtime.CompilerServices.CallerMemberNameAttribute;
+      partial class C {
+        public partial void M(string file, int line) {
+          static void Inner([Origin] string member = "", [Line] int n = 0) {}
+        }
+      }
+    `},
+    {path:'global.cs',source:'global using LineAttribute = System.Runtime.CompilerServices.CallerLineNumberAttribute;'}
+  ]);
+  const targets = method=>method.parameters.map(p=>p.attributes[0].aliasTarget.split('.').at(-1));
+  assert.deepEqual(targets(type.methods[0]),['CallerFilePathAttribute','CallerLineNumberAttribute']);
+  assert.deepEqual(targets(type.methods[0].body.items[0]),['CallerMemberNameAttribute','CallerLineNumberAttribute']);
+});
+
 test('contextual keywords, escaped identifiers and parameter modifiers', () => {
   const {classes:[api]} = parse(`
     static class Api {

@@ -2,6 +2,7 @@ import {convert, simple, typeArguments, typePath} from './types.js';
 import {canonical,delegateSignature,lambdaOutput,nullableSyntax,projection,scalarType,widening} from './generics.js';
 import {scriptAssignable} from './assignability.js';
 import {markBox} from './boxing.js';
+import {callerInfo,callerDefault} from './caller-info.js';
 import {inferOutType,isReference} from './references.js';
 import {Thrown,makeException} from './errors.js';
 
@@ -424,7 +425,8 @@ export function candidate(method,args,names,isType,scriptType,owner) {
   }
   const defaults = supplied.size < params.length;
   if (defaults && params.some((p,i)=>!supplied.has(i) && !p.init)) return;
-  return {method,values,supplied,conversions,expanded,sourceTypes,boxes,isType,defaults};
+  const caller = defaults ? callerInfo(args,params) : undefined;
+  return {method,values,supplied,conversions,expanded,sourceTypes,boxes,isType,defaults,caller};
 }
 
 // When inference produced equivalent parameter lists, compare their original
@@ -513,13 +515,16 @@ export function bind(locals,selection,evaluate,define = declare) {
   const {method,values,supplied} = selection;
   for (let i=0;i<method.parameters.length;i++) {
     const {name,type,init,modifier,readonly} = method.parameters[i];
-    const value = supplied.has(i) ? values[i] : evaluate(init,locals,type);
+    const provided = supplied.has(i);
+    const info = !provided && selection.caller ? callerDefault(selection,i) : undefined;
+    const value = provided ? values[i] : info ?? evaluate(init,locals,type);
     if (isReference(value)) {
       if (modifier === 'out') inferOutType(value,type);
       locals.bindings.set(name,aliasCell(type,value,readonly || modifier === 'in',define.copyValue));
     } else {
       const element = selection.expanded && modifier === 'params' && define !== declare ? elementType(type) : undefined;
-      const source = selection.sourceTypes?.[i], boxes = selection.boxes?.[i];
+      const source = info == null ? selection.sourceTypes?.[i] : typeof info === 'number' ? 'int' : 'string';
+      const boxes = selection.boxes?.[i];
       const ref = define(locals,name,value,type,false,element,source);
       if (element && (/\[\]\??$/.test(type) || simple(type) === 'List')) {
         // define() coerces the expanded elements into a fresh array. Store

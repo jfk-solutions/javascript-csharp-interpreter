@@ -7,6 +7,60 @@ function create(members) {
   return new CSharpInterpreter().create('class Sample {' + members + '}');
 }
 
+test('caller defaults belong to the visible interface and follow named argument order',t=>{
+  const script = new CSharpInterpreter().create(`
+    using System.Runtime.CompilerServices;
+    interface IReport {
+      string Describe(int left, int right,
+        [CallerArgumentExpression(nameof(left))] string expression = "-",
+        [CallerMemberName] string caller = "-");
+    }
+    class Report : IReport {
+      public string Describe(int a, int b, string text = "manual", string source = "manual")
+        => $"{a}/{b}/{text}/{source}";
+    }
+    class Sample {
+      int calls;
+      int Next() => ++calls;
+      string Run() {
+        IReport report = new Report();
+        return report.Describe(right: Next(), left: Next() + 5) + "/" + calls;
+      }
+    }
+  `,'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'7/1/Next() + 5/Run/2');
+});
+
+test('caller metadata is injected only after overload selection and never overrides explicit values',t=>{
+  const script = create(`
+    string Pick(int n) => "one";
+    string Pick(int n, [System.Runtime.CompilerServices.CallerMemberNameAttribute] string member = "fallback")
+      => member;
+    string Location([System.Runtime.CompilerServices.CallerLineNumber] int line = 23,
+      [System.Runtime.CompilerServices.CallerFilePath] string file = "host")
+      => $"{line}/{file}";
+    string Run() => Pick(1) + "/" + Pick(1, "given") + "/" + Location(0, "");
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'one/given/0/');
+  assert.equal(script.invoke('Location'),'23/host');
+});
+
+test('caller attributes use the call site file and line across source files',t=>{
+  const script = new CSharpInterpreter().create([
+    {path:'Helpers.cs',source:`using System.Runtime.CompilerServices;
+      using Member = System.Runtime.CompilerServices.CallerMemberNameAttribute;
+      static class Helpers {
+        public static string Read([Member] string name = "-", [CallerLineNumber] object line = null,
+          [CallerFilePath] string source = "-") => $"{name}/{line}/{line.GetType().Name}/{source}";
+      }`},
+    {path:'/virtual/Caller.cs',source:'class Sample {\n string Run() =>\n Helpers.Read();\n}'}
+  ],'Sample');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),'Run/3/Int32//virtual/Caller.cs');
+});
+
 test('namespace-qualified overloads distinguish value types, enum constants and delegate declarations',t=>{
   const script = new CSharpInterpreter().create(`
     namespace Left { struct Key {} enum Mode { On } delegate int Read(); }
@@ -488,6 +542,58 @@ test('generic collection candidates require compatible element types and allow c
   `);
   t.after(()=>script.dispose());
   assert.equal(script.invoke('Run'),'Int32parentobject');
+});
+
+test('extension caller attributes retain receiver and argument syntax and the original source location',t=>{
+  const files = [
+    {path:'Extensions.cs',source:`using System.Runtime.CompilerServices;
+static class Extensions {
+  public static string Describe<T>(this T source, int amount,
+    [CallerArgumentExpression("source")] string expr = "",
+    [CallerArgumentExpression("amount")] string arg = "",
+    [CallerMemberName] string owner = "",
+    [CallerFilePath] string file = "",
+    [CallerLineNumber] int line = 0)
+    => expr + "|" + arg + "|" + owner + "|" + file + "|" + line;
+  public static string Change(this ref int value,
+    [CallerArgumentExpression("value")] string expr = "") {
+    value++;
+    return expr;
+  }
+  extension(int n) {
+    public string Label([CallerArgumentExpression("n")] string receiver = "",
+      [CallerMemberName] string owner = "") => receiver + ":" + owner;
+    public string this[int x, [CallerArgumentExpression("n")] string receiver = "",
+      [CallerArgumentExpression("x")] string arg = "", [CallerMemberName] string owner = ""]
+      => receiver + ":" + arg + ":" + owner;
+  }
+}`},
+    {path:'Sample.cs',source:`class Sample {
+  int count;
+  int Next() => ++count;
+  public string Run() => (Next() + 1).Describe(amount: count * 2) + "|" + count;
+  public string Override() => Next().Describe(owner: "manual", amount: 3, expr: "given");
+  public string Reference() => count.Change() + "|" + count;
+  public string Conditional() { string s = "hello"; return s?.Describe(4); }
+  public string Static() => Extensions.Describe(Next(), 1);
+  public string Multiline() => Next()
+    .Describe(5);
+  public string Block() => (2 + 3).Label();
+  public string Index() => (3 + 4)[count + 1];
+}`}
+  ];
+  const session = new CSharpInterpreter().createSession(files);
+  t.after(()=>session.dispose());
+  for (const [method,expected] of [
+    ['Run','Next() + 1|count * 2|Run|Sample.cs|4|1'],
+    ['Override','given|3|manual|Sample.cs|5'],
+    ['Reference','count|1'],
+    ['Conditional','s|4|Conditional|Sample.cs|7'],
+    ['Static','Next()|1|Static|Sample.cs|8'],
+    ['Multiline','Next()|5|Multiline|Sample.cs|10'],
+    ['Block','2 + 3:Block'],
+    ['Index','3 + 4:count + 1:Index']
+  ]) assert.equal(session.create('Sample').invoke(method),expected,method);
 });
 
 test('extension overloads compare the original generic receiver shapes',t=>{
