@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {loadAssembly} from '@jfk-solutions/javascript-csharp-interpreter/managed';
 
-const bytes = Buffer.from(readFileSync(new URL('./fixtures/managed.b64',import.meta.url),'utf8'),'base64');
+const bytes = readFileSync(new URL('./fixtures/ManagedFixture.dll',import.meta.url));
 const type = 'Samples.Calculator';
 
 test('load a .NET Release assembly and execute selected typed methods in JavaScript',()=>{

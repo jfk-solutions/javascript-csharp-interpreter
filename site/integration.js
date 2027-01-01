@@ -1,3 +1,5 @@
+import fixtureURL from '../test/fixtures/ManagedFixture.dll?url&no-inline';
+
 const source = `class Controller {
     public void Update() {
         var scale = new Scale(2);
@@ -35,8 +37,8 @@ function managedSnippet(value) {
   return `import { readFile } from 'node:fs/promises';
 import { loadAssembly } from './src/managed/index.js';
 
-const text = await readFile('test/fixtures/managed.b64', 'utf8');
-const assembly = loadAssembly(Buffer.from(text, 'base64'));
+const bytes = await readFile('test/fixtures/ManagedFixture.dll');
+const assembly = loadAssembly(bytes);
 
 try {
   const type = 'Samples.Calculator';
@@ -48,11 +50,12 @@ try {
 }
 
 async function runManaged(value) {
-  const [{loadAssembly},{default:text}]=await Promise.all([
+  const [{loadAssembly},response]=await Promise.all([
     import('../src/managed/index.js'),
-    import('../test/fixtures/managed.b64?raw')
+    fetch(fixtureURL)
   ]);
-  const assembly=loadAssembly(Uint8Array.from(atob(text),c=>c.charCodeAt(0)));
+  if (!response.ok) throw new Error('Unable to load ManagedFixture.dll (HTTP '+response.status+').');
+  const assembly=loadAssembly(new Uint8Array(await response.arrayBuffer()));
   try {
     const add=assembly.bind('Samples.Calculator','Add',['int','int']);
     return `Add(${value}, 30) → ${add(value,30)}`;
@@ -82,6 +85,7 @@ try {
 }
 
 export function integration() {
+  document.querySelector('#managed-download').href=fixtureURL;
   const meter = document.querySelector('#meter');
   const code = document.querySelector('#host');
   const result = document.querySelector('#result');

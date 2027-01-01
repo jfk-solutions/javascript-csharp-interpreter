@@ -4,14 +4,13 @@ Use the optional `@jfk-solutions/javascript-csharp-interpreter/managed` entry po
 
 ## Try the sample assembly
 
-Run this example as an ES module from the repository root in Node.js. The [fixture](../test/fixtures/managed.b64) stores the compiled [calculator](../tools/ManagedFixture/Calculator.cs) as Base64 text. Decode the text once. For a binary DLL, pass the bytes returned by `readFile` directly.
+Run this example as an ES module from the repository root in Node.js. The [sample DLL](../test/fixtures/ManagedFixture.dll) contains the compiled [calculator](../tools/ManagedFixture/Calculator.cs). Pass its bytes directly to `loadAssembly`.
 
 ```js
 import { readFile } from 'node:fs/promises';
 import { loadAssembly } from '@jfk-solutions/javascript-csharp-interpreter/managed';
 
-const encoded = await readFile('test/fixtures/managed.b64', 'utf8');
-const bytes = Buffer.from(encoded, 'base64');
+const bytes = await readFile('test/fixtures/ManagedFixture.dll');
 const assembly = loadAssembly(bytes, { maxSteps: 10000, maxDepth: 16 });
 try {
   console.log(assembly.name);
@@ -45,8 +44,8 @@ import { readFile } from 'node:fs/promises';
 import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
 import { loadAssembly, managedGlobals } from '@jfk-solutions/javascript-csharp-interpreter/managed';
 
-const data = await readFile('test/fixtures/managed.b64', 'utf8');
-const assembly = loadAssembly(Buffer.from(data, 'base64'));
+const bytes = await readFile('test/fixtures/ManagedFixture.dll');
+const assembly = loadAssembly(bytes);
 try {
   const globals = managedGlobals(assembly, [{
     type: 'Samples.Calculator',

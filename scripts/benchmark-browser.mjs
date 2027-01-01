@@ -26,7 +26,7 @@ if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 1000)
 const root = fileURLToPath(new URL('../',import.meta.url));
 const baseline = values.compare && resolve(values.compare);
 const {chromium} = await import(values.playwright ? pathToFileURL(resolve(values.playwright)).href : 'playwright');
-const fixture = await readFile(new URL('../test/fixtures/managed.b64',import.meta.url),'utf8');
+const fixture = await readFile(new URL('../test/fixtures/ManagedFixture.dll',import.meta.url));
 
 async function bundle(directory) {
   const entry = 'virtual:benchmark';
@@ -69,7 +69,7 @@ const workloads = [
 async function prepare(browser,code) {
   const page = await browser.newPage({offline:true,serviceWorkers:'block'});
   await page.addScriptTag({content:code});
-  await page.evaluate(async ({base64,linqSource,linqBatches})=>{
+  await page.evaluate(async ({fixture,linqSource,linqBatches})=>{
     const engine = new Bench.CSharpInterpreter();
     const queries = await engine.createAsync(linqSource,'Queries');
     const field = engine.create('class Work { int Value; public int Run(int n) { Value=n+1; return Value; } }');
@@ -140,7 +140,7 @@ async function prepare(browser,code) {
           return total;
         }
       }`, 'Work');
-    const assembly = Bench.loadAssembly(Uint8Array.from(atob(base64),c=>c.charCodeAt(0)));
+    const assembly = Bench.loadAssembly(Uint8Array.from(fixture));
     const managed = assembly.bind('Samples.Calculator','Sum',['int']);
     const cases = {
       'source-field':i=>field.invoke('Run',i),
@@ -161,7 +161,7 @@ async function prepare(browser,code) {
       for (let i=0;i<count;i++) checksum += run(i);
       return {elapsed:performance.now()-start,checksum};
     };
-  },{base64:fixture,linqSource,linqBatches});
+  },{fixture:Array.from(fixture),linqSource,linqBatches});
   return page;
 }
 

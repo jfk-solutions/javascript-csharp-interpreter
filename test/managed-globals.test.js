@@ -7,8 +7,8 @@ import {loadAssembly,managedGlobals} from '../src/managed/index.js';
 const sum = {type:'Samples.Calculator',name:'Add',parameters:['int','int'],as:'Sum'};
 
 function calculator(t,options={}) {
-  const image = readFileSync(new URL('./fixtures/managed.b64',import.meta.url),'utf8');
-  const assembly = loadAssembly(Buffer.from(image,'base64'));
+  const image = readFileSync(new URL('./fixtures/ManagedFixture.dll',import.meta.url));
+  const assembly = loadAssembly(image);
   t.after(()=>assembly.dispose());
   const globals = managedGlobals(assembly,[
     {...sum,as:'Plus'},

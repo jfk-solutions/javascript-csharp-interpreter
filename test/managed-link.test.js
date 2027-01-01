@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {loadAssembly} from '../src/managed/index.js';
 
-const fixture = Buffer.from(readFileSync(new URL('./fixtures/managed.b64',import.meta.url),'utf8'),'base64');
+const fixture = readFileSync(new URL('./fixtures/ManagedFixture.dll',import.meta.url));
 const calculator = 'Samples.Calculator';
 
 // Match the original header and instruction bytes, independently of the

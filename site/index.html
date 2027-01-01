@@ -109,7 +109,7 @@
       </div>
       <p id="objects-intro">Expose a meter through <code>globals</code> and register a factory in <code>classes</code>. C# can then read the meter, construct a scale and write the result back to JavaScript.</p>
       <p id="provider-intro" hidden>C# writes a reading to <code>/meter.txt</code>. JavaScript calls <code>flush()</code> to save changes in memory. Run twice with the same value to see the second write skipped. Reloading clears the file. <a href="./docs/providers/">Choose an adapter</a> or <a href="./docs/custom-providers/">build your own provider →</a></p>
-      <p id="managed-intro" hidden>Call <code>Calculator.Add(int, int)</code> from a compiled C# library. This page loads the bundled DLL and interprets its CIL in your browser. The Node.js example reads the same bytes from the repository. <a href="./docs/managed/">Managed DLL guide →</a></p>
+      <p id="managed-intro" hidden>Call <code>Calculator.Add(int, int)</code> from a compiled C# library. The browser fetches <a id="managed-download" download="ManagedFixture.dll">ManagedFixture.dll</a> and interprets its CIL. The Node.js example reads the same file from the repository. <a href="./docs/managed/">Managed DLL guide →</a></p>
       <div class="snippet"><div class="tools"><span class="file"><b>JS</b> host.mjs</span><button id="copy-host"><i data-icon="copy"></i><span>Copy</span></button></div>
         <pre id="host"></pre>
         <div class="demo"><label><span id="meter-label">Meter.Value</span> <input type="number" value="12" min="-10000" max="10000" id="meter"></label><button class="primary" id="execute"><i data-icon="play"></i> Run example</button><output id="result" for="meter" aria-live="polite"></output></div>

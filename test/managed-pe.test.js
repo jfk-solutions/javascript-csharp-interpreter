@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {readPE} from '../src/managed/pe.js';
 
 test('the compiled managed fixture exposes the standard CLI heaps without loading native code',()=>{
-  const image = Buffer.from(readFileSync(new URL('./fixtures/managed.b64',import.meta.url),'utf8'),'base64');
+  const image = readFileSync(new URL('./fixtures/ManagedFixture.dll',import.meta.url));
   const {streams} = readPE(image);
   for (const name of ['#~','#Strings','#Blob','#GUID','#US'])
     assert.ok(streams.get(name) instanceof Uint8Array,name);

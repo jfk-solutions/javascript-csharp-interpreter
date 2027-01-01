@@ -13,7 +13,7 @@ static void Verify<T>(T actual, T expected, [CallerArgumentExpression(nameof(act
 }
 
 static string FixturePath([CallerFilePath] string source = "") =>
-    Path.GetFullPath("../../../test/fixtures/managed.b64", Path.GetDirectoryName(source)!);
+    Path.GetFullPath("../../../test/fixtures/ManagedFixture.dll", Path.GetDirectoryName(source)!);
 
 if (args is not ([] or ["--check"])) throw new ArgumentException("Expected no arguments or --check.");
 Verify(Calculator.Add(13, -5), 8);
@@ -37,9 +37,9 @@ var path = FixturePath();
 if (args.Length == 0)
 {
     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-    File.WriteAllText(path, Convert.ToBase64String(bytes) + "\n");
+    File.WriteAllBytes(path, bytes);
 }
-else if (!bytes.AsSpan().SequenceEqual(Convert.FromBase64String(File.ReadAllText(path))))
+else if (!bytes.AsSpan().SequenceEqual(File.ReadAllBytes(path)))
     throw new InvalidOperationException("Regenerate the managed fixture.");
 Console.WriteLine($"Verified .NET behavior and {bytes.Length} bytes of ManagedFixture.dll");
 #endif

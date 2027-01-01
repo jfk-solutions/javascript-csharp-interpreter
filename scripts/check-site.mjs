@@ -71,6 +71,16 @@ function check(file,{key,value}) {
 }
 
 collect();
+// The DLL link and fetch URL come from Vite's JavaScript asset import. There
+// is no static href for the HTML scanner to follow. Require a separate binary
+// matching the source fixture, even if a future sample fits the inline limit.
+const dlls = [...files].filter(file=>/^assets\/ManagedFixture-[\w-]+\.dll$/.test(file));
+if (dlls.length!==1) problems.push('Expected one emitted ManagedFixture.dll asset');
+else {
+  const expected = readFileSync(new URL('../test/fixtures/ManagedFixture.dll',import.meta.url));
+  if (!expected.equals(readFileSync(join(root,dlls[0]))))
+    problems.push('Built DLL differs from test/fixtures/ManagedFixture.dll');
+}
 for (const file of files) if (/\.html?$/i.test(file)) pages.set(file,scan(file));
 const guides = [...pages.keys()].filter(file=>/^docs\/[^/]+\/index\.html$/.test(file));
 if (!pages.has('index.html')) problems.push('Missing homepage index.html');

@@ -268,7 +268,7 @@ async function workloads(directory) {
   const managed = resolve(directory,'src/managed/index.js');
   if (existsSync(managed)) {
     const {loadAssembly} = await import(pathToFileURL(managed).href);
-    const bytes = Buffer.from(readFileSync(new URL('../test/fixtures/managed.b64',import.meta.url),'utf8'),'base64');
+    const bytes = readFileSync(new URL('../test/fixtures/ManagedFixture.dll',import.meta.url));
     const bind = a=>a.bind('Samples.Calculator','Sum',['int']);
     measure('managed-load-bind',50,()=>{
       const a = loadAssembly(bytes);
