@@ -47,7 +47,7 @@
     <section class="wrap block" id="engine">
       <div class="label">01 / Under the hood</div>
       <h2>How C# runs here<span>.</span></h2>
-      <p>JavaScript parses your C# into a syntax tree and executes it directly. The playground runs that interpreter in a Web Worker so you can stop a script while it runs.</p>
+      <p>Execution starts with a syntax tree. Frequently called integer methods can switch to <a href="./docs/performance/#compare-source-and-bytecode">verified bytecode</a>. Both paths run in JavaScript inside the playground’s Web Worker, where you can stop a script at any time.</p>
       <div class="engine">
         <article>
           <h3>C# source</h3>

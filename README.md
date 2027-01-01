@@ -1,6 +1,6 @@
 # JavaScript C# Interpreter
 
-Run C# scripts in a browser, a Web Worker or Node.js. The interpreter parses source and evaluates the syntax tree in JavaScript. It needs no .NET installation and has no runtime dependencies. The host supplies application objects and decides which methods to call.
+Run C# scripts in a browser, a Web Worker or Node.js. The interpreter starts with a syntax tree and compiles frequently called integer methods to verified bytecode when eligible. Both paths run in JavaScript. It needs no .NET installation and has no runtime dependencies. The host supplies application objects and decides which methods to call.
 
 [Project homepage](https://jfk-solutions.github.io/javascript-csharp-interpreter/) · [Developer guides](https://jfk-solutions.github.io/javascript-csharp-interpreter/docs/getting-started/) · [Bundle sizes](https://jfk-solutions.github.io/javascript-csharp-interpreter/#size) · [TypeScript declarations](src/index.d.ts) · [Examples and tests](test)
 
@@ -1039,7 +1039,11 @@ Marshaled layouts assume default packing of 8 bytes and ANSI characters. Explici
 
 `source-sum-100` and `managed-sum-100` sum the same integers from 1 to 100. Both reuse an initialized entry point. The managed measurement calls a bound function directly. The source measurement includes method lookup via `invoke`. The separate `managed-load-bind` workload reads an assembly already in memory, binds the method, calls it once with 1 and disposes the assembly.
 
-Source execution uses the syntax tree evaluator. Run `npm run benchmark -- --generic --rounds 41` on Node.js 24 to disable the integer loop optimization in the benchmark process. Managed methods and `DynamicMethod` delegates use the verified CIL stack VM. It selects dense dispatch IDs and specializes unchecked Int32 addition, subtraction and multiplication after verification.
+On the 24th call, the interpreter checks whether it can compile the whole method. The first supported subset covers short methods with exact by-value `int` inputs, `int` locals and an `int` result. It handles integer arithmetic, bit operations, comparisons in conditions, `if`, `for` and `while`. The compiler verifies the generated CIL and maps stack operands to registers in a JavaScript VM. Each invocation gets fresh registers. Source step limits apply before and after compilation.
+
+Diagnostics, extension operators and unsupported bodies such as calls, field access, checked expressions and reference parameters keep the syntax tree evaluator. Run `npm run benchmark -- --generic --rounds 41` on Node.js 24 to disable both source bytecode and the simple integer loop optimization in the benchmark process. Managed DLL methods and `DynamicMethod` delegates use the CIL stack VM.
+
+For browser comparisons with a locally installed Playwright and Chromium, use `node scripts/benchmark-browser.mjs --compare ../baseline --rounds 41`. Pass `--playwright /path/to/playwright/index.mjs` to use an installation outside this checkout. The command bundles both versions in memory, runs offline and checks each batch.
 
 For browser apps that run scripts without calling `analyzeProject()`, import `CSharpInterpreter` from `@jfk-solutions/javascript-csharp-interpreter/runtime`. This entry retains multi-file sessions, optional CLR loading and providers. The main package also includes project analysis.
 

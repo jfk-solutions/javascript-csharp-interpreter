@@ -94,8 +94,25 @@ Use the parsing and creation cases for startup changes, the session entry case f
 
 ## Compare source and bytecode
 
-C# source runs through a syntax tree evaluator. Simple integer loops can bind directly to local variables. On Node.js 24, `--generic` disables this optimization in the benchmark process so you can measure the same source with the general evaluator.
+C# source starts on the syntax tree evaluator. Simple integer loops can bind directly to local variables. On the 24th call to a method the interpreter checks whether the entire body can run as bytecode. Reusing the same session lets calls share that compiled plan. Each call still has its own arguments and locals.
 
-The [managed assembly loader](../managed/) and `DynamicMethod` share a stack VM for Common Intermediate Language (CIL) bytecode. The verifier checks operands and stack types before the VM selects fast instructions for common operations. Every executed instruction consumes a step. Ordinary source does not automatically compile to CIL.
+For example, this method takes the bytecode path after warmup when called with two ordinary integers.
 
-Compare `source-sum-100` and `managed-sum-100` for repeated sums of 1 through 100. Source calls go through `invoke`; the VM uses an already bound method. The `managed-load-bind` case includes reading the assembly from memory, binding, one small call and disposal. A faster loop may still cost more for one-off use.
+```csharp
+public int Gcd(int a, int b) {
+    while (b != 0) {
+        int remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    return a;
+}
+```
+
+The compiler accepts small methods with by-value `int` parameters, local integers, arithmetic, shifts, branches and simple loops. It verifies the generated CIL, then maps the stack operations to registers for faster execution. The same source step limits apply. Diagnostics, extension operators, host calls, field access, reference parameters and checked expressions keep the regular evaluator. On Node.js 24, `--generic` disables both source optimizations in the benchmark process.
+
+The [managed assembly loader](../managed/) and `DynamicMethod` use a stack VM for Common Intermediate Language (CIL) bytecode. Both execution paths share the verifier. For managed code, every executed instruction consumes a step.
+
+Compare `source-sum-100` and `managed-sum-100` for repeated sums of 1 through 100. Source calls go through `invoke` and the managed VM uses an already bound method. The `managed-load-bind` case includes reading the assembly from memory, binding, one small call and disposal. A faster loop may still cost more for one-off use.
+
+With Playwright and Chromium installed locally, run `node scripts/benchmark-browser.mjs --compare ../baseline --rounds 41` for an offline comparison of minified builds. It checks polynomial evaluation, the Euclidean algorithm and both summation paths. Use `--json` to inspect individual samples.

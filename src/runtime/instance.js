@@ -43,6 +43,7 @@ import {conditions} from './conditions.js';
 import {dispatchTable} from './dispatch.js';
 import {moduleInitializers,validateInitializers} from '../language/module-initializers.js';
 import {validateSemantics} from '../semantics/validate.js';
+import {sourceBytecode} from './source-bytecode.js';
 
 // Share the accessors across reads, but resolve the box on every access so
 // aliases see changes made by other references or by the host.
@@ -376,6 +377,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   }
   local.copyValue = copyValue;
   function implicit(value,type,sourceType,local=true) {
+    if (type==='int' && sourceType==='int' && typeof value==='number' && value===(value|0)) return value;
     const view = asSpan(value,type);
     if (view) return view;
     if (options.hostConversions.get(value) || simple(type) === 'decimal') return coerce(value,type,'implicit',false,sourceType);
@@ -492,6 +494,9 @@ export function createSession(unit,options,extra,perEntry=true) {
     extension.hasOperator(value,op,hint,owner);
   Object.assign(p,conditions(p));
   p.hasExtensionOperators = extension.hasOperators;
+  const compiledBody = options.diagnostics || p.hasExtensionOperators ? null : sourceBytecode(count=>{
+    if ((budget.steps+=count)>maxSteps) throw new RangeError('Step limit exceeded');
+  });
   p.binaryOperator = (op,checked,a,b,left,right,scope)=>
     declaredOperator(op,checked,false,[a,b],[left,right]) ?? extension.operator(op,checked,[a,b],[left,right],scope);
   p.unaryOperator = (op,checked,value,type,scope)=>
@@ -509,6 +514,15 @@ export function createSession(unit,options,extra,perEntry=true) {
     const {method} = selection;
     context.type = selection.returnType ?? method.result;
     context.typeOwner = method.lexical ?? selection.owner;
+    // Selection has already checked overloads and the receiver. Bypass local
+    // cells only for exact positional Int32 values, never defaults, converters
+    // or references. The bytecode frame copies its inputs on every invocation.
+    const compiled = compiledBody?.(method);
+    if (compiled && !context.requestReference && selection.defaults===false &&
+        selection.values.length===method.parameters.length &&
+        exactIntegers(selection.values,selection.sourceTypes)) {
+      return withExceptionFrame(lifetime,method.name,()=>compiled(selection.values));
+    }
     const frame = scope(null,receiver);
     if (context.requestReference || method.refReturn && !method.readonlyReturn && context.receiverNode) {
       if (!method.refReturn || method.readonlyReturn && !context.readonly)
@@ -524,6 +538,13 @@ export function createSession(unit,options,extra,perEntry=true) {
     currentMethod = method.name;
     try { return withExceptionFrame(lifetime,method.name,()=>bodyValue(method.body,frame,context)); }
     finally { currentMethod = previous; }
+  }
+  function exactIntegers(values,types) {
+    for (let i=0;i<values.length;i++) {
+      const n = values[i];
+      if (types?.[i]!=='int' || typeof n!=='number' || !Object.is(n,n|0)) return false;
+    }
+    return true;
   }
   function call(fn,args,names,context) {
     if (context?.delegateType)

@@ -34,6 +34,8 @@ if (values.generic) {
   const targets = new Set([root,baseline].filter(Boolean).map(directory=>
     pathToFileURL(resolve(directory,'src/runtime/int-loop.js')).href));
   registerHooks({load(url,context,next) {
+    if (url.endsWith('/runtime/source-bytecode.js') && targets.has(url.replace('source-bytecode.js','int-loop.js')))
+      return {format:'module',shortCircuit:true,source:'export function sourceBytecode(){return null}'};
     if (!targets.has(url)) return next(url,context);
     return {format:'module',shortCircuit:true,source:'export function runIntLoop(){return false}'};
   }});
@@ -100,6 +102,40 @@ async function workloads(directory) {
   invoke('invoke',interpreter.create(`
     class Work { public int Run(int n) => n + 1; }
   `),1000,500500);
+
+  // Inputs -500..499 exercise all three returns in each batch.
+  invoke('source-int-branch',interpreter.create(`
+    class Work {
+      public int Run(int n) {
+        if (n < 0) return -n;
+        if (n % 2 == 0) return n / 2;
+        return 3 * n + 1;
+      }
+    }
+  `),1000,500*501/2 + 249*250/2 + 3*250*250 + 250,i=>i-500);
+
+  // Sum gcd(n,840) across a complete period, 1..840.
+  invoke('source-int-gcd',interpreter.create(`
+    class Work {
+      public int Run(int n) {
+        int a = 840;
+        while (n != 0) {
+          int remainder = a % n;
+          a = n;
+          n = remainder;
+        }
+        return a;
+      }
+    }
+  `),840,11700,i=>i+1);
+
+  // Horner's rule stays within Int32. Check the batch using power sums.
+  const sumTo999 = 999*1000/2;
+  invoke('source-int-polynomial',interpreter.create(`
+    class Work {
+      public int Run(int n) => ((2 * n - 5) * n + 3) * n - 7;
+    }
+  `),1000,2*sumTo999*sumTo999 - 5*999*1000*1999/6 + 3*sumTo999 - 7000);
 
   invoke('arithmetic',interpreter.create(`
     class Work {
