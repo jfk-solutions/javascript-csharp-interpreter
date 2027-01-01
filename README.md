@@ -220,7 +220,7 @@ Use `engine.analyzeProject(files).dependencies('Demo.Entry')` to inspect a proje
 
 This is a static estimate. Dynamic calls, reflection, complex overloads and inferred receiver types can produce missing or extra dependencies. Keep the full project for execution when selection is uncertain.
 
-For several entry classes in one project, use `createSessionAsync(files)` once. It parses the sources and loads the requested CLR modules. Each `session.create` constructs an entry with its own instance fields and optional constructor arguments. Static fields and the lifetime of pending tasks belong to the session.
+For several entry classes in one project, use `createSessionAsync(files)` once. It parses the sources and loads the requested CLR modules. Each `session.create` constructs an entry with its own instance fields and optional constructor arguments. Static fields belong to the session.
 
 ```js
 import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
@@ -248,6 +248,8 @@ try {
 Use the synchronous `createSession` for built-in types only. Dispose the session once to invalidate all entries. Separate sessions and standalone `create` calls have isolated script state. JavaScript objects explicitly supplied to both sessions remain shared.
 
 Use `session.createWithGlobals(bindings, className, ...constructorArgs)` to override engine globals for one entry. Own properties on the bindings object stay live. Expose a setter to allow assignments. Script instances, escaped callbacks, iterators and async continuations retain their originating bindings. A static initializer runs once and sees the bindings of the entry that first initializes the type.
+
+Use `session.createWithBindings({ globals, classes, onError, onDispose }, className, ...constructorArgs)` for per-entry factories and cleanup. All four options are optional. Entry names override matching engine globals and factories. Call `entry.dispose()` to abort `entry.signal`, stop its timers and host subscriptions, and invalidate its callbacks while siblings continue using shared statics. Release host-owned resources in the synchronous `onDispose` hook. See the [worked example](site/guides/projects.md).
 
 ```js
 import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
@@ -1002,7 +1004,7 @@ try {
 
 Paths are case-sensitive. Both slash styles are accepted and output uses forward slashes. Host entries always start at the virtual root. Relative script paths start at `virtualWorkingDirectory`, an existing absolute virtual directory that defaults to `/`. The working directory is a starting point. Scripts can access every supplied entry, including siblings. Attempts to traverse above the virtual root fail. Listings include immediate children by default. Pass a file name pattern with `*` or `?` and `SearchOption.AllDirectories` for recursive searches. For example, `Directory.GetFiles("messages", "*.txt", SearchOption.AllDirectories)` searches the entire mounted messages directory. A name alone enables `File.Exists`. Pass `['/project/image.png', {byteLength: 12345}]` to expose `FileInfo.Length` without granting access to the contents. Text entries report their UTF-8 byte length.
 
-An alias matches the first complete segment of a relative path, including case. In the example, `%MESSAGES%/en.txt`, `messages/en.txt` and `/project/messages/en.txt` resolve to one file. Targets must be absolute directories in the mounted tree. Aliases never expand recursively. Use `Path.GetFullPath` to resolve an alias before checking the root with `Path.IsPathRooted`.
+An alias matches the first complete segment of a relative path or the longest complete prefix of an absolute path, including case. In the example, `%MESSAGES%/en.txt`, `messages/en.txt` and `/project/messages/en.txt` resolve to one file. Adding `'/app/data': '/project/messages'` maps `/app/data/en.txt` to the same file and leaves `/app/database` alone. Targets must be absolute directories in the mounted tree. Aliases never expand recursively. Use `Path.GetFullPath` to resolve an alias before checking the root with `Path.IsPathRooted`.
 
 For lazy traversal, use `Directory.EnumerateFiles`, `EnumerateDirectories` or `EnumerateFileSystemEntries`. Their `DirectoryInfo` counterparts yield typed entries.
 

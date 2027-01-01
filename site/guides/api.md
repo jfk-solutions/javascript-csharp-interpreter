@@ -47,7 +47,9 @@ A `CompilationUnit` exposes `classes` as a readonly array of type declarations, 
 - `session.create(className?: string, ...constructorArgs: unknown[]): ScriptEntry` constructs a new entry. Pass `undefined` for an inferred class name when supplying constructor arguments.
 - `session.createWithGlobals(entryGlobals: Record<string, unknown>, className?: string, ...constructorArgs: unknown[]): ScriptEntry` overrides engine globals for this entry. Its own properties stay live, including in callbacks and continuations.
 
-Entries have separate instance fields and share static state and a session lifetime. Module initializers run before the first entry with session globals. A type initializer runs once and can see the bindings of the entry that first initializes the type. Objects explicitly passed to different sessions can still share host state.
+- `session.createWithBindings(bindings: ScriptBindings, className?: string, ...constructorArgs: unknown[]): ScriptEntry` accepts optional `globals`, `classes`, `onError` and `onDispose`. See [entry factories and cleanup](../projects/).
+
+Entries have separate instance fields and lifetimes. They share static state. Module initializers run before the first entry with session globals. A type initializer runs once and can see the bindings of the entry that first initializes the type. Objects explicitly passed to different sessions can still share host state.
 
 ## Invoke a method or callback
 
@@ -65,7 +67,7 @@ On a standalone instance or a session, `flush(): Promise<number>` commits pendin
 
 `refreshFiles(options?): Promise<number>` loads the provider tree again and returns the number of file and directory differences. Flush pending edits and close open writers first. Refresh rejects concurrent flushes, invalid trees and unsaved changes. Without a mounted provider it returns zero. All entries in the session see the replacement together. Pass `{ notify: true }` to [notify file watchers](../custom-providers/#notify-a-c-file-watcher) after the replacement.
 
-Call `dispose(): void` in a `finally` block. Disposal ends the lifetime of every entry owned by that session and releases subscriptions and pending resources. It never commits pending changes. Call `await session.flush()` after successful work if changes should persist. For a `ScriptEntry`, call both operations on the owning session.
+Call `entry.dispose()` to abort its `entry.signal` and release just that entry. Call `session.dispose()` in a `finally` block to close all remaining entries. Both operations are idempotent. Disposal never commits pending changes. Call `await session.flush()` after successful work if changes should persist. Use `await session.refreshFiles({ notify: true })` to reload a filesystem snapshot and notify watchers.
 
 ## Expose host capabilities
 

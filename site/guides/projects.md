@@ -111,10 +111,55 @@ try {
 
 Keep values that vary by entry in instance fields or bindings. A static initializer runs once and can capture the first entry's values. If two customers must have independent static state, create separate sessions and supply separate host objects. Reusing the same JavaScript object still shares its state. See [host integration](../host/) for exposing methods, properties and callbacks.
 
+## Give each entry a factory and a cleanup hook
+
+Use `createWithBindings` when a constructor in the script needs a different JavaScript implementation for each entry. Here two jobs share a sequence number. Each job sends output through its own writer.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const session = new CSharpInterpreter().createSession(`
+  class Job {
+    static int sequence;
+    public void Send() => new Writer().Write(Label, ++sequence);
+  }`);
+
+function openJob(name) {
+  const resources = new AbortController();
+  return session.createWithBindings({
+    globals: { Label: name },
+    classes: {
+      Writer: () => ({
+        Write(label, number) {
+          resources.signal.throwIfAborted();
+          console.log(label, number);
+        }
+      })
+    },
+    onError: error => console.error(name, error),
+    onDispose: () => resources.abort()
+  }, 'Job');
+}
+
+try {
+  const first = openJob('A');
+  const second = openJob('B');
+  first.invoke('Send');  // A 1
+  first.dispose();
+  second.invoke('Send'); // B 2
+} finally {
+  session.dispose();
+}
+```
+
+Entry factories take precedence over engine factories of the same name. The host type and conversion maps still belong to the engine. A callback keeps its original entry even when a sibling invokes it. Disposing that entry invalidates the callback. Static fields retain their values, so clear references to obsolete objects if another entry will read them.
+
+Use `entry.signal` for work started after construction. For host resources created during construction, supply a synchronous `onDispose` hook as above. It runs once, even if construction fails. The runtime cannot stop arbitrary JavaScript work by itself. Handle exceptions from `invoke` and rejected promises at the call site. The entry's `onError` handles background errors such as a failing timer and falls back to the engine handler when omitted.
+
 ## Choose who owns the lifetime
 
 - For one entry, `engine.create` or `await engine.createAsync` returns an instance that owns its lifetime. Call `instance.dispose()` in a `finally` block.
-- For several entries, `createSession` or `await createSessionAsync` creates one shared lifetime. Call `session.dispose()` once after all work finishes. Entries become unusable when the session ends.
+- For several entries, call `entry.dispose()` when one finishes. This releases its host event subscriptions, timers and file watchers and interrupts suspended script work. Call `session.dispose()` to close all remaining entries and shared resources.
 - Use the synchronous APIs for built-in types. Use the async APIs to load optional CLR namespaces or a filesystem provider. Await asynchronous method results before disposing. If you want to persist provider-backed file changes, await `session.flush()` or `instance.flush()` on the success path. Disposal never commits pending changes.
 
 See [execution](../execution/) for invocation limits and async behavior, and the [API reference](../api/) for source, session and entry signatures.
