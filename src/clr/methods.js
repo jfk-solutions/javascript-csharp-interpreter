@@ -1,6 +1,46 @@
 import { math } from './system/math.js';
 import { Thrown } from '../runtime/errors.js';
 
+// Only named CLR signatures are callable. Capture approved functions here
+// so a reflection query never indexes a JS object with the supplied name.
+const mathSignatures = new Map();
+function approve(name,result,names,types=names.map(()=>result)) {
+  if (!mathSignatures.has(name)) mathSignatures.set(name,[]);
+  mathSignatures.get(name).push({name,result,names,types,fn:math[name]});
+}
+for (const name of ['Sqrt','Cbrt','Log','Log10','Exp','Cos','Asin','Acos','Atan','Asinh','Acosh','Atanh'])
+  approve(name,'double',['d']);
+for (const name of ['Sin','Tan']) approve(name,'double',['a']);
+for (const name of ['Sinh','Cosh','Tanh']) approve(name,'double',['value']);
+approve('Log2','double',['x']);
+approve('Log','double',['a','newBase']);
+approve('Pow','double',['x','y']);
+approve('Atan2','double',['y','x']);
+approve('IEEERemainder','double',['x','y']);
+approve('BigMul','long',['a','b'],['int','int']);
+approve('BigMul','ulong',['a','b'],['uint','uint']);
+const signed = ['sbyte','short','int','long','nint','float','double','decimal'];
+for (const type of signed) {
+  approve('Abs',type,['value']);
+  approve('Sign','int',['value'],[type]);
+}
+for (const type of [...signed,'byte','ushort','uint','ulong','nuint']) {
+  approve('Min',type,['val1','val2']);
+  approve('Max',type,['val1','val2']);
+  approve('Clamp',type,['value','min','max']);
+}
+for (const type of ['double','decimal']) {
+  const first = type==='decimal' ? 'd' : 'a';
+  const value = type==='decimal' ? 'd' : 'value', digits = type==='decimal' ? 'decimals' : 'digits';
+  approve('Floor',type,['d']);
+  approve('Truncate',type,['d']);
+  approve('Ceiling',type,[first]);
+  approve('Round',type,[first]);
+  approve('Round',type,[value,digits],[type,'int']);
+  approve('Round',type,[value,'mode'],[type,'MidpointRounding']);
+  approve('Round',type,[value,digits,'mode'],[type,'int','MidpointRounding']);
+}
+
 export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flags,invalid}) {
   const kind = new WeakMap(), references = new WeakMap(), cache = new WeakMap();
   const constructors = new WeakMap(), constructorData = new WeakMap();
@@ -173,7 +213,7 @@ export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flag
     }
     return null;
   }
-  function single(cls,name,mask,types,...rest) {
+  function request(name,mask,types,...rest) {
     if (typeof name !== 'string') invalid('Expected a method name');
     if (Array.isArray(mask) && types === undefined) { types = mask; mask = undefined; }
     if (rest.length) {
@@ -181,30 +221,62 @@ export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flag
       types = rest[0];
     }
     const filter = types === undefined ? undefined : parameterTypes(types);
-    const matches = collect(cls,mask,name,filter);
+    return {mask,filter};
+  }
+  function unique(matches) {
     if (matches.length > 1)
       throw new Thrown({Name:'AmbiguousMatchException',Message:'Multiple methods match the requested signature'});
     return matches[0] ?? null;
   }
-  function mathMethod(owner,name,types) {
-    const arity = name==='Sqrt' ? 1 : name==='Pow' ? 2 : 0;
-    if (!arity) return null;
-    const result = describe('double');
-    if (types!==undefined && (!Array.isArray(types) || types.length!==arity ||
-        parameterTypes(types).some(t=>t!==result))) return null;
-    if (builtins.has(name)) return builtins.get(name);
-    const parameters = Array(arity).fill(result);
-    const entries = parameters.map((ParameterType,Position)=>Object.freeze({ParameterType,Position}));
+  function single(cls,name,...args) {
+    const {mask,filter} = request(name,...args);
+    return unique(collect(cls,mask,name,filter));
+  }
+  function mathInfo(owner,signature) {
+    if (builtins.has(signature)) return builtins.get(signature);
+    const {name,result,types,names,fn} = signature;
+    const parameters = types.map(type=>describe(type));
+    const entries = parameters.map((ParameterType,Position)=>{
+      const entry = Object.freeze({ParameterType,Position,Name:names[Position],get Member(){return Method;},
+        IsIn:false,IsOut:false,IsOptional:false,HasDefaultValue:false,DefaultValue:null});
+      kind.set(entry,'System.Reflection.ParameterInfo');
+      return entry;
+    });
     const Method = Object.freeze({Name:name,DeclaringType:owner,ReflectedType:owner,IsStatic:true,
-      IsPublic:true,IsVirtual:false,ReturnType:result,ContainsGenericParameters:false,IsGenericMethod:false,
-      GetParameters:()=>snapshot(entries,'System.Reflection.ParameterInfo'),GetGenericArguments:()=>[]});
+      IsPublic:true,IsPrivate:false,IsFamily:false,IsAssembly:false,IsConstructor:false,
+      IsVirtual:false,IsFinal:false,IsAbstract:false,ReturnType:describe(result),
+      ContainsGenericParameters:false,IsGenericMethod:false,IsGenericMethodDefinition:false,
+      GetParameters:()=>snapshot(entries,'System.Reflection.ParameterInfo'),GetGenericArguments:()=>snapshot([],'System.Type')});
     kind.set(Method,'System.Reflection.MethodInfo');
-    bindings.set(Method,{Method,parameters,types:[],native:()=>math[name]});
-    builtins.set(name,Method);
+    bindings.set(Method,{Method,parameters,types:[],native:()=>fn});
+    builtins.set(signature,Method);
     return Method;
   }
+  function mathMatches(owner,mask=flags.Public|flags.Static,name,filter) {
+    if (!Number.isInteger(mask)) invalid('Expected binding flags');
+    if (!(mask & flags.Public) || !(mask & flags.Static)) return [];
+    if (name!==undefined && mask & flags.IgnoreCase) {
+      const requested = name.toUpperCase();
+      name = [...mathSignatures.keys()].find(key=>key.toUpperCase()===requested);
+      if (!name) return [];
+    }
+    const groups = name===undefined ? mathSignatures.values() : [mathSignatures.get(name) ?? []];
+    const matches = [];
+    for (const group of groups) for (const signature of group) {
+      tick();
+      if (filter && (filter.length!==signature.types.length ||
+          filter.some((type,i)=>type!==describe(signature.types[i])))) continue;
+      matches.push(mathInfo(owner,signature));
+    }
+    return matches;
+  }
+  function mathMethod(owner,name,...args) {
+    const {mask,filter} = request(name,...args);
+    return unique(mathMatches(owner,mask,name,filter));
+  }
   return {kind,snapshot,byRef,single,all:(cls,mask)=>snapshot(collect(cls,mask),'System.Reflection.MethodInfo'),
-    mathMethod,methodBinding(info,virtual=false) {
+    mathMethod,mathMethods:(owner,mask)=>snapshot(mathMatches(owner,mask),'System.Reflection.MethodInfo'),
+    methodBinding(info,virtual=false) {
       // Check session ownership before inspecting a possibly foreign object.
       // An abstract signature is a dispatch slot, never a direct call target.
       const binding = bindings.get(info);

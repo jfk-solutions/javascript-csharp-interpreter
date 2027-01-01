@@ -311,7 +311,9 @@ Console.WriteLine($"10 + 20 = {add(10, 20)}");
 Console.WriteLine($"-7 + 12 = {add(-7, 12)}");
 ```
 
-The [CIL examples](test/parity/EmittedMethods.cs) cover integer arithmetic, checked overflow, comparisons, locals, loops, `call` and `callvirt`. Signatures support `int`, `bool`, `double`, script reference types and `void` returns. Use matching `Func` or `Action` delegates. Method operands must be session-owned descriptors for supported public script methods or the approved double signatures of `Math.Sqrt` and `Math.Pow`. Script calls share static state with ordinary C# calls.
+The [CIL examples](test/parity/EmittedMethods.cs) cover checked and unchecked integer arithmetic, signed and unsigned shifts and comparisons, integer conversions, locals, loops, `switch`, `call` and `callvirt`. Signatures support `int`, `uint`, `long`, `ulong`, `bool`, `double`, `string`, script reference types and `void` returns. Use matching `Func` or `Action` delegates. Pass JavaScript `bigint` values for integers outside the safe number range.
+
+Method operands must be session-owned descriptors for public script methods or approved `System.Math` overloads with supported signatures. Script calls share static state with ordinary C# calls. The interpreter checks labels and locals for ownership. A switch table is copied when emitted and accepts up to 8,192 destinations across a method.
 
 The limits per method are 8,192 instructions, 4,096 labels, 256 locals and 256 evaluation stack slots. Assembly loading, type generation, by-reference operands, unsafe instructions and exception regions are unavailable.
 
@@ -694,7 +696,7 @@ const engine = new CSharpInterpreter({
 });
 ```
 
-With `using System.Net.NetworkInformation;`, `Ping.Send` returns a synchronous reply. An unknown host or a configured delay above the requested timeout yields `IPStatus.TimedOut`. `IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()` returns the configured endpoints. Both features require explicit snapshots of up to 256 entries each and never access the network.
+With `using System.Net.NetworkInformation;`, `Ping.Send` returns a synchronous reply and `SendPingAsync` returns an already completed task. `PingOptions` tracks TTL and fragmentation preferences without simulating network hops. An unknown host or a configured delay above the requested timeout yields `IPStatus.TimedOut`. `IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()` returns the configured endpoints. Both features require explicit snapshots of up to 256 entries each and never access the network.
 
 For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ id: 'demo', name: 'Virtual', networkInterfaceType: 6, operationalStatus: 1, addresses: ['192.0.2.1'] }]`. The numbers represent Ethernet and Up. Use an empty array for a machine with no adapters. Omitting the option makes discovery throw `PlatformNotSupportedException`.
 

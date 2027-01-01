@@ -8,6 +8,122 @@ import { metadata } from '../src/clr/metadata.js';
 
 function run(source) { return new CSharpInterpreter().create(source,'Test').invoke('Run'); }
 
+test('collection reflection keeps legacy and generic interface names distinct',()=>{
+  assert.equal(run(`
+    using System.Collections;
+    using System.Collections.Generic;
+    class Test {
+      bool Run() =>
+        typeof(IEnumerable) == typeof(System.Collections.IEnumerable) &&
+        typeof(IEnumerable) != typeof(IEnumerable<>) &&
+        typeof(IEnumerable).IsInterface && typeof(IEnumerator).IsInterface &&
+        typeof(IList).IsInterface && !typeof(IList).IsClass && typeof(IList).BaseType == null &&
+        typeof(ICollection).IsInterface && typeof(IDictionary).IsInterface &&
+        typeof(IDictionaryEnumerator).IsInterface && typeof(IComparer).IsInterface &&
+        typeof(IEqualityComparer).IsInterface && !typeof(IList[]).IsInterface &&
+        typeof(IReadOnlySet<>).IsInterface && typeof(IReadOnlySet<string>).IsInterface &&
+        typeof(IReadOnlySet<int>).Namespace == "System.Collections.Generic";
+    }`),true);
+});
+
+test('collection and rounding metadata prefer actual script declarations over short CLR names',()=>{
+  assert.equal(run(`
+    using System;
+    using System.Collections;
+    using System.Collections.Generic;
+    class IList {}
+    class IReadOnlySet<T> {}
+    class MidpointRounding {}
+    class Test {
+      bool Run() =>
+        typeof(IList).IsClass && !typeof(IList).IsInterface &&
+        typeof(IList) != typeof(System.Collections.IList) &&
+        typeof(IReadOnlySet<int>).IsClass && !typeof(IReadOnlySet<int>).IsInterface &&
+        typeof(IReadOnlySet<int>) != typeof(System.Collections.Generic.IReadOnlySet<int>) &&
+        typeof(MidpointRounding).IsClass && !typeof(MidpointRounding).IsEnum &&
+        typeof(MidpointRounding) != typeof(System.MidpointRounding);
+    }`),true);
+});
+
+test('Math.Round overload metadata uses the system MidpointRounding enum',()=>{
+  assert.equal(run(`
+    using System;
+    class Test {
+      bool Run() {
+        var type = typeof(MidpointRounding);
+        var method = typeof(Math).GetMethod("Round",new Type[]{typeof(decimal),typeof(System.MidpointRounding)});
+        return type == typeof(System.MidpointRounding) && type.IsEnum && type.IsValueType &&
+          type.FullName == "System.MidpointRounding" && type.GetEnumName(1) == "AwayFromZero" &&
+          method.GetParameters()[1].ParameterType == type;
+      }
+    }`),true);
+});
+
+test('type relations match vector interfaces, array covariance and CLR integer storage identities',()=>{
+  assert.equal(run(`
+    using System;
+    using System.Collections;
+    using System.Collections.Generic;
+    interface IItem {}
+    class Item : IItem {}
+    class Test {
+      bool Run() =>
+        typeof(IEnumerable<object>).IsAssignableFrom(typeof(string[])) &&
+        typeof(Item[]).IsAssignableTo(typeof(IReadOnlyCollection<IItem>)) &&
+        typeof(IList<IItem>).IsAssignableFrom(typeof(Item[])) &&
+        typeof(string[]).IsAssignableTo(typeof(ICollection<object>)) &&
+        typeof(IReadOnlyList<object>).IsAssignableFrom(typeof(int[][])) &&
+        typeof(int[]).IsAssignableTo(typeof(IList<uint>)) &&
+        typeof(short[]).IsAssignableFrom(typeof(ushort[])) &&
+        typeof(int[,]).IsAssignableTo(typeof(IList)) &&
+        !typeof(IEnumerable<int>).IsAssignableFrom(typeof(int[,])) &&
+        !typeof(IEnumerable<object>).IsAssignableFrom(typeof(int[])) &&
+        !typeof(IList<short>).IsAssignableFrom(typeof(int[])) &&
+        !typeof(ICollection<byte>).IsAssignableFrom(typeof(bool[])) &&
+        !typeof(IEnumerable<>).IsAssignableFrom(typeof(string[])) &&
+        !typeof(ISet<string>).IsAssignableFrom(typeof(string[]));
+    }`),true);
+});
+
+test('collection type relations distinguish mutable interfaces and nested covariance',()=>{
+  assert.equal(run(`
+    using System.Collections;
+    using System.Collections.Generic;
+    class Test {
+      bool Run() =>
+        typeof(IEnumerable<IEnumerable<object>>).IsAssignableFrom(typeof(List<string[]>)) &&
+        typeof(List<List<string>>).IsAssignableTo(typeof(IEnumerable<IEnumerable<object>>)) &&
+        typeof(IEnumerable<char>).IsAssignableFrom(typeof(string)) &&
+        typeof(IEnumerable<object>).IsAssignableFrom(typeof(IList<string>)) &&
+        typeof(IReadOnlyList<object>).IsAssignableFrom(typeof(List<string>)) &&
+        typeof(IReadOnlySet<int>).IsAssignableFrom(typeof(HashSet<int>)) &&
+        typeof(IEnumerable<KeyValuePair<string,int>>).IsAssignableFrom(typeof(Dictionary<string,int>)) &&
+        typeof(List<string>).IsAssignableTo(typeof(System.Collections.IList)) &&
+        typeof(ICollection).IsAssignableFrom(typeof(Dictionary<string,int>)) &&
+        typeof(IEnumerable).IsAssignableFrom(typeof(IList<int>)) &&
+        !typeof(ICollection).IsAssignableFrom(typeof(IList<int>)) &&
+        !typeof(IList<object>).IsAssignableFrom(typeof(List<string>)) &&
+        !typeof(ICollection<object>).IsAssignableFrom(typeof(ICollection<string>)) &&
+        !typeof(IList<char>).IsAssignableFrom(typeof(string));
+    }`),true);
+});
+
+test('collection type relations reject foreign descriptors and unrelated script names',t=>{
+  const foreign = {get IsArray(){ throw new Error('probed'); },get Namespace(){ throw new Error('probed'); }};
+  const script = new CSharpInterpreter({globals:{foreign}}).create(`
+    using System.Collections.Generic;
+    namespace Other { class List<T> {} interface IEnumerable<T> {} }
+    class Test {
+      bool Run() =>
+        !typeof(IEnumerable<object>).IsAssignableFrom(foreign) &&
+        !typeof(string[]).IsAssignableTo(foreign) &&
+        !typeof(IEnumerable<int>).IsAssignableFrom(typeof(Other.List<int>)) &&
+        !typeof(Other.IEnumerable<int>).IsAssignableFrom(typeof(int[]));
+    }`,'Test');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),true);
+});
+
 test('constructor metadata exposes public script signatures without initialization or invocation',()=>{
   assert.equal(run(`
     using System;

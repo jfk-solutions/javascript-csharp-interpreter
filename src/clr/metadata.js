@@ -7,6 +7,7 @@ import { typeArguments } from '../runtime/types.js';
 import { isDecimal } from '../decimal.js';
 import { blocked } from '../runtime/bindings.js';
 import { typeRelations } from './type-relations.js';
+import { MidpointRounding } from './system/decimal.js';
 import { scriptAssignable } from '../runtime/assignability.js';
 
 const aliases = new Map(Object.entries({
@@ -22,7 +23,7 @@ const BindingFlags = Object.freeze({
   Default:0, IgnoreCase:1, DeclaredOnly:2, Instance:4, Static:8, Public:16, NonPublic:32, FlattenHierarchy:64
 });
 const systemNames = new Set([...Object.keys(TypeCode),...aliases.values(),...exceptionNames,
-  'Type','TypeCode','Enum','Array','ValueType','TimeSpan','Guid','Math','Console','Action']);
+  'Type','TypeCode','Enum','Array','ValueType','TimeSpan','Guid','Math','MidpointRounding','Console','Action']);
 const read = value => ({get:()=>value});
 
 const longMin = -(1n << 63n);
@@ -55,9 +56,12 @@ function inferredType(value) {
   }
 }
 
+const collectionInterfaces = new Set([
+  'IEnumerable','IEnumerator','ICollection','IList','IDictionary','IDictionaryEnumerator','IComparer','IEqualityComparer'
+]);
 const genericCollections = new Set([
   'Dictionary','List','HashSet','KeyValuePair','IEnumerable','IEnumerator','IReadOnlyList',
-  'ICollection','IList','IReadOnlyCollection','IDictionary','IReadOnlyDictionary','ISet',
+  'ICollection','IList','IReadOnlyCollection','IDictionary','IReadOnlyDictionary','ISet','IReadOnlySet',
   'Queue','Stack','Comparer','EqualityComparer','IComparer','IEqualityComparer'
 ]);
 function genericNamespace(name) {
@@ -74,6 +78,7 @@ function typeShape(raw,cls) {
     const name = aliases.get(base) ?? base.split('.').at(-1);
     const namespace = base.includes('.') ? base.slice(0,base.lastIndexOf('.'))
       : args.length ? genericNamespace(name) : name === 'IUnion' ? 'System.Runtime.CompilerServices'
+      : collectionInterfaces.has(name) ? 'System.Collections'
       : systemNames.has(name) ? 'System' : null;
     const params = args.map((_,i)=>args.length === 1 ? 'T' : 'T'+(i+1));
     if (args.length === 2 && ['Dictionary','KeyValuePair','IDictionary','IReadOnlyDictionary'].includes(name))
@@ -265,6 +270,8 @@ export function metadata(context = {}) {
     }
   });
   enumValues.set(describe('System.TypeCode'),Object.entries(TypeCode));
+  enumTypes.add('System.MidpointRounding');
+  enumValues.set(describe('System.MidpointRounding'),Object.entries(MidpointRounding));
   const bindingFlagsType = describe('System.Reflection.BindingFlags');
   enumValues.set(bindingFlagsType,Object.entries(BindingFlags));
 
@@ -386,6 +393,7 @@ export function metadata(context = {}) {
     const isEnum = cls?.kind === 'enum' || fullname === 'System.TypeCode' ||
       fullname === 'System.Reflection.BindingFlags' || enumTypes.has(fullname);
     const isInterface = cls?.kind === 'interface' || fullname === 'System.Runtime.CompilerServices.IUnion' ||
+      (!cls && namespace === 'System.Collections' && collectionInterfaces.has(name)) ||
       (!cls && generic && /^I[A-Z]/.test(name) &&
       (namespace === 'System' || namespace === 'System.Collections.Generic'));
     const primitiveCode = fullname === 'System.' + name && Object.hasOwn(TypeCode,name) ? TypeCode[name] : 1;
@@ -447,7 +455,7 @@ export function metadata(context = {}) {
         return methods.constructors(cls);
       },
       GetMethod:(...args)=>fullname==='System.Math' && !cls ? methods.mathMethod(descriptor,...args) : methods.single(cls,...args),
-      GetMethods:flags=>methods.all(cls,flags),
+      GetMethods:flags=>fullname==='System.Math' && !cls ? methods.mathMethods(descriptor,flags) : methods.all(cls,flags),
       GetField:(name,flags)=>single(cls,false,name,flags),
       GetFields:flags=>members(cls,false,flags),
       GetProperty:(name,flags)=>single(cls,true,name,flags),

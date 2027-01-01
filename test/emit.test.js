@@ -15,6 +15,32 @@ async function build(t,body,options) {
   return app;
 }
 
+test('switch tables snapshot label operands and reject invalid or foreign targets',async t=>{
+  const app = await build(t,`
+    var first = il.DefineLabel();
+    var second = il.DefineLabel();
+    var labels = new[]{first};
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Switch,labels);
+    labels[0] = second;
+    il.MarkLabel(second);
+    il.Emit(OpCodes.Ldc_I4_0);
+    il.Emit(OpCodes.Ret);
+    il.MarkLabel(first);
+    il.Emit(OpCodes.Ldc_I4_1);
+    il.Emit(OpCodes.Ret);
+  `+make);
+  const f = app.invoke('Run');
+  assert.deepEqual([f(0),f(1),f(-1)],[1,0,0]);
+  const foreign = (await build(t,'return il.DefineLabel();')).invoke('Run');
+  const trap = [];
+  Object.defineProperty(trap,0,{get(){throw new Error('host accessor');}});
+  for (const labels of [[foreign],trap,new Array(8193)]) {
+    const invalid = await build(t,'il.Emit(OpCodes.Switch,labels); return null;',{globals:{labels}});
+    assert.throws(()=>invalid.invoke('Run'),/label owner|switch table/);
+  }
+});
+
 test('emit is lazy and delegates are sealed, reusable and session bound',async t=>{
   const code = 'il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldc_I4,7); il.Emit(OpCodes.Add); il.Emit(OpCodes.Ret);';
   const sync = new CSharpInterpreter().create(prelude+code+make+'}}');
@@ -145,6 +171,164 @@ test('emitted calls resolve public abstract and interface slots only through vir
     if (expected instanceof RegExp) assert.throws(()=>app.invoke('Run'),expected);
     else assert.equal(app.invoke('Run'),expected);
   }
+});
+
+test('emitted reference equality and branches use identity and accept ldnull',async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Reflection.Emit;
+    class App {
+      App Make() => new App();
+      object IsNull() {
+        var m = new DynamicMethod("null",typeof(bool),new[]{typeof(App)});
+        var il = m.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ceq);
+        il.Emit(OpCodes.Ret);
+        return m.CreateDelegate(typeof(Func<App,bool>));
+      }
+      object Compare(bool equal) {
+        var m = new DynamicMethod("compare",typeof(bool),new[]{typeof(App),typeof(App)});
+        var il = m.GetILGenerator();
+        var yes = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        if (equal) il.Emit(OpCodes.Beq,yes);
+        else il.Emit(OpCodes.Bne_Un_S,yes);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(yes);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ret);
+        return m.CreateDelegate(typeof(Func<App,App,bool>));
+      }
+    }`,'App');
+  t.after(()=>app.dispose());
+  const x = app.invoke('Make'), y = app.invoke('Make');
+  const isNull = app.invoke('IsNull');
+  assert.equal(isNull(x),false);
+  assert.equal(isNull(null),true);
+  for (const equal of [true,false]) {
+    const compare = app.invoke('Compare',equal);
+    assert.equal(compare(x,x),equal);
+    assert.equal(compare(null,null),equal);
+    assert.equal(compare(x,null),!equal);
+    assert.equal(compare(x,y),!equal);
+  }
+});
+
+test('emitted branches merge null with a script reference and recheck the return type',async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Reflection.Emit;
+    class Other {}
+    class App {
+      App Make() => new App();
+      object Build(bool wrong) {
+        var m = new DynamicMethod("merge",wrong ? typeof(Other) : typeof(App),new[]{typeof(App)});
+        var il = m.GetILGenerator();
+        var present = il.DefineLabel();
+        var end = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Brtrue,present);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Br,end);
+        il.MarkLabel(present);
+        il.Emit(OpCodes.Ldarg_0);
+        il.MarkLabel(end);
+        il.Emit(OpCodes.Ret);
+        return m.CreateDelegate(wrong ? typeof(Func<App,Other>) : typeof(Func<App,App>));
+      }
+    }`,'App');
+  t.after(()=>app.dispose());
+  const id = app.invoke('Build',false), x = app.invoke('Make');
+  assert.equal(id(null),null);
+  assert.equal(id(x),x);
+  assert.throws(()=>app.invoke('Build',true),e=>e.value?.Name==='InvalidProgramException');
+});
+
+test('emitted reference delegates distinguish explicit null from undefined host input',async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Reflection.Emit;
+    class App {
+      object Build() {
+        var m = new DynamicMethod("identity",typeof(App),new[]{typeof(App)});
+        var il = m.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ret);
+        return m.CreateDelegate(typeof(Func<App,App>));
+      }
+    }`,'App');
+  t.after(()=>app.dispose());
+  const id = app.invoke('Build');
+  assert.equal(id(null),null);
+  assert.throws(()=>id(undefined),e=>e.value?.Name==='ArgumentException');
+});
+
+test('emitted Int64 inputs and constants reject lossy numbers and out-of-range values before conversion',async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Reflection.Emit;
+    class App {
+      object Identity() {
+        var m = new DynamicMethod("identity",typeof(long),new[]{typeof(long)});
+        var il = m.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ret);
+        return m.CreateDelegate(typeof(Func<long,long>));
+      }
+      object Constant(dynamic value) {
+        var m = new DynamicMethod("constant",typeof(long),Type.EmptyTypes);
+        var il = m.GetILGenerator();
+        il.Emit(OpCodes.Ldc_I8,value);
+        il.Emit(OpCodes.Ret);
+        return m.CreateDelegate(typeof(Func<long>));
+      }
+    }`,'App');
+  t.after(()=>app.dispose());
+  const id = app.invoke('Identity');
+  for (const n of [Number.MAX_SAFE_INTEGER,9007199254740993n,-(1n<<63n),(1n<<63n)-1n]) {
+    assert.equal(id(n),n);
+    assert.equal(app.invoke('Constant',n)(),n);
+  }
+  const fake = {valueOf(){assert.fail('Unexpected numeric conversion');}};
+  for (const n of [2**53,1.5,NaN,Infinity,1n<<63n,-(1n<<63n)-1n,fake]) {
+    assert.throws(()=>id(n),e=>e.value?.Name==='ArgumentException');
+    assert.throws(()=>app.invoke('Constant',n),/Expected int64 constant/);
+  }
+});
+
+test('emitted shifts require Int32 counts and checked unsigned arithmetic detects width overflow',async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Reflection.Emit;
+    class App {
+      object Build(OpCode op) {
+        var m = new DynamicMethod("binary",typeof(ulong),new[]{typeof(ulong),typeof(ulong)});
+        var il = m.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(op);
+        il.Emit(OpCodes.Ret);
+        return m.CreateDelegate(typeof(Func<ulong,ulong,ulong>));
+      }
+      object Shift() => Build(OpCodes.Shr_Un);
+      object Add() => Build(OpCodes.Add_Ovf_Un);
+      object Multiply() => Build(OpCodes.Mul_Ovf_Un);
+      object Subtract() => Build(OpCodes.Sub_Ovf_Un);
+    }`,'App');
+  t.after(()=>app.dispose());
+  assert.throws(()=>app.invoke('Shift'),e=>e.value?.Name==='InvalidProgramException' && /shift count/.test(e.message));
+  const max = (1n<<64n)-1n, add = app.invoke('Add');
+  assert.equal(add(max-1n,1),max);
+  for (const n of [-1,-1n,max+1n,2**53])
+    assert.throws(()=>add(n,0),e=>e.value?.Name==='ArgumentException');
+  const overflow = e=>e.value?.Name==='OverflowException';
+  assert.throws(()=>add(max,1),overflow);
+  assert.throws(()=>app.invoke('Multiply')(1n<<32n,1n<<32n),overflow);
+  assert.throws(()=>app.invoke('Subtract')(0,1),overflow);
 });
 
 test('emitted loops share the interpreter step budget and cannot escape via returned delegates',async t=>{

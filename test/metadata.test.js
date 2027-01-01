@@ -3,6 +3,83 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { decimal } from '../src/decimal.js';
 
+test('Math reflection resolves approved overloads by exact local signature and binding flags',t=>{
+  const app = new CSharpInterpreter().create(`
+    using System;
+    using System.Reflection;
+    class App {
+      public bool Run() {
+        var type = typeof(Math);
+        var flags = BindingFlags.Public | BindingFlags.Static;
+        var abs = type.GetMethod("Abs", new[]{typeof(int)});
+        var clamp = type.GetMethod("clamp", flags | BindingFlags.IgnoreCase, null,
+          new[]{typeof(int),typeof(int),typeof(int)},null);
+        var args = clamp.GetParameters();
+        return abs.ReturnType == typeof(int) && abs.IsPublic && abs.IsStatic &&
+          abs == type.GetMethod("Abs",new[]{typeof(int)}) &&
+          abs != type.GetMethod("Abs",new[]{typeof(double)}) &&
+          type.GetMethod("Abs",new[]{typeof(uint)}) == null &&
+          clamp.Name == "Clamp" && args[2].Name == "max" && args[2].Member == clamp &&
+          type.GetMethod("Min",new[]{typeof(long),typeof(long)}).ReturnType == typeof(long) &&
+          type.GetMethod("Max",new[]{typeof(double),typeof(int)}) == null &&
+          type.GetMethod("Sign",new[]{typeof(decimal)}).ReturnType == typeof(int) &&
+          type.GetMethod("SIN",flags|BindingFlags.IgnoreCase) == type.GetMethod("Sin") &&
+          type.GetMethod("Cos",flags).ReturnType == typeof(double) &&
+          type.GetMethod("Cos",BindingFlags.Public | BindingFlags.Instance) == null &&
+          type.GetMethod("Pow",BindingFlags.NonPublic | BindingFlags.Static) == null &&
+          type.GetMethod("constructor") == null && type.GetMethod("PI") == null;
+      }
+      public bool List() {
+        int count=0;
+        foreach (var m in typeof(Math).GetMethods(BindingFlags.Public | BindingFlags.Static))
+          if (m == typeof(Math).GetMethod("Abs",new[]{typeof(int)})) count++;
+        return count == 1 && typeof(Math).GetMethods(BindingFlags.Instance | BindingFlags.Public).Length == 0;
+      }
+      public object Ambiguous() => typeof(Math).GetMethod("Abs");
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Run'),true);
+  assert.equal(app.invoke('List'),true);
+  assert.throws(()=>app.invoke('Ambiguous'),/Multiple methods/);
+});
+
+test('Math method signatures reject foreign descriptors without probing host getters',t=>{
+  const other = new CSharpInterpreter().create('class Other { public object Run()=>typeof(int); }');
+  t.after(()=>other.dispose());
+  let probes = 0;
+  for (const token of [other.invoke('Run'),{get Name(){probes++; return 'Int32';}}]) {
+    const app = new CSharpInterpreter({globals:{token}}).create(`
+      class App { public object Run()=>typeof(System.Math).GetMethod("Abs",new[]{token}); }`);
+    t.after(()=>app.dispose());
+    assert.throws(()=>app.invoke('Run'),/type descriptor/);
+  }
+  assert.equal(probes,0);
+});
+
+test('CIL calls the selected Math methods with the declared parameter and result types',async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Reflection.Emit;
+    class App {
+      public object Run() {
+        var m = new DynamicMethod("bound", typeof(int), new[]{typeof(double)});
+        var il = m.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call,typeof(Math).GetMethod("Sign",new[]{typeof(double)}));
+        il.Emit(OpCodes.Call,typeof(Math).GetMethod("Abs",new[]{typeof(int)}));
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldc_I4_2);
+        il.Emit(OpCodes.Call,typeof(Math).GetMethod("Clamp",new[]{typeof(int),typeof(int),typeof(int)}));
+        il.Emit(OpCodes.Ret);
+        return m.CreateDelegate(typeof(Func<double,int>));
+      }
+    }`);
+  t.after(()=>app.dispose());
+  const fn = app.invoke('Run');
+  assert.equal(fn(-2.5),1);
+  assert.equal(fn(0),0);
+});
+
 test('type relations follow inherited interfaces and reject foreign descriptors without probing them',()=>{
   const fake = {get FullName(){ throw new Error('foreign descriptor read'); }};
   const app = new CSharpInterpreter({globals:{fake}}).create(`
