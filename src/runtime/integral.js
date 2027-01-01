@@ -98,6 +98,7 @@ export function arithmeticResult(op,a,b,format,type,locals) {
       case '+': return narrow(a+b,type,locals);
       case '-': return narrow(a-b,type,locals);
     }
+    if (type === 'double') return binary(op,a,b,format,false);
     if (type !== 'int' && type !== 'uint') return narrow(binary(op,a,b,format,!!type),type,locals);
     const unsigned = type === 'uint';
     // Both integer division and remainder overflow here, even in unchecked code.

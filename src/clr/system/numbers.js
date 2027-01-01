@@ -3,7 +3,7 @@ import { byteCodec, read, writeBuffer, bitString, bitView, byteArray } from './b
 import { Thrown } from '../../runtime/errors.js';
 import { isReference } from '../../runtime/references.js';
 import { compact, fit64 } from '../../integer.js';
-import { withArgumentTypes } from '../../runtime/host.js';
+import { withArgumentTypes, withCallContext } from '../../runtime/host.js';
 import { simple } from '../../runtime/types.js';
 import { isDecimal, decimal, decimalInteger, decimalNumber, roundDecimal } from '../../decimal.js';
 import { Decimal, parseDecimal, decimalSign } from './decimal.js';
@@ -35,7 +35,7 @@ function parser(parse, fallback) {
 function parseNumber(value) {
   const text = typeof value === 'string' ? value.trim() : '';
   if (/^[+-]?(?:nan|infinity)$/i.test(text))
-    return /nan/i.test(text) ? NaN : text.startsWith('-') ? -Infinity : Infinity;
+    return /nan/i.test(text) ? -NaN : text.startsWith('-') ? -Infinity : Infinity;
   const pattern = /^[+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
   if (!pattern.test(text)) throw new Thrown({ Name: 'FormatException', Message: 'Invalid number' });
   return Number(text.replaceAll(',', ''));
@@ -101,6 +101,7 @@ export function numericResult(target, key) {
     return resultTypes.get(key) ?? 'decimal';
   }
   if (key === 'Parse') return numericTypes.get(target);
+  if ((target===numbers.double || target===numbers.float) && key.startsWith('Is')) return 'bool';
   if ((target === BitConverter || conversionObjects.has(target)) && Object.hasOwn(target,key))
     return resultTypes.get(key);
 }
@@ -149,13 +150,60 @@ function convertDecimal([hint], value, provider) {
   return decimal(value);
 }
 
+// IEEE equality operators keep their usual unordered NaN behavior. The
+// strongly typed value methods instead compare all NaNs equal and below -∞.
+export function floatingMember(value,key,type) {
+  const equals = key==='Equals';
+  function compare(hint,other) {
+    const declared = simple(hint?.type);
+    const boxed = declared==='object' || declared==='ValueType' || hint?.type?.endsWith('?');
+    const actual = simple(hint?.boxedType) ?? declared;
+    const compatible = boxed ? actual===type : type==='double' || actual!=='double';
+    if (compatible && declared==='char' && typeof other==='string') other = other.charCodeAt(0);
+    if (!compatible || typeof other!=='number' && typeof other!=='bigint') {
+      if (equals) return false;
+      if (other==null) return 1;
+      throw new Thrown({Name:'ArgumentException',Message:'Expected a '+type+' value'});
+    }
+    const right = type==='float' ? Math.fround(Number(other)) : Number(other);
+    const equal = value===right || Number.isNaN(value) && Number.isNaN(right);
+    if (equals) return equal;
+    if (equal) return 0;
+    return value<right || Number.isNaN(value) ? -1 : 1;
+  }
+  const fn = withCallContext(other=>compare(undefined,other),(_,hints,other)=>compare(hints[0],other));
+  return {result:equals ? 'bool' : 'int',get:()=>fn};
+}
+
+const signBits = new DataView(new ArrayBuffer(8));
+function negative(value) {
+  // Preserve signed zero. A JavaScript engine may canonicalize NaNs before
+  // this call, so only the sign of the received payload is observable.
+  signBits.setFloat64(0,value);
+  return signBits.getUint8(0)>=128;
+}
+
 for (const [alias, name] of [['float','Single'], ['double','Double']]) {
   const narrow = alias === 'float' ? Math.fround : v => v;
+  const minimum = alias==='float' ? 2**-126 : 2**-1022;
+  const maximum = alias==='float' ? (2-2**-23)*2**127 : Number.MAX_VALUE;
+  const classify = test => value => {
+    if (typeof value!=='number' && typeof value!=='bigint') throw new TypeError('Expected a number');
+    return test(narrow(Number(value)));
+  };
   const parse = (v,styles,provider) => narrow(parseNumber(invariantNumber(v,provider ?? styles)));
   numbers[alias] = numbers[name] = {
-    ...parser(parse, 0), NaN, PositiveInfinity: Infinity, NegativeInfinity: -Infinity,
-    IsFinite: v => Number.isFinite(v), IsNaN: v => Number.isNaN(v), IsInfinity: v => Math.abs(v) === Infinity,
-    IsPositiveInfinity: v => v === Infinity, IsNegativeInfinity: v => v === -Infinity,
+    ...parser(parse, 0), NaN:-NaN, PositiveInfinity: Infinity, NegativeInfinity: -Infinity,
+    Epsilon:alias==='float' ? 2**-149 : Number.MIN_VALUE, NegativeZero:-0, MaxValue:maximum, MinValue:-maximum,
+    E:narrow(Math.E), Pi:narrow(Math.PI), Tau:narrow(2*Math.PI),
+    IsFinite:classify(Number.isFinite), IsNaN:classify(Number.isNaN), IsInfinity:classify(v=>Math.abs(v)===Infinity),
+    IsPositiveInfinity:classify(v=>v===Infinity), IsNegativeInfinity:classify(v=>v===-Infinity),
+    IsNegative:classify(negative), IsPositive:classify(v=>!negative(v)), IsRealNumber:classify(v=>!Number.isNaN(v)),
+    IsNormal:classify(v=>Number.isFinite(v) && Math.abs(v)>=minimum),
+    IsSubnormal:classify(v=>v!==0 && Math.abs(v)<minimum),
+    IsInteger:classify(Number.isInteger), IsEvenInteger:classify(v=>v%2===0),
+    IsOddInteger:classify(v=>Math.abs(v%2)===1),
+    IsPow2:classify(v=>v>0 && Number.isFinite(v) && 2**Math.round(Math.log2(v))===v),
   };
   numericTypes.set(numbers[alias],alias);
   Convert['To' + name] = (v,provider) => typeof v === 'string' ? parse(v,provider) : narrow(numeric(v));

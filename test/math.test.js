@@ -8,6 +8,59 @@ function run(body) {
   finally { instance.dispose(); }
 }
 
+test('floating Equals and CompareTo treat NaN as equal and sort it below every non-NaN',()=>{
+  for (const type of ['double','float']) {
+    assert.equal(run(`
+      var nan = ${type}.NaN;
+      var other = ${type}.Parse("NaN");
+      var neg = ${type}.NegativeInfinity;
+      var zero = ${type}.NegativeZero;
+      return $"{nan.Equals(other)}/{nan==other}/{nan.CompareTo(other)}/{nan.CompareTo(neg)}/{neg.CompareTo(nan)}/{zero.Equals(0)}/{zero.CompareTo(0)}";
+    `),'True/False/0/-1/1/True/0');
+  }
+});
+
+test('floating comparison widens scalars but requires matching boxed types',()=>{
+  assert.equal(run(`
+    object integral = 1;
+    object boxed = 1d;
+    object single = 1f;
+    var n = 1d;
+    return $"{n.Equals(1)}/{n.Equals(1f)}/{n.Equals(integral)}/{n.Equals(boxed)}/{n.Equals(single)}/{1f.Equals(1d)}/{n.CompareTo(null)}";
+  `),'True/True/False/True/False/False/1');
+  assert.equal(run(`
+    try { return 1d.CompareTo((object)1); }
+    catch (ArgumentException) { return 42; }
+  `),42);
+});
+
+test('Single and Double classify signed zeros, infinities and normal or subnormal numbers',()=>{
+  for (const type of ['double','float']) {
+    assert.equal(run(`
+      var epsilon = ${type}.Epsilon;
+      var inf = ${type}.PositiveInfinity;
+      var zero = ${type}.NegativeZero;
+      return ${type}.IsNegative(zero) && !${type}.IsPositive(zero) && ${type}.IsPositive(0) &&
+        ${type}.IsNegative(-inf) && ${type}.IsRealNumber(inf) && !${type}.IsRealNumber(${type}.NaN) &&
+        ${type}.IsNormal(${type}.MaxValue) && ${type}.IsNormal(${type}.MinValue) &&
+        !${type}.IsNormal(inf) && !${type}.IsNormal(epsilon) && !${type}.IsNormal(zero) &&
+        ${type}.IsSubnormal(-epsilon) && !${type}.IsSubnormal(zero) && !${type}.IsSubnormal(${type}.NaN);
+    `),true);
+  }
+  assert.equal(run('return Double.IsNegative(-0d) && Single.IsNegative(-0f);'),true);
+  assert.equal(run('return float.IsSubnormal(float.Epsilon) && double.IsNormal(float.Epsilon);'),true);
+});
+
+test('floating integer and power tests keep the original precision and reject adjacent values',()=>{
+  assert.equal(run(`
+    return double.IsOddInteger(-3d) && float.IsEvenInteger(-2f) && float.IsInteger(float.NegativeZero) &&
+      !double.IsInteger(double.PositiveInfinity) && !float.IsInteger(float.NaN) && !double.IsInteger(double.Pi) &&
+      double.IsPow2(double.Epsilon) && float.IsPow2(float.Epsilon) && double.IsPow2(0.5) &&
+      !double.IsPow2(0) && !double.IsPow2(-4) && !double.IsPow2(double.PositiveInfinity) &&
+      !double.IsPow2(1.0000000000000002) && double.Tau == 2 * double.Pi && float.E > 2f;
+  `),true);
+});
+
 test('Math.DivRem preserves signed remainders, named tuple elements and 64-bit precision',()=>{
   assert.equal(run(`
     var q = Math.DivRem(-17, 5, out var r);

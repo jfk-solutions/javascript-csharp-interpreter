@@ -1,7 +1,7 @@
 import { DateOnly, TimeOnly, newDateOnly, newTimeOnly, isTimeOnly, isDateOnly } from './system/calendar.js';
 import { DateTime, DateTimeKind, DateTimeOffset, TimeZoneInfo, TimeSpan,
   dateMember, newDate, temporalBinary, formatDate, isTimeSpan, newTimeSpan } from './system/dates.js';
-import { numbers, numericConstant, numericResult, math, bitConverter, conversions,
+import { numbers, numericConstant, numericResult, floatingMember, math, bitConverter, conversions,
   decimalConstructor, MidpointRounding } from './system/numbers.js';
 import { Thrown, exceptionNames, isException, makeException } from '../runtime/errors.js';
 import { Guid, guidMember, guidType, newGuid } from './system/guid.js';
@@ -20,7 +20,7 @@ import {consoleOutput} from './console-output.js';
 export { format, composite };
 
 const emptyObject = () => Object.create(null);
-const classes = { Random: random, DateTime: newDate, TimeSpan: newTimeSpan, Index:makeIndex, Range:makeRange,
+const classes = { DateTime: newDate, TimeSpan: newTimeSpan, Index:makeIndex, Range:makeRange,
   Guid:newGuid, DateOnly:newDateOnly, TimeOnly:newTimeOnly,
   Decimal:decimalConstructor, decimal:decimalConstructor,
   object: emptyObject, Object: emptyObject };
@@ -104,6 +104,10 @@ function member(value, key, tick, receiverType, newLine) {
       return readMember(key === 'ToString' ? scalarMember(value,key,receiverType)
         : stringMember(value,key,tick,newLine));
     case 'number': case 'bigint': case 'boolean':
+      if (typeof value==='number' && (key==='Equals' || key==='CompareTo')) {
+        const type = simple(receiverType);
+        if (type==='double' || type==='float') return floatingMember(value,key,type);
+      }
       if ((key==='ToInt32' || key==='ToInt64') && ['nint','IntPtr'].includes(simple(receiverType))) {
         return {result:key==='ToInt32' ? 'int' : 'long',get:()=>()=>{
           if (key==='ToInt64') return value;
@@ -148,7 +152,6 @@ const types = {
   ...numbers, DateOnly, TimeOnly, MidpointRounding, StringComparison, StringSplitOptions, StringComparer, Index, Range,
   Math: math, MathF: math, DateTime, DateTimeKind, TimeSpan, DateTimeOffset, TimeZoneInfo, Guid,
   DayOfWeek: { Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6 },
-  Random: { Shared: Object.freeze(random()) },
 };
 for (const type of Object.values(types)) Object.freeze(type);
 
@@ -158,6 +161,14 @@ export function system(runtime = {}) {
   const memory = memoryExtensions({...runtime,tick,valueEquals,copyValue});
   const Environment = environmentMembers(environment);
   const terminal = consoleInput(runtime,consoleOutput(runtime,Environment.NewLine),Environment.NewLine);
+  const registerRandom = runtime.registerTypes?.('System',['Random']);
+  function createRandom(seed) {
+    const instance = random(seed,tick);
+    runtime.tag?.(instance,'Random','System.Random');
+    registerRandom?.(instance,'System.Random');
+    return instance;
+  }
+  const Random = Object.freeze({Shared:createRandom()});
   // Script destructors have no automatic finalization queue. Suppression
   // validates the argument without forcing collection or invoking user code.
   const GC = Object.freeze({
@@ -196,8 +207,8 @@ export function system(runtime = {}) {
   const makeString = (...args) => newString(tick, ...args);
   return {
     globals: { ...types, Convert: conversions(tick), BitConverter: bitConverter(tick), ...terminal.globals, String: string, string, Object:object, object,
-      PlatformID, Environment, EnvironmentVariableTarget, GC, MemoryExtensions:memory.methods },
-    classes: { ...classes, String: makeString, string: makeString },
+      PlatformID, Environment, EnvironmentVariableTarget, GC, Random, MemoryExtensions:memory.methods },
+    classes: { ...classes, Random:createRandom, String: makeString, string: makeString },
     defaults:{Index:()=>Index.Start,Range:()=>makeRange()},
     convert(value,type) {
       if (typeof value==='number' && (type==='Index' || type==='System.Index') && !runtime.lookupType?.(type))

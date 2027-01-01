@@ -31,10 +31,15 @@ function integerType(value,type,other) {
   return value > 9223372036854775807n ? 'ulong' : 'long';
 }
 
+const doubleType = /^(?:double|(?:System\.)?Double)$/;
+const singleType = /^(?:float|(?:System\.)?Single)$/;
 function commonType(left,right,node) {
   if (left === 'int' && right === 'int') return 'int';
-  if (!integralType.test(left) || !integralType.test(right)) return;
-  return promotion(node?.op,left,right,node?.left,node?.right);
+  if (integralType.test(left) && integralType.test(right))
+    return promotion(node?.op,left,right,node?.left,node?.right);
+  // An integral-valued double still binds to double overloads.
+  const other = doubleType.test(left) ? right : doubleType.test(right) ? left : undefined;
+  if (other && (doubleType.test(other) || singleType.test(other) || integralType.test(other))) return 'double';
 }
 
 function write(ref,value,sourceType,boxedType) {
@@ -349,8 +354,7 @@ export function expressions(p) {
           const itemType = hint.type ?? p.scriptType(value)?.name ??
             ({number:'double',string:'string',boolean:'bool'})[typeof value] ?? 'object';
           if (inferred && inferred !== itemType)
-            inferred = commonType(inferred,itemType) ??
-              ([inferred,itemType].every(t=>integralType.test(t) || t === 'double') ? 'double' : 'object');
+            inferred = commonType(inferred,itemType) ?? 'object';
           else inferred = itemType;
           result.push(p.copyValue(value,hint.type));
         }
@@ -924,6 +928,10 @@ export function expressions(p) {
           return p.valueEquals(a,b)===(node.op==='==');
         if (typeof a === 'object') a = p.paired(a,b,left,right);
         if (typeof b === 'object') b = p.paired(b,a,right,left);
+        // C# promotes an Int64 operand before comparing it to a double.
+        // JS compares BigInt and Number at their original precision.
+        if (typeof a==='bigint' && typeof b==='number' && doubleType.test(right.type)) a=Number(a);
+        if (typeof b==='bigint' && typeof a==='number' && doubleType.test(left.type)) b=Number(b);
         if (arithmetic.has(node.op)) {
           context.type = commonType(integerType(a,left.type,b),integerType(b,right.type,a),node);
           context.constant = left.constant && right.constant;
