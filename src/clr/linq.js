@@ -12,7 +12,7 @@ import { partitions, sequenceSizes } from './linq-range.js';
 import { pairTypes } from './key-value-pair.js';
 import { boxedAt, markBox } from '../runtime/boxing.js';
 import { withCallContext } from '../runtime/host.js';
-import { simple } from '../runtime/types.js';
+import { simple, typeArguments } from '../runtime/types.js';
 import { scalarType } from '../runtime/generics.js';
 import { projectionType } from '../runtime/lambdas.js';
 import { isTuple, tupleFields, tupleSlot } from '../runtime/tuples.js';
@@ -89,6 +89,9 @@ function sequenceElement(value,declared) {
   if (typeof listType === 'string') return listType;
   const type = typeof actual === 'string' ? actual : declared;
   if (type?.endsWith(']')) return type.replace(/\[,*\]$/,'');
+  // "group ... into g from item in g" flattens IGrouping<TKey,TElement>.
+  // Infer from the declared element even when no grouping is produced.
+  if (simple(type) === 'IGrouping') return typeArguments(type)[1];
   return /^(?:[\w.]+\.)?(?:List|LinkedList|ImmutableArray|IEnumerable|IList|HashSet|IReadOnlyList|Stack|Queue|ConcurrentQueue|BlockingCollection)<(.+)>$/.exec(type)?.[1];
 }
 
@@ -447,7 +450,7 @@ export function linq(runtime) {
       return declared ? defaultValue(declared) : null;
     }
 
-    function groupingOutput(fn,first,second) {
+    function projectionOutput(fn,first,second) {
       const methods = first && isType?.methodGroups?.get(fn);
       if (methods) return isType.groupOutput(methods,second ? [first,second] : [first],isType);
       return selectorType(fn,first,second);
@@ -472,8 +475,8 @@ export function linq(runtime) {
           result !== undefined && typeof result !== 'function')
         throw new TypeError('Invalid grouping selectors');
       const project = args[0] ?? identity;
-      const keyType = context.types?.[1] ?? groupingOutput(selector,element);
-      const groupType = args.length ? context.types?.[2] ?? groupingOutput(project,element) : element;
+      const keyType = context.types?.[1] ?? projectionOutput(selector,element);
+      const groupType = args.length ? context.types?.[2] ?? projectionOutput(project,element) : element;
       const groupingType = keyType && groupType && 'IGrouping<' + keyType + ',' + groupType + '>';
       const build = canonical => group(items,selector,canonical,element,project,false,keyType,groupType);
       if (eager) {
@@ -497,7 +500,7 @@ export function linq(runtime) {
       }
       const sequenceType = groupType && 'IEnumerable<' + groupType + '>';
       const output = result ? context.types?.[2+args.length] ??
-        groupingOutput(result,keyType,sequenceType) : groupingType;
+        projectionOutput(result,keyType,sequenceType) : groupingType;
       return typed(query(function* (box) {
         const key = {};
         const combine = result && typedLambda(result,{declared:keyType,box:key,output:box},sequenceType);
@@ -595,8 +598,7 @@ export function linq(runtime) {
     function aggregate(operation, selector = identity) {
       if (selector == null) throw error('ArgumentNullException','Missing numeric selector');
       if (typeof selector !== 'function') throw new TypeError('Expected numeric selector');
-      const methods = element && isType?.methodGroups?.get(selector);
-      const output = methods ? isType.groupOutput(methods,[element],isType) : selectorType(selector,element);
+      const output = projectionOutput(selector,element);
       const resultType = aggregateType(operation,output);
       if (context.result && output) context.result.type = resultType;
       const input = {};
@@ -755,7 +757,10 @@ export function linq(runtime) {
       case 'LastOrDefault': return (predicate, fallback) => typeof predicate === 'function' ?
         find(predicate, fallback, false, true) : find(undefined, predicate ?? fallback, false, true);
       case 'Where': return predicate => transform(predicate, true);
-      case 'Select': return selector => transform(selector, false,context.types?.[1] ?? selectorType(selector,element,'int'));
+      case 'Select': return selector => {
+        const indexType = isType?.methodGroups?.has(selector) && selector.length <= 1 ? undefined : 'int';
+        return transform(selector,false,context.types?.[1] ?? projectionOutput(selector,element,indexType));
+      };
       case 'SelectMany': return (selector, project) => {
         const childType = context.types?.[1] ?? sequenceElement(null,selectorType(selector,element,'int'));
         const output = project ? context.types?.[2] ?? selectorType(project,element,childType) : childType;

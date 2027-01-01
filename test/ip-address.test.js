@@ -161,6 +161,62 @@ test('virtual ping echoes copied bytes and honors explicit statuses and simulate
   } finally { app.dispose(); }
 });
 
+test('virtual SendPingAsync completes immediately with independent option and byte snapshots', async () => {
+  const app = await new CSharpInterpreter({virtualPing:[{host:'192.0.2.1',roundtripTime:60000}]})
+    .createAsync(`using System;
+      using System.Net;
+      using System.Net.NetworkInformation;
+      using System.Threading.Tasks;
+      class Probe {
+        async Task<bool> Echo() {
+          using var ping = new Ping();
+          var data = new byte[] { 4,5 };
+          var options = new PingOptions(32,true);
+          Task<PingReply> task = ping.SendPingAsync(IPAddress.Parse("192.0.2.1"),60000,data,options);
+          if (!task.IsCompletedSuccessfully) return false;
+          data[0] = 9;
+          options.Ttl = 64;
+          options.DontFragment = false;
+          var reply = await task;
+          return reply.Status == IPStatus.Success && reply.Buffer[0] == 4 &&
+            reply.Options.Ttl == 32 && reply.Options.DontFragment && reply.RoundtripTime == 60000;
+        }
+        async Task<bool> Expired() {
+          using var ping = new Ping();
+          var reply = await ping.SendPingAsync("192.0.2.1",1);
+          return reply.Status == IPStatus.TimedOut && reply.Buffer.Length == 0 && reply.Options == null;
+        }
+        bool Defaults() {
+          using var ping = new Ping();
+          var o = new PingOptions();
+          var reply = ping.Send("192.0.2.1",60000,new byte[0],o);
+          if (reply.Options.Ttl != 128 || reply.Options.DontFragment) return false;
+          try { o.Ttl = 0; return false; }
+          catch (ArgumentOutOfRangeException) { return o.Ttl == 128; }
+        }
+      }`);
+  try {
+    assert.equal(await app.invoke('Echo'),true);
+    assert.equal(await app.invoke('Expired'),true);
+    assert.equal(app.invoke('Defaults'),true);
+  } finally { app.dispose(); }
+});
+
+test('async ping requires explicit fixtures and rejects forged option objects without reading them', async () => {
+  let touched = false;
+  const fake = {get Ttl() { touched = true; }};
+  const source = `using System.Net.NetworkInformation;
+    class Probe {
+      object Run() => new Ping().SendPingAsync("station.test",1,new byte[1],fake);
+    }`;
+  for (const [virtualPing,error] of [[undefined,/virtualPing/],[[],/Expected local PingOptions/]]) {
+    const app = await new CSharpInterpreter({globals:{fake},virtualPing}).createAsync(source);
+    try { assert.throws(()=>app.invoke('Run'),error); }
+    finally { app.dispose(); }
+  }
+  assert.equal(touched,false);
+});
+
 test('diagnostics require explicit fixtures and accept empty configurations', async () => {
   const app = await new CSharpInterpreter().createAsync(diagnostics);
   try {

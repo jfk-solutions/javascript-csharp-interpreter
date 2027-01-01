@@ -42,7 +42,29 @@ export function networkDiagnostics(runtime,addresses) {
   tag(properties,'IPGlobalProperties',ns+'IPGlobalProperties');
   const IPGlobalProperties = Object.freeze({GetIPGlobalProperties:()=>properties});
 
-  const replies = new WeakSet();
+  const replies = new WeakSet(), options = new WeakSet();
+  function PingOptions(ttl=128,dontFragment=false) {
+    if (arguments.length!==0 && arguments.length!==2)
+      fail('ArgumentException','Expected PingOptions() or PingOptions(ttl, dontFragment).');
+    const result = Object.freeze({
+      get Ttl() { return ttl; },
+      set Ttl(value) {
+        if (!Number.isInteger(value) || value<=0 || value>2147483647)
+          fail('ArgumentOutOfRangeException','Invalid ping TTL.');
+        ttl = value;
+      },
+      get DontFragment() { return dontFragment; },
+      set DontFragment(value) {
+        if (typeof value!=='boolean') fail('ArgumentException','Expected a Boolean fragment flag.');
+        dontFragment = value;
+      }
+    });
+    result.Ttl = ttl;
+    result.DontFragment = dontFragment;
+    options.add(result);
+    tag(result,'PingOptions',ns+'PingOptions');
+    return result;
+  }
   function payload(data) {
     if (data==null) fail('ArgumentNullException','Missing ping payload.');
     if (!Array.isArray(data) && !(data instanceof Uint8Array))
@@ -63,7 +85,12 @@ export function networkDiagnostics(runtime,addresses) {
     let disposed = false;
     const instance = Object.freeze({
       Dispose() { disposed = true; },
-      Send(host,timeout=5000,buffer) {
+      SendPingAsync(...args) {
+        // The reply is ready immediately. Simulated latency never arms a timer.
+        const reply = instance.Send(...args);
+        return runtime.completedTask ? runtime.completedTask(reply) : Promise.resolve(reply);
+      },
+      Send(host,timeout=5000,buffer,settings) {
         if (disposed) fail('ObjectDisposedException','Ping has been disposed.');
         if (!responses) fail('PlatformNotSupportedException','Ping requires virtualPing.');
         if (host==null) fail('ArgumentNullException','Missing ping host.');
@@ -72,7 +99,9 @@ export function networkDiagnostics(runtime,addresses) {
           fail('ArgumentException','Invalid ping host.');
         if (!Number.isInteger(timeout) || timeout<0 || timeout>2147483647)
           fail('ArgumentOutOfRangeException','Invalid ping timeout.');
-        if (arguments.length>3) fail('NotSupportedException','Ping options are unavailable.');
+        if (arguments.length>4) fail('NotSupportedException','Unsupported ping overload.');
+        if (settings!=null && !options.has(settings))
+          fail('ArgumentException','Expected local PingOptions.');
         const bytes = payload(arguments.length<3 ? Array.from({length:32},(_,i)=>97+i%23) : buffer);
         const info = responses.get(host.toLowerCase());
         const status = !info || info.roundtripTime>timeout ? IPStatus.TimedOut : info.status;
@@ -82,7 +111,7 @@ export function networkDiagnostics(runtime,addresses) {
           Address:status===IPStatus.TimedOut ? null : info.address,
           RoundtripTime:success ? info.roundtripTime : 0,
           Buffer:Object.defineProperty(success ? bytes : [],arrayType,{value:'byte[]'}),
-          Options:null
+          Options:success && settings ? PingOptions(settings.Ttl,settings.DontFragment) : null
         });
         tag(reply,'PingReply',ns+'PingReply');
         replies.add(reply);
@@ -92,12 +121,13 @@ export function networkDiagnostics(runtime,addresses) {
     tag(instance,'Ping',ns+'Ping','IDisposable','System.IDisposable');
     return instance;
   }
-  const fields = {Status:statusType,Address:'System.Net.IPAddress',RoundtripTime:'long',Buffer:'byte[]'};
+  const fields = {Status:statusType,Address:'System.Net.IPAddress',RoundtripTime:'long',Buffer:'byte[]',
+    Options:ns+'PingOptions'};
   function member(value,key) {
     if (value===IPStatus && Object.hasOwn(IPStatus,key))
       return {type:statusType,constant:true,get:()=>value[key]};
     if (replies.has(value) && Object.hasOwn(fields,key))
       return {type:fields[key],get:()=>value[key]};
   }
-  return {globals:{IPGlobalProperties,IPStatus},classes:{Ping},member};
+  return {globals:{IPGlobalProperties,IPStatus},classes:{Ping,PingOptions},member};
 }

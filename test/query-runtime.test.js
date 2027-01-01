@@ -1026,6 +1026,36 @@ test('group joins retain projected element defaults and enumerate the inner quer
   `),[0,[0,0,2],3,[0,0,4],6]);
 });
 
+test('flattening empty group continuations preserves element types with let and tuple keys',async ()=>{
+  assert.deepEqual(await report(`
+    string[] Run() {
+      var rows = new int[0];
+      var flat = from x in rows let v=x+1 group (long)v by x into g from k in g select k;
+      var pairs = from x in rows group (long)x by (x,x) into g from k in g select k;
+      var existing = from x in new[]{1,2} group (long)x by x into g where false from k in g select k;
+      return new[]{flat.ToArray().GetType().Name,pairs.ToArray().GetType().Name,
+        existing.ToArray().GetType().Name,flat.FirstOrDefault().GetType().Name};
+    }
+  `),['Int64[]','Int64[]','Int64[]','Int64']);
+});
+
+test('empty group joins infer numeric aggregates without executing the inner selector',async ()=>{
+  assert.deepEqual(await report(`
+    int calls;
+    long Visit(long x) { calls++; return x; }
+    string[] Run() {
+      var rows = new int[0];
+      var inner = new[]{1L,2L}.Select(Visit);
+      var totals = from x in rows let v=x+1 join y in inner on v equals (int)y into g select x+g.Sum();
+      var means = from x in rows join y in inner on x equals (int)y into g select g.Average();
+      var minima = from x in rows join y in inner on x equals (int)y into g select g.Min();
+      var maxima = from x in rows join y in inner on x equals (int)y into g select g.Max();
+      return new[]{totals.ToArray().GetType().Name,means.ToArray().GetType().Name,
+        minima.ToArray().GetType().Name,maxima.ToArray().GetType().Name,calls.ToString()};
+    }
+  `),['Int64[]','Double[]','Int64[]','Int64[]','0']);
+});
+
 test('grouped projections and continuations retain declared defaults after filtering all values',async ()=>{
   assert.deepEqual(await report(`
     object Run() {

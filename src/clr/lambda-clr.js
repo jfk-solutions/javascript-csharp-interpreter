@@ -1,5 +1,6 @@
 import {math, mathResult} from './system/math.js';
 import {simple,typeArguments} from '../runtime/types.js';
+import {nullableSyntax} from '../runtime/generics.js';
 
 const strings = new Map();
 for (const [type,methods] of Object.entries({
@@ -28,6 +29,18 @@ export function lambdaClr({callee,args},read,receiverType) {
       case 'SingleOrDefault': case 'ElementAt': case 'ElementAtOrDefault': return item;
       case 'Count': return 'int';
       case 'LongCount': return 'long';
+      case 'Min': case 'Max': return args.length ? undefined : item;
+      case 'Sum': case 'Average': {
+        // A grouped join can have no outer rows. Infer the parameterless
+        // aggregate overload from the group signature without enumerating it.
+        if (args.length) return;
+        const numeric = nullableSyntax(item);
+        const kind = simple(numeric);
+        if (!['int','long','float','double','decimal'].includes(kind)) return;
+        if (name === 'Average' && (kind === 'int' || kind === 'long'))
+          return numeric.endsWith('?') ? 'double?' : 'double';
+        return numeric;
+      }
       case 'Any': case 'All': case 'Contains': return 'bool';
       case 'ToArray': return item+'[]';
       case 'ToList': return 'List<'+item+'>';
