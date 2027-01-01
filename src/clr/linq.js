@@ -1,5 +1,5 @@
 import { collections, list } from './collections.js';
-import { typedEnumerables, deferred, isSequence, iterate, read } from './sequence.js';
+import { typedEnumerables, deferred, isArray, isSequence, itemAt, iterate, read } from './sequence.js';
 import { stringComparerKey } from './system/strings.js';
 import { Thrown } from '../runtime/errors.js';
 import { compact, fit64 } from '../integer.js';
@@ -443,7 +443,16 @@ export function linq(runtime) {
     const element = type ?? sourceType;
     context.element = element;
     const items = box => values(value,sourceType ?? type,box);
-    const partition = () => partitions({value,items,element,typed,query,sizes,tick});
+    function indexedSource() {
+      if (!isArray(value) || Object.hasOwn(value,Symbol.for('csharp.dimensions')))
+        return sizes.indexed.get(value);
+      return (i,box)=>{
+        box.declared = sourceType ?? element;
+        box.type = boxedAt(value,i) ?? box.declared;
+        return copyValue(normalized(itemAt(value,i)),box.declared);
+      };
+    }
+    const partition = () => partitions({value,items,element,typed,query,sizes,tick,direct:indexedSource()});
     function fallbackValue(box) {
       const declared = element ?? box?.declared;
       if (context.result && declared) context.result.type = declared;
@@ -531,7 +540,7 @@ export function linq(runtime) {
     function transform(callback, filter, outputType = filter ? element : undefined) {
       if (callback == null) throw error('ArgumentNullException','Missing sequence callback');
       const preserve = filter || Object.getOwnPropertyDescriptor(callback,resultType)?.value === 'identity';
-      return typed(query(function* (box) {
+      const result = typed(query(function* (box) {
         const input = preserve ? box : {};
         const invoke = typedLambda(callback,{declared:element,box:input,output:preserve ? undefined : box},'int');
         let index = 0;
@@ -541,6 +550,19 @@ export function linq(runtime) {
           index++;
         }
       }),outputType);
+      // The indexed Select overload (value, index) is an iterator in .NET.
+      // Only a one-argument selector over a random-access source can skip
+      // earlier elements. Read both the length and the element at use time.
+      if (filter || callback.length>1) return result;
+      const direct = indexedSource();
+      if (!direct) return result;
+      return sizes.project(result,value,(i,box)=>{
+        tick();
+        const input = preserve ? box : {};
+        const item = direct(i,input);
+        const select = typedLambda(callback,{declared:element,box:input,output:preserve ? undefined : box});
+        return copyValue(normalized(select(item)),outputType);
+      });
     }
 
     function cast(filter) {
@@ -575,6 +597,10 @@ export function linq(runtime) {
     function find(predicate, fallback, strict, last = false) {
       let found = false;
       const box = {};
+      if (last && predicate===undefined && sizes.indexed.has(value)) {
+        const n = sizes.count(value);
+        if (n>0) return elementAt(n-1,true);
+      }
       for (const item of matching(predicate,box)) {
         if (context.result) context.result.boxedType = box.type;
         if (!last) return item;
@@ -596,6 +622,12 @@ export function linq(runtime) {
     }
 
     function aggregate(operation, selector = identity) {
+      const extrema = operation === 'Min' || operation === 'Max';
+      let compare;
+      if (extrema && selector != null && typeof selector !== 'function') {
+        compare = orderingComparer(selector);
+        selector = identity;
+      }
       if (selector == null) throw error('ArgumentNullException','Missing numeric selector');
       if (typeof selector !== 'function') throw new TypeError('Expected numeric selector');
       const output = projectionOutput(selector,element);
@@ -607,22 +639,26 @@ export function linq(runtime) {
       const chars = simple(underlying(output)) === 'char' && (operation === 'Sum' || operation === 'Average');
       let decimals = decimalType(output);
       let result = decimals ? decimal(0) : 0, count = 0;
-      const nullable = output?.endsWith('?') || /^(?:System\.)?Nullable</.test(output);
+      // String extrema skip null references and return null for an empty
+      // sequence. Char uses the same JS storage but is a value type.
+      const nullable = output?.endsWith('?') || /^(?:System\.)?Nullable</.test(output) ||
+        extrema && simple(underlying(output)) === 'string';
       const width = integerWidth(operation === 'Sum' ? resultType : output);
       let wide = width === 'long' || width === 'ulong' ? width : undefined;
       const checkedInt = operation === 'Sum' && width === 'int';
       for (const item of items(selector === identity ? undefined : input)) {
         let number = normalized(select(item));
-        if (number == null && nullable) continue;
+        if (number == null && (nullable || extrema && !output)) continue;
         if (chars && typeof number === 'string') number = number.charCodeAt(0);
         if (isDecimal(number)) decimals = true;
-        else if (typeof number !== 'number' && typeof number !== 'bigint') throw new TypeError('Expected numeric sequence');
+        else if (typeof number !== 'number' && typeof number !== 'bigint' &&
+            !(extrema && typeof number === 'string')) throw new TypeError('Expected numeric sequence');
         else if (decimals) number = decimal(number);
         else if (single) number = Math.fround(number);
-        if (operation === 'Min' || operation === 'Max') {
+        if (extrema) {
           // Double.CompareTo orders NaN before all numeric values.
           const direction = operation === 'Min' ? -1 : 1;
-          if (!count || compareScalar(number,result) === direction) result = number;
+          if (!count || compareOrdered(number,result,compare,tick)*direction > 0) result = number;
         } else if (decimals) {
           result = decimalOp('+',result,number);
         } else if (wide || typeof number === 'bigint') {
@@ -709,6 +745,10 @@ export function linq(runtime) {
       case 'Zip': return zipped({items,values,element,context,typed,query,elementOf,selectorType,typedLambda,copyValue});
       case 'SequenceEqual': return sequenceEqual({runtime,value,items,values,element,context,elementOf,boxedScalar});
       case 'Any': return (predicate) => {
+        if (predicate===undefined) {
+          const known = sizes.count(value,true);
+          if (known!==undefined) return known!==0;
+        }
         for (const _ of matching(predicate)) return true;
         return false;
       };
@@ -720,12 +760,16 @@ export function linq(runtime) {
       };
       case 'TryGetNonEnumeratedCount': return out => sizes.tryGet(value,out);
       case 'LongCount': case 'Count': return (predicate) => {
-        if (predicate === undefined) {
-          const known = sizes.count(value,key === 'LongCount');
+        const ordered = predicate===undefined && ordering.get(value);
+        if (predicate === undefined && !(ordered && key==='LongCount')) {
+          const known = sizes.count(value,key === 'LongCount',true);
           if (known !== undefined) return known;
         }
+        // Count can ask an ordered iterator for its unsorted source count.
+        // LongCount enumerates it, so ordering key selectors still run.
+        const rows = ordered && key==='Count' ? ordered.source() : matching(predicate);
         let count = 0;
-        for (const _ of matching(predicate)) count++;
+        for (const _ of rows) count++;
         return count;
       };
       case 'Contains': return (other,comparer) => {
@@ -804,6 +848,9 @@ export function linq(runtime) {
       case 'GroupBy': return (selector,...args) => grouping(false,selector,args);
       case 'ToLookup': return (selector,...args) => grouping(true,selector,args);
       case 'Skip': case 'Take': return partition()[key];
+      case 'SkipLast': case 'TakeLast':
+        if (sizes.indexed.has(value)) return count=>partition().suffix(count,key==='TakeLast');
+        break;
       case 'Append': case 'Prepend': return item => {
         const snapshot = copyValue(item,element);
         const actual = context.argument?.boxedType ?? context.argument?.type ?? element;

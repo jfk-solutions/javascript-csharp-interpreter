@@ -1,4 +1,4 @@
-import { fromEndIndex, rangeBounds, startIndex } from '../runtime/range.js';
+import { fromEndIndex, makeIndex, rangeBounds, startIndex } from '../runtime/range.js';
 import { inferOutType, isReference } from '../runtime/references.js';
 import { Thrown } from '../runtime/errors.js';
 
@@ -10,15 +10,17 @@ const arrayLength = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8A
 // Keep count metadata separate from the public enumerable. Never dispatch
 // Count/Length getters, enumerate the source or run a selector to answer TryGet.
 export function sequenceSizes(tick) {
-  const counts = new WeakMap(), generated = new WeakMap();
+  const counts = new WeakMap(), indexed = new WeakMap(), projections = new WeakSet();
   function record(source,count,selector) {
     counts.set(source,count);
-    if (selector) generated.set(source,selector);
+    if (selector) indexed.set(source,selector);
     return source;
   }
-  function count(source,wide = false,depth = 0) {
+  function count(source,wide = false,terminal = false,depth = 0) {
     tick();
-    if (depth > 64) return;
+    // Count and LongCount on a projection must still run the selector.
+    // The cheap length is for indexing, Any and TryGetNonEnumeratedCount.
+    if (depth > 64 || terminal && projections.has(source)) return;
     if (Array.isArray(source)) {
       if (!Object.hasOwn(source,Symbol.for('csharp.dimensions'))) return source.length;
       return;
@@ -28,7 +30,7 @@ export function sequenceSizes(tick) {
     if (ArrayBuffer.isView(source) && !(source instanceof DataView)) return arrayLength.call(source);
     const size = counts.get(source);
     if (typeof size !== 'function') return size;
-    const result = size(child=>count(child,wide,depth+1));
+    const result = size(child=>count(child,wide,terminal,depth+1));
     if (!wide && result > max) throw new Thrown({Name:'OverflowException',Message:'Sequence count exceeds Int32 bounds'});
     return result;
   }
@@ -45,7 +47,12 @@ export function sequenceSizes(tick) {
     out.set(n ?? 0,'int');
     return n !== undefined;
   }
-  return {record,derive,count,tryGet,generated};
+  function project(result,source,select) {
+    projections.add(result);
+    indexed.set(result,select);
+    return derive(result,source);
+  }
+  return {record,derive,count,tryGet,indexed,project};
 }
 
 function valid(value) {
@@ -54,13 +61,13 @@ function valid(value) {
   return value;
 }
 
-export function partitions({value,items,element,typed,query,sizes,tick}) {
+export function partitions({value,items,element,typed,query,sizes,tick,direct}) {
   function* interval(box,start,end) {
     if (end <= start) return;
-    const direct = sizes.generated.get(value);
-    if (direct) {
-      end = Math.min(end,sizes.count(value));
-      for (let i=start;i<end;i++) { tick(); yield direct(i); }
+    const n = direct && sizes.count(value);
+    if (n !== undefined) {
+      end = Math.min(end,n);
+      for (let i=start;i<end;i++) { tick(); yield direct(i,box); }
       return;
     }
     let i = 0;
@@ -112,11 +119,20 @@ export function partitions({value,items,element,typed,query,sizes,tick}) {
       if (n === undefined) return yield* tail(box,start,end,left,right);
       yield* interval(box,left == null ? start : Math.max(0,n-left),right == null ? end : n-right);
     }),element);
+    if (direct && left == null && !right)
+      sizes.indexed.set(result,(i,box)=>direct(start+i,box));
     return left == null && right == null ?
       sizes.derive(result,value,n=>Math.max(0,Math.min(n,end)-start)) : result;
   }
 
   return {
+    suffix(count,take) {
+      if (!Number.isInteger(count) || count < -2147483648 || count > max)
+        throw new TypeError('Expected Int32 count');
+      if (count<=0) return take ? typed([],element) : value;
+      const offset = makeIndex(count,true);
+      return take ? range(offset,null) : range(0,offset);
+    },
     Take(count) {
       const bounds = rangeBounds(count);
       if (bounds) return range(...bounds);

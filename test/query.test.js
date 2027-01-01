@@ -946,7 +946,9 @@ test('SkipLast and TakeLast bound the buffer by observed input and respect early
     }`);
   try {
     const a = [1,2,3,4,5];
-    assert.deepEqual(instance.invoke('Run',a),[[3,4,5],[1,2],a,a,0,0,1,3]);
+    // The projected array has a known length. SkipLast can locate its end
+    // without evaluating the selector on either skipped element.
+    assert.deepEqual(instance.invoke('Run',a),[[3,4,5],[1,2],a,a,0,0,1,1]);
   } finally { instance.dispose(); }
 });
 

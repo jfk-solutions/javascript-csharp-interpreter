@@ -130,7 +130,63 @@ test('TryGetNonEnumeratedCount tracks live sizes without invoking selectors, pre
         Size(a.OrderBy(i=>++calls)),failed ? -1 : n,calls,(int)a.LongCount(i=>i>1),
         Name(a.LongCount())=="Int64" ? 1 : 0,
         Enumerable.Range(1,int.MaxValue).Append(1).LongCount()==2147483648L ? 1 : 0};
-    }`,data),[3,4,5,2147483647,-1,3,0,0,2,1,1]);
+    }`,data),[3,4,5,2147483647,3,3,0,0,2,1,1]);
+});
+
+test('Select on a live list answers size probes cheaply and still evaluates Count projections',async ()=>{
+  assert.equal(await report(`
+    int reads;
+    string Run() {
+      var list = new List<int> {1,2,3,4,5};
+      var q = list.Select(x=>{reads++; return x*2;});
+      var initial = q.Any();
+      q.TryGetNonEnumeratedCount(out var n);
+      list.Add(7);
+      q.TryGetNonEnumeratedCount(out var m);
+      int last = q.Last();
+      int tail = q.TakeLast(2).First();
+      var two = q.Skip(1).Take(2).Count();
+      return $"{initial}/{n}/{m}/{last}/{tail}/{two}/{reads}";
+    }`),'True/5/6/14/10/2/4');
+});
+
+test('ordered Count evaluates the projection but only LongCount needs the ordering keys',async ()=>{
+  assert.equal(await report(`
+    string Run() {
+      int[] src={1,2,3};
+      int reads=0,keys=0;
+      var q=src.Select(x=>{reads++;return x;}).OrderBy(x=>{keys++;return x;});
+      string counts=$"{q.Any()}:{reads}:{keys}/{q.Count()}:{reads}:{keys}/{q.LongCount()}:{reads}:{keys}";
+      keys=0;
+      var ord=src.OrderBy(x=>{keys++;return x;});
+      return counts+$"/{ord.LongCount()}:{keys}";
+    }`),'True:0:0/3:3:0/3:6:3/3:3');
+});
+
+test('Select with an index parameter remains a streaming operation',async ()=>{
+  assert.equal(await report(`
+    int reads;
+    string Run() {
+      int[] a = {1,2,3,4,5};
+      var indexed = a.Select((x,i)=>{reads++; return x+i;});
+      bool known = indexed.TryGetNonEnumeratedCount(out var n);
+      int value = indexed.ElementAt(2);
+      return $"{known}/{value}/{reads}";
+    }`),'False/5/3');
+});
+
+test('indexable projections preserve boxed element types, live values and constant-time Range access',async ()=>{
+  assert.equal(await report(`
+    int reads;
+    string Run() {
+      object[] items = {1L,'a',5.0};
+      var q = items.Select(x=>x);
+      string s = $"{q.ElementAt(1) is char}/{q.Last() is double}/{q.Take(1).Last() is long}";
+      items[1] = 7L;
+      s += $"/{q.ElementAt(1) is long}/{q.Select(x=>x).Skip(1).First() is long}";
+      var seq = Enumerable.Range(1,100000000).Select(x=>{reads++;return x*2;});
+      return s+$"/{seq.Last()}/{seq.Skip(500000).ElementAt(20)}/{reads}";
+    }`),'True/True/True/True/True/200000000/1000042/2');
 });
 
 test('Take ranges and ElementAt from end handle generated sources, bounds and streaming suffixes',async ()=>{
