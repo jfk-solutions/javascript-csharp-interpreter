@@ -1,4 +1,31 @@
 {
+  "SeededRandom": {
+    "Bytes": "E56C530CC0BD3BC9C47E74789B1119822C",
+    "DegenerateBounds": "0:0:-9:1757587756",
+    "EmptyBuffers": "1320487118034540469",
+    "First": "7083764782846131554",
+    "FullRange": "-6907973991748943295",
+    "HighEnd": "9223372036854775806",
+    "LowEnd": "-9223372036854775800",
+    "MaxSeed": "7083764782846131554",
+    "MinSeed": "7083764782846131554",
+    "MixedSequence": "1400855637/4400296155/F2D526CE348BDC/-10/7151195912260070961",
+    "Reproducible": "True",
+    "SignedRange": "2",
+    "SpanSlice": "AB9D5605A907DBE33A63A032AB",
+    "UpperBound": "74",
+    "WideBound": "3273242569898524"
+  },
+  "WarmDoubleMethods": {
+    "Arithmetic": "3667",
+    "Conditional": "NaN/2.5/-1.5/-0",
+    "Conditions": "False/False/True/True",
+    "Equality": "False/True/True",
+    "Loops": "11/0/6.5625/216.5625",
+    "RemainderSigns": "-1.5/1.5/-0",
+    "SignedZero": "-0/0/-0",
+    "ZeroDivision": "Infinity/-Infinity/NaN"
+  },
   "LinqClosures": {
     "BetweenElements": [
       2,

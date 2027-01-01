@@ -8,6 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- Compile only the synthetic fixtures listed here. -->
+    <Compile Include="../../test/parity/SeededRandom.cs" Link="SeededRandom.cs" />
+    <Compile Include="../../test/parity/WarmDoubleMethods.cs" Link="WarmDoubleMethods.cs" />
     <Compile Include="../../test/parity/LinqClosures.cs" Link="LinqClosures.cs" />
     <Compile Include="../../test/parity/IntegerAggregates.cs" Link="IntegerAggregates.cs" />
     <Compile Include="../../test/parity/IntegerBranches.cs" Link="IntegerBranches.cs" />
