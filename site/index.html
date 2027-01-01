@@ -65,7 +65,7 @@
           <a href="#playground" data-sample="Emit.cs">Build an adder in CIL ↑</a>
         </article>
       </div>
-      <p class="note">Only selected <a href="#runtime">.NET APIs and CIL instructions</a> are available. The engine can’t load .NET DLLs, JIT-compile native code or dereference raw pointers. File and network access depends on what the host provides.</p>
+      <p class="note">Only selected <a href="#runtime">.NET APIs and CIL instructions</a> are available. The managed DLL loader interprets supported public static methods. Native code, JIT compilation and raw pointer access are unavailable. The host controls file and network access.</p>
     </section>
     <section class="wrap block" id="coverage">
       <div class="label">02 / Coverage</div>
@@ -98,9 +98,11 @@
       <div class="integration-switch" role="group" aria-label="Integration example">
         <button aria-pressed="true" aria-controls="objects-intro host"><i data-icon="code"></i>Host objects</button>
         <button aria-pressed="false" aria-controls="provider-intro host"><i data-icon="terminal"></i>File provider</button>
+        <button aria-pressed="false" aria-controls="managed-intro host"><i data-icon="book"></i>Managed DLL</button>
       </div>
       <p id="objects-intro">Expose a meter through <code>globals</code> and register a factory in <code>classes</code>. C# can then read the meter, construct a scale and write the result back to JavaScript.</p>
       <p id="provider-intro" hidden>C# writes a reading to <code>/meter.txt</code>. JavaScript calls <code>flush()</code> to save changes in memory. Run twice with the same value to see the second write skipped. Reloading clears the file. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/blob/main/docs/providers.md">Provider guide ↗</a></p>
+      <p id="managed-intro" hidden>Call <code>Calculator.Add(int, int)</code> from a compiled C# library. This page loads the bundled DLL and interprets its CIL in your browser. The Node.js example reads the same bytes from the repository. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/blob/main/docs/managed.md">Managed DLL guide ↗</a></p>
       <div class="snippet"><div class="tools"><span class="file"><b>JS</b> host.mjs</span><button id="copy-host"><i data-icon="copy"></i><span>Copy</span></button></div>
         <pre id="host"></pre>
         <div class="demo"><label><span id="meter-label">Meter.Value</span> <input type="number" value="12" min="-10000" max="10000" id="meter"></label><button class="primary" id="execute"><i data-icon="play"></i> Run example</button><output id="result" for="meter" aria-live="polite"></output></div>

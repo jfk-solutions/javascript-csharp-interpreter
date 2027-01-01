@@ -31,6 +31,34 @@ try {
 }`;
 }
 
+function managedSnippet(value) {
+  return `import { readFile } from 'node:fs/promises';
+import { loadAssembly } from './src/managed/index.js';
+
+const text = await readFile('test/fixtures/managed.b64', 'utf8');
+const assembly = loadAssembly(Buffer.from(text, 'base64'));
+
+try {
+  const type = 'Samples.Calculator';
+  const add = assembly.bind(type, 'Add', ['int', 'int']);
+  console.log(add(${value}, 30)); // ${value+30}
+} finally {
+  assembly.dispose();
+}`;
+}
+
+async function runManaged(value) {
+  const [{loadAssembly},{default:text}]=await Promise.all([
+    import('../src/managed/index.js'),
+    import('../test/fixtures/managed.b64?raw')
+  ]);
+  const assembly=loadAssembly(Uint8Array.from(atob(text),c=>c.charCodeAt(0)));
+  try {
+    const add=assembly.bind('Samples.Calculator','Add',['int','int']);
+    return `Add(${value}, 30) → ${add(value,30)}`;
+  } finally { assembly.dispose(); }
+}
+
 function snippet(value) {
   return `import { CSharpInterpreter } from './src/index.js';
 
@@ -60,14 +88,18 @@ export function integration() {
   const copy = document.querySelector('#copy-host');
   const run = document.querySelector('#execute');
   const buttons = document.querySelectorAll('.integration-switch button');
-  let provider = false, filesystem;
+  const examples=[
+    {label:'Meter.Value',intro:'#objects-intro',snippet,run:runObjects},
+    {label:'Reading',intro:'#provider-intro',snippet:providerSnippet,run:runProvider},
+    {label:'n',intro:'#managed-intro',snippet:managedSnippet,run:runManaged}
+  ];
+  let active=examples[0], filesystem;
   buttons.forEach((button,index)=>{
     button.onclick=()=>{
-      provider=index===1;
+      active=examples[index];
       buttons.forEach(item=>item.setAttribute('aria-pressed',String(item===button)));
-      document.querySelector('#objects-intro').hidden=provider;
-      document.querySelector('#provider-intro').hidden=!provider;
-      document.querySelector('#meter-label').textContent=provider?'Reading':'Meter.Value';
+      for (const example of examples) document.querySelector(example.intro).hidden=example!==active;
+      document.querySelector('#meter-label').textContent=active.label;
       highlight();
       code.scrollLeft=0;
     };
@@ -81,7 +113,7 @@ export function integration() {
       result.textContent='Enter an integer from −10000 to 10000.';
       return;
     }
-    const text=provider?providerSnippet(value):snippet(value);
+    const text=active.snippet(value);
     const tokens=/(\/\/[^\n]*|'[^']*'|"[^"]*"|\b(?:new|import|from|const|try|finally|class|public|void|var|await|using|int)\b|\b\d+\b|\b[A-Z]\w*\b)/g;
     code.replaceChildren(...text.split(tokens).map((token,i)=>{
       if (!(i%2)) return document.createTextNode(token);
@@ -93,7 +125,8 @@ export function integration() {
   }
   meter.oninput=highlight;
   highlight();
-  function runObjects(CSharpInterpreter,value) {
+  async function runObjects(value) {
+    const {CSharpInterpreter}=await import('../src/index.js');
     const data={Value:value};
     const engine=new CSharpInterpreter({
       globals:{Meter:data},
@@ -105,7 +138,8 @@ export function integration() {
       return 'Meter.Value → '+data.Value;
     } finally { instance.dispose(); }
   }
-  async function runProvider(CSharpInterpreter,value) {
+  async function runProvider(value) {
+    const {CSharpInterpreter}=await import('../src/index.js');
     const {MemoryFileSystemProvider}=await import('../src/providers/memory.js');
     // Keep only the committed files between runs. Each script starts fresh.
     filesystem ??= new MemoryFileSystemProvider();
@@ -125,8 +159,7 @@ export function integration() {
     result.removeAttribute('data-error');
     result.textContent='Running…';
     try {
-      const {CSharpInterpreter}=await import('../src/index.js');
-      result.textContent=provider?await runProvider(CSharpInterpreter,value):runObjects(CSharpInterpreter,value);
+      result.textContent=await active.run(value);
     } catch (error) {
       result.setAttribute('data-error','');
       result.textContent=error.message;
