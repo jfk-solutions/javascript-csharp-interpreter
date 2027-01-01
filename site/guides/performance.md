@@ -96,7 +96,7 @@ Use the parsing and creation cases for startup changes, the session entry case f
 
 C# source starts on the syntax tree evaluator. Simple integer loops can bind directly to local variables. On the 24th call to a method the interpreter checks whether the entire body can run as bytecode. Reusing the same session lets calls share that compiled plan. Each call still has its own arguments and locals.
 
-LINQ counts calls to each lambda separately. For example, when you enumerate `Enumerable.Range(1, 1000).Where(x => x % 2 == 0).Select(x => x * 3)`, the predicate runs 1,000 times and the projection runs 500 times. Both can switch to verified bytecode during that enumeration. This optimization covers simple expressions over one `int` parameter. A predicate such as `x => x > threshold` that captures a variable keeps reading its current value through the syntax tree evaluator.
+LINQ counts calls to each lambda separately. For example, when you enumerate `Enumerable.Range(1, 1000).Where(x => x % 2 == 0).Select(x => x * 3)`, the predicate runs 1,000 times and the projection runs 500 times. Both can switch to verified bytecode during that enumeration.
 
 The same optimization applies when you store these lambdas in compatible `Func<int, bool>` and `Func<int, int>` variables. You can compare the `linq` and `linq-delegate-sum` benchmarks to measure both forms on the same input.
 
@@ -105,6 +105,25 @@ Func<int, bool> even = x => x % 2 == 0;
 Func<int, int> triple = x => x * 3;
 int total = Enumerable.Range(1, 1000).Where(even).Select(triple).Sum();
 ```
+
+### Indexed queries and captured variables
+
+The VM accepts one or two `int` inputs and an `int` or `bool` result. In an indexed query the second input is the zero-based index. A captured local stays live even after the code warms up.
+
+```cs
+int skip = 50;
+int factor = 2;
+var query = Enumerable.Range(1, 100)
+    .Where((value, index) => index >= skip)
+    .Select(value => value * factor);
+int first = query.Sum();   // 7550
+factor = 3;
+int second = query.Sum();  // 11325
+```
+
+The first enumeration reads values 51 through 100. The second uses the same code and reads the new factor. Each call checks that the names still resolve to ordinary `int` locals or parameters. Wider numbers, reference aliases and host properties use the evaluator. Direct delegate calls can take the same bytecode path when positional arguments match the declared types exactly.
+
+Run the `linq-array-captured-where-select`, `linq-array-dual-capture`, `linq-array-indexed-select`, `linq-array-indexed-where` and `delegate-direct-captured` benchmarks to compare these cases on your machine.
 
 `Sum()` and `Average()` can read ordinary arrays directly. They visit the elements in order and stop at the first error. For `long` inputs, the runtime uses JavaScript numbers while each addition remains exact. If the result would leave the safe integer range, it repeats the addition with the original operands using `BigInt` and checks the 64-bit bounds. Use the `linq-array-sum`, `linq-long-array-sum` and `linq-array-where-average` benchmarks to compare these paths.
 

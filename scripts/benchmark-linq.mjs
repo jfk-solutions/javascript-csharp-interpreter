@@ -14,6 +14,29 @@ export const linqSource = `
     readonly Func<int,int> triple = x => x * 3;
     public int DelegateSum() => Enumerable.Range(1, 1000).Where(even).Select(triple).Sum();
 
+    public int CapturedFilterAndMap() {
+      int threshold = 500;
+      int multiplier = 3;
+      return values.Where(x => x > threshold).Select(x => x * multiplier).Sum();
+    }
+
+    public int DualCapture() {
+      int scale = 3;
+      int offset = 7;
+      return values.Select(x => x * scale + offset).Sum();
+    }
+
+    public int IndexedSelect() => values.Select((x, i) => x + i).Sum();
+    public int IndexedWhere() => values.Where((x, i) => i % 2 == 1).Sum();
+
+    public int DirectDelegate() {
+      int offset = 7;
+      Func<int,int> add = x => x + offset;
+      int total = 0;
+      for (int i = 1; i <= 1000; i++) total += add(i);
+      return total;
+    }
+
     public int ArraySum() => values.Sum();
     public int SelectorSum() => values.Sum(x => x * x);
     public int FilteredSum() => values.Where(x => x % 2 == 0).Sum();
@@ -36,6 +59,12 @@ export const linqSource = `
 export const linqBatches = [
   ['linq',4,4 * 3 * 500 * 501,'RangeSum'],
   ['linq-delegate-sum',4,4 * 3 * 500 * 501,'DelegateSum'],
+  ['linq-array-captured-where-select',4,4 * 3 * (500500 - 125250),'CapturedFilterAndMap'],
+  ['linq-array-dual-capture',4,4 * (3 * 500500 + 7 * 1000),'DualCapture'],
+  ['linq-array-indexed-select',4,4 * (500500 + 499500),'IndexedSelect'],
+  // Odd zero-based indices select the same even values as FilteredSum.
+  ['linq-array-indexed-where',4,4 * 500 * 501,'IndexedWhere'],
+  ['delegate-direct-captured',2,2 * (500500 + 7 * 1000),'DirectDelegate'],
   ['linq-array-sum',16,16 * 500500,'ArraySum'],
   ['linq-array-sum-selector',4,4 * (1000 * 1001 * 2001 / 6),'SelectorSum'],
   ['linq-array-where-sum',4,4 * 500 * 501,'FilteredSum'],
