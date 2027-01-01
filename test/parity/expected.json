@@ -95,6 +95,99 @@
       0
     ]
   },
+  "ConditionalValues": {
+    "AssignMissingNullable": "int?",
+    "AssignMissingValue": "int",
+    "AssignNullable": "int?",
+    "AssignValue": "int",
+    "CoalesceDivision": "0.5",
+    "CoalesceEffects": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "CoalesceMissingWide": "long",
+    "CoalesceNull": "int?",
+    "CoalesceWide": "long",
+    "CoalesceWideNullable": "long?",
+    "ConditionalArms": [
+      3,
+      6,
+      6
+    ],
+    "ConditionalAssignmentType": "int?",
+    "MissingAssignment": "True",
+    "MissingIndex": [
+      -1,
+      0
+    ],
+    "MissingOverload": "long?",
+    "NestedArray": [
+      10,
+      10
+    ],
+    "PresentAssignment": "True",
+    "PresentIndex": [
+      3,
+      3,
+      1
+    ],
+    "PresentOverload": "long?",
+    "ShortCircuit": [
+      100,
+      111,
+      112,
+      101
+    ]
+  },
+  "ProjectionTerminals": {
+    "Any": [
+      1,
+      0
+    ],
+    "AnyPredicate": [
+      1,
+      12
+    ],
+    "Count": [
+      4,
+      1234
+    ],
+    "ElementAt": [
+      30,
+      3
+    ],
+    "KnownCount": [
+      1,
+      4,
+      0
+    ],
+    "Last": [
+      40,
+      4
+    ],
+    "MaxChar": "c",
+    "MaxEmptyText": "True",
+    "MaxText": "b",
+    "MaxTextSelector": "2",
+    "MinChar": "a",
+    "MinEmptyText": "True",
+    "MinText": "a",
+    "MinTextSelector": "10",
+    "OrderByAny": [
+      1,
+      0
+    ],
+    "SkipFirst": [
+      30,
+      3
+    ],
+    "TakeLastFirst": [
+      40,
+      4
+    ]
+  },
   "UnionCases": {
     "ArrayCases": "int:1/long:2/ok/empty",
     "ArrayRelations": "True",

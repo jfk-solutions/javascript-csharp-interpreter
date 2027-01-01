@@ -16,6 +16,7 @@ object[] fixtures = [
     new VirtualMarshal(),
     new EmittedMethods(),
     new BufferOperations(),
+    new ConditionalValues(), new ProjectionTerminals(),
     new UnionCases(),
     new IntegerArithmetic(), new IntegerConversions(), new IntegerLiterals(), new IntegerSources(),
     new DecimalArithmetic(), new DecimalConversions(), new DecimalFormatting(), new UserConversions(),

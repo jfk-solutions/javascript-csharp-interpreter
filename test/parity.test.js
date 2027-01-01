@@ -13,6 +13,7 @@ const fixtures = [
   'VirtualMarshal',
   'EmittedMethods',
   'BufferOperations',
+  'ConditionalValues', 'ProjectionTerminals',
   'UnionCases',
   'IntegerArithmetic', 'IntegerConversions', 'IntegerLiterals', 'IntegerSources',
   'DecimalArithmetic', 'DecimalConversions', 'DecimalFormatting',
