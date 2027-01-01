@@ -106,8 +106,13 @@ export function lowerInt32(program,costs,arity,locals,charge,fieldCount=0,depths
         case 12: r[dest]=(a+b)|0; break;
         case 13: r[dest]=(a-b)|0; break;
         case 14: r[dest]=Math.imul(a,b); break;
-        case 15: r[dest]=calculate('Div',a,b,'int'); break;
-        case 16: r[dest]=calculate('Rem',a,b,'int'); break;
+        case 15: case 16:
+          // Both signed operations fault on MinValue / -1 and zero divisors.
+          // The Int32 conversion truncates toward zero and clears JS -0.
+          if (b===0 || a===-2147483648 && b===-1)
+            r[dest]=calculate(id===15 ? 'Div' : 'Rem',a,b,'int');
+          else r[dest]=(id===15 ? a/b : a%b)|0;
+          break;
         case 17: r[dest]=a&b; break;
         case 18: r[dest]=a|b; break;
         case 19: r[dest]=a^b; break;

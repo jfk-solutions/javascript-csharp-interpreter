@@ -419,7 +419,14 @@ test('warm Int32 methods preserve division faults, checked overflow and subseque
   }
   for (const method of ['Quotient','Remainder']) {
     fault(method,23,0,'DivideByZeroException');
+    fault(method,min,-0,'DivideByZeroException');
     fault(method,min,-1,'OverflowException');
+  }
+  // JS division and remainder can produce negative zero. Compare both
+  // execution paths to exact integral results, including the Int32 limits.
+  for (const [x,y] of [[-1,2],[0,-1],[-4,2],[min,1],[min,min],[max,min],[min,max],[max,-1]]) {
+    check('Quotient',x,y,Number(BigInt(x)/BigInt(y)));
+    check('Remainder',x,y,Number(BigInt(x)%BigInt(y)));
   }
   fault('CheckedSum',max,1,'OverflowException');
   fault('CheckedSum',min,-1,'OverflowException');
