@@ -572,7 +572,7 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Diagnostics` | `Stopwatch`, `Debug` and `Trace` output, assertions, conditional writes and virtual process data. Calls execute when reached regardless of the DEBUG and TRACE compilation symbols. |
 | `System.Runtime.CompilerServices` | `DefaultInterpolatedStringHandler`, `RuntimeHelpers.GetHashCode` and `IsReferenceOrContainsReferences<T>()` |
 | `System.Collections.Immutable` | `ImmutableDictionary<TKey,TValue>`, `ImmutableArray<T>` and its mutable builder. `MoveToImmutable` checks capacity and copies the backing data. |
-| `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 address literals, numeric scope IDs, address mapping, `IPEndPoint` and `AddressFamily`. No DNS queries or socket operations |
+| `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 address literals, numeric scope IDs, address mapping, `IPEndPoint`, `AddressFamily`, virtual `TcpClient` and `NetworkStream`. No DNS queries or native sockets |
 | `System.Net.WebSockets` | Message and status enums, receive results and in-memory server buffers up to 100,000 bytes. No live connections |
 | `System.Runtime.InteropServices` | `Marshal.SizeOf` for fixed-width primitives and sequential structs, including literal `Pack` and `Size`. Virtual `RuntimeInformation`, `OSPlatform` and `Architecture` |
 | `System.ComponentModel`, `System.Drawing` | Property change arguments, invalid enum exceptions and selected named colors |
@@ -646,6 +646,30 @@ try {
 The callback also receives headers, an optional text body and an abort signal. It can return a promise. A real transport must validate destinations, methods, headers and redirects, apply timeouts and honor cancellation. Each instance allows 32 pending requests. Text bodies are limited to 1,048,576 UTF-16 code units.
 
 For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ id: 'demo', name: 'Virtual', networkInterfaceType: 6, operationalStatus: 1, addresses: ['192.0.2.1'] }]`. The numbers represent Ethernet and Up. Use an empty array for a machine with no adapters. Omitting the option makes discovery throw `PlatformNotSupportedException`.
+
+### Testing byte streams with a virtual peer
+
+Supply a synchronous `virtualTcp` callback to model an endpoint entirely in memory. Without one, connecting throws `PlatformNotSupportedException`. Returning `null` refuses an endpoint with `SocketException`. Treat the host and port as opaque keys.
+
+```js
+const engine = new CSharpInterpreter({
+  virtualTcp: ({host, port}) => host === 'demo' && port === 80
+    ? { initial: [42], write: bytes => bytes } : null
+})
+const app = await engine.createAsync(`
+  using System.Net.Sockets;
+  class Echo {
+    public int Run() {
+      using var client = new TcpClient("demo", 80);
+      var stream = client.GetStream();
+      stream.WriteByte(7);
+      return stream.ReadByte() + stream.ReadByte();
+    }
+  }`, 'Echo')
+try { console.log(app.invoke('Run')) } finally { app.dispose() } // 49
+```
+
+Each connection gets its own byte queue. The host receives a fresh copy on every write and may return more bytes. A read consumes up to the requested count and immediately returns zero for an empty queue. `ReadByte()` returns `-1` when empty. Timeout settings are stored for inspection. `BeginConnect` completes synchronously. A session permits 128 active clients and 1 MiB of queued bytes in total, with at most 4,096 pending chunks per client. Closing a stream also closes its client.
 
 ### Simulating a completed process
 

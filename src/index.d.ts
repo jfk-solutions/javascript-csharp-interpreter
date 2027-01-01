@@ -169,6 +169,11 @@ export interface VirtualProcessResult {
   readonly stderr?: string;
 }
 export interface InterpreterOptions {
+  /** Synchronous in-memory TCP peer. Return null to reject the endpoint. */
+  virtualTcp?: (endpoint: { readonly host: string; readonly port: number }) => {
+    readonly initial?: Uint8Array | readonly number[];
+    readonly write?: (bytes: Uint8Array) => Uint8Array | readonly number[] | void;
+  } | null;
   /** Synchronous simulations only. Treat all request fields as untrusted script data. */
   virtualProcesses?: {
     start?: (request: VirtualProcessRequest) => VirtualProcessResult | null;

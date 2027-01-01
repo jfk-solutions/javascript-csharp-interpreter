@@ -27,6 +27,7 @@ export const exceptionNames = Object.freeze(['Exception',...parents.keys()]);
 parents.set('OperationCanceledException','SystemException');
 parents.set('TaskCanceledException','OperationCanceledException');
 parents.set('HttpRequestException','Exception');
+parents.set('SocketException','SystemException');
 parents.set('IOException','SystemException');
 parents.set('EndOfStreamException','IOException');
 parents.set('FileNotFoundException','IOException');
@@ -86,6 +87,7 @@ function describe(exception) {
     const namespace = e.Name === 'InvalidEnumArgumentException' ? 'System.ComponentModel.'
       : e.Name === 'EncoderFallbackException' || e.Name === 'DecoderFallbackException' ? 'System.Text.'
       : ['InvalidDataException','IOException','EndOfStreamException','FileNotFoundException','DirectoryNotFoundException'].includes(e.Name) ? 'System.IO.'
+      : e.Name === 'SocketException' ? 'System.Net.Sockets.'
       : e.Name === 'HttpRequestException' ? 'System.Net.Http.' : 'System.';
     append(namespace + e.Name);
     if (e.Message) append(': ' + e.Message);

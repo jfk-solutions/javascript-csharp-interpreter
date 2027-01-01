@@ -56,7 +56,7 @@ function byteArray(length) {
   return Object.defineProperty(new Array(length),arrayType,{value:'byte[]'});
 }
 
-function bufferAccess(buffer,offset,count,type,write) {
+export function bufferAccess(buffer,offset,count,type,write) {
   const span = spanAccess(buffer,type);
   if (span) {
     if (!/<(?:byte|(?:System\.)?Byte)>$/.test(span.type) || write && span.type.startsWith('ReadOnlySpan'))

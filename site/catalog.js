@@ -485,8 +485,14 @@ export const catalog = [
   },
   {
     name:'System.Net.Sockets',
-    description:'Identify address families. Opening sockets, TCP connections and network streams is unavailable.',
-    types:[type('AddressFamily','Unknown Unspecified InterNetwork InterNetworkV6')],
+    description:'Exchange byte arrays with a virtual peer in memory. The host supplies virtualTcp. No DNS resolution or operating system sockets are used.',
+    types:[
+      type('AddressFamily','Unknown Unspecified InterNetwork InterNetworkV6'),
+      type('TcpClient','Connect BeginConnect EndConnect GetStream Connected Available NoDelay ReceiveTimeout SendTimeout Close Dispose',
+        'Virtual connections complete synchronously. An unregistered endpoint can be refused by returning null.'),
+      type('NetworkStream','Read ReadByte Write WriteByte Flush CanRead CanWrite CanSeek CanTimeout ReadTimeout WriteTimeout DataAvailable Close Dispose',
+        'Reads drain queued bytes. An empty queue returns zero immediately. Timeout settings do not block the caller.'),
+    ],
   },
   {
     name:'System.Runtime.CompilerServices',

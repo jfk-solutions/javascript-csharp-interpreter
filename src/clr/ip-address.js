@@ -2,7 +2,7 @@ import { Thrown } from '../runtime/errors.js';
 import { isReference } from '../runtime/references.js';
 import { isArray, itemAt } from './sequence.js';
 
-const AddressFamily = Object.freeze({
+export const AddressFamily = Object.freeze({
   Unknown: -1, Unspecified: 0, InterNetwork: 2, InterNetworkV6: 23
 });
 const addresses = new WeakMap();
@@ -95,7 +95,7 @@ function formatIPv6(bytes, scope) {
   return scope ? result + '%' + scope : result;
 }
 
-export function sockets() { return { globals: { AddressFamily } }; }
+export function addressText(value) { return addresses.has(value) ? value.ToString() : undefined; }
 
 function equals(left, right) {
   const a = addresses.get(left), b = addresses.get(right);
