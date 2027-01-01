@@ -180,10 +180,26 @@ export interface VirtualHttpResponse {
   readonly headers: Readonly<Record<string,string>>;
   readonly body: Uint8Array;
 }
+export interface VirtualWebSocketFrame {
+  readonly type: 'text' | 'binary' | 'close';
+  readonly body: Uint8Array;
+  readonly endOfMessage: boolean;
+  readonly status?: number;
+  readonly description?: string | null;
+}
+export interface VirtualWebSocketPeer {
+  readonly protocol: string | null;
+  readonly signal: AbortSignal;
+  send(body: string | Uint8Array, type?: 'text' | 'binary', endOfMessage?: boolean): void;
+  receive(): Promise<VirtualWebSocketFrame>;
+  close(status?: number, description?: string | null): void;
+  abort(): void;
+}
 export interface VirtualHttpRegistration {
   readonly prefixes: readonly string[];
   readonly signal: AbortSignal;
   request(input: VirtualHttpRequest): Promise<VirtualHttpResponse>;
+  openWebSocket(input: VirtualHttpRequest): Promise<VirtualWebSocketPeer>;
 }
 export interface InterpreterOptions {
   /** Receives a session-local endpoint on Start. No real port is bound. */

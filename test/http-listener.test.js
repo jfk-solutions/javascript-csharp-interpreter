@@ -150,3 +150,150 @@ test('session-wide request bound is released on close',async t=>{
   script.invoke('Stop');
   await Promise.all(requests.map(p=>assert.rejects(p,/stopped/)));
 });
+
+const sockets=`
+using System;
+using System.Net;
+using System.Net.WebSockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+class Service {
+    HttpListener listener = new HttpListener();
+    WebSocket socket;
+    CancellationTokenSource stop = new CancellationTokenSource();
+    public void Start() {
+        listener.Prefixes.Add("http://demo.invalid:8080/api/");
+        listener.Start();
+    }
+    public async Task<string> Open(string protocol) {
+        HttpListenerContext context = await listener.GetContextAsync();
+        if (!context.Request.IsWebSocketRequest) {
+            context.Response.StatusCode=400;
+            context.Response.Close();
+            return "HTTP";
+        }
+        var ws = await context.AcceptWebSocketAsync(subProtocol: protocol);
+        socket = ws.WebSocket;
+        return $"{ws.RequestUri.AbsolutePath}|{socket.State}|{socket.SubProtocol}";
+    }
+    public async Task<string> Read() {
+        var buffer = WebSocket.CreateServerBuffer(3);
+        var r = await socket.ReceiveAsync(buffer,stop.Token);
+        string text = Encoding.UTF8.GetString(buffer.Array,0,r.Count);
+        return $"{r.MessageType}/{r.Count}/{r.EndOfMessage}/{text}/{socket.State}";
+    }
+    public async Task<string> Slice() {
+        byte[] array = {9,9,9,9,9};
+        var slice = new ArraySegment<byte>(array,1,3);
+        var r = await socket.ReceiveAsync(slice,CancellationToken.None);
+        await socket.SendAsync(slice,WebSocketMessageType.Binary,true,CancellationToken.None);
+        return $"{array[0]}/{array[4]}/{r.Count}";
+    }
+    public async Task Send() {
+        var bytes = Encoding.UTF8.GetBytes("abc");
+        await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
+    }
+    public async Task<string> Close() {
+        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure,"done",CancellationToken.None);
+        return $"{socket.State}/{socket.CloseStatus}/{socket.CloseStatusDescription}";
+    }
+    public void Cancel() => stop.Cancel();
+    public void Abort() => socket.Abort();
+    public void Halt() => listener.Stop();
+    public async Task BadBuffer(object value) {
+        await socket.ReceiveAsync(value,CancellationToken.None);
+    }
+    public async Task<string> Cancelable() {
+        try { return await Read(); }
+        catch (OperationCanceledException) { return socket.State.ToString(); }
+    }
+}`;
+
+async function socketFixture(t) {
+  let handle;
+  const script=await new CSharpInterpreter({virtualHttpListener:value=>{handle=value;}}).createAsync(sockets,'Service');
+  t.after(()=>script.dispose());
+  script.invoke('Start');
+  const open=script.invoke('Open','chat');
+  const peer=await handle.openWebSocket({url,headers:{'Sec-WebSocket-Protocol':'other, chat'}});
+  assert.equal(await open,'/api/items|Open|chat');
+  return {script,peer,handle};
+}
+
+test('virtual upgrades preserve fragments, buffer boundaries, names and the peer close handshake',async t=>{
+  const {script,peer}=await socketFixture(t);
+  const first=script.invoke('Read');
+  peer.send('abcde','text',false);
+  assert.equal(await first,'Text/3/False/abc/Open');
+  peer.send('fg');
+  assert.equal(await script.invoke('Read'),'Text/2/False/de/Open');
+  assert.equal(await script.invoke('Read'),'Text/2/True/fg/Open');
+  const reply=peer.receive();
+  await script.invoke('Send');
+  const frame=await reply;
+  assert.equal(frame.type,'text');
+  assert.equal(new TextDecoder().decode(frame.body),'abc');
+  peer.close(1000,'end');
+  assert.equal(await script.invoke('Read'),'Close/0/True//CloseReceived');
+  assert.equal(await script.invoke('Close'),'Closed/NormalClosure/end');
+  assert.equal((await peer.receive()).description,'done');
+  assert.ok(peer.signal.aborted);
+});
+
+test('WebSocket ArraySegment offsets and script-initiated close preserve byte ownership',async t=>{
+  const {script,peer}=await socketFixture(t);
+  const bytes=Uint8Array.of(1,2,3);
+  peer.send(bytes);
+  bytes[0]=255;
+  assert.equal(await script.invoke('Slice'),'9/9/3');
+  assert.deepEqual((await peer.receive()).body,Uint8Array.of(1,2,3));
+  const closing=script.invoke('Close');
+  assert.equal((await peer.receive()).status,1000);
+  peer.close(1000,'ack');
+  assert.equal(await closing,'Closed/NormalClosure/ack');
+});
+
+test('canceling an outstanding WebSocket receive terminates both ends',async t=>{
+  const {script,peer}=await socketFixture(t);
+  const pending=script.invoke('Cancelable');
+  const host=peer.receive();
+  script.invoke('Cancel');
+  await assert.rejects(host,/canceled/);
+  assert.equal(await pending,'Aborted');
+  assert.throws(()=>peer.send('x'),/closed/);
+});
+
+test('stopping a listener revokes upgraded peers and bounds outstanding frames',async t=>{
+  const {script,peer}=await socketFixture(t);
+  for (let i=0;i<256;i++) peer.send('');
+  assert.throws(()=>peer.send(''),/queue limit/);
+  script.invoke('Halt');
+  await assert.rejects(peer.receive(),/closed/);
+  assert.ok(peer.signal.aborted);
+});
+
+test('ordinary HTTP never upgrades implicitly and declined upgrades reject the host request',async t=>{
+  const {handle,script}=await socketFixture(t);
+  const waiting=script.invoke('Open',null);
+  const http=await handle.request({url,headers:{Upgrade:'websocket'}});
+  assert.equal(http.status,400);
+  assert.equal(await waiting,'HTTP');
+  const other=await create(t);
+  const declined=other.handle.openWebSocket({url:'http://demo.invalid:8080/api/unknown'});
+  other.script.invoke('Sync');
+  await assert.rejects(declined,/declined with status 404/);
+});
+
+test('forged segments never expose host getters, and disposal releases both pending readers',async t=>{
+  const {peer,script}=await socketFixture(t);
+  let touched=false;
+  await assert.rejects(script.invoke('BadBuffer',{get Array(){touched=true;}}),/Expected a byte array/);
+  assert.equal(touched,false);
+  const read=script.invoke('Read');
+  const reply=peer.receive();
+  script.dispose();
+  await assert.rejects(reply,/aborted/);
+  await assert.rejects(read,/disposed|aborted/i);
+  assert.equal(peer.signal.aborted,true);
+});

@@ -70,7 +70,7 @@ export function httpListeners(context) {
       ...(!query ? ['WebHeaderCollection','System.Net.WebHeaderCollection'] : []));
     return {api,get,export:()=>Object.freeze(Object.fromEntries(values.values()))};
   }
-  function incoming(input,routes) {
+  function incoming(input,routes,upgrade) {
     const url=endpoint(data(input,'url'));
     if (!routes.some(route=>matches(route,url))) throw new RangeError('Request outside listener prefixes');
     const HttpMethod=checkString(data(input,'method','GET'),32);
@@ -87,7 +87,7 @@ export function httpListeners(context) {
       QueryString:query.api, ContentType:headers.get('Content-Type'), ContentLength64:bytes.length,
       HasEntityBody:bytes.length>0, InputStream:MemoryStream(bytes,false),
       KeepAlive:headers.get('Connection')?.toLowerCase()!=='close',
-      AcceptTypes:headers.get('Accept')?.split(',').map(s=>s.trim()) ?? [],IsWebSocketRequest:false
+      AcceptTypes:headers.get('Accept')?.split(',').map(s=>s.trim()) ?? [],IsWebSocketRequest:upgrade
     });
     tag(request,'HttpListenerRequest','System.Net.HttpListenerRequest');
     return request;
@@ -181,22 +181,40 @@ export function httpListeners(context) {
       const current={controller:new AbortController(),waiters:[],queue:[],active:new Set()};
       generation=current;
       running.add(stop);
-      function request(input) {
+      function dispatch(input,upgrade) {
         return new Promise((resolve,reject)=>{
           if (current!==generation || signal.aborted) throw new Error('Listener stopped');
           if (active>=32) throw new RangeError('Virtual request limit');
-          const Request=incoming(input,routes);
+          const Request=incoming(input,routes,upgrade);
           if (current!==generation || signal.aborted) throw new Error('Listener stopped');
-          const {response:Response,finish}=outgoing((error,result)=>{
-            current.active.delete(finish);
-            active--;
+          let socket;
+          function release() {
+            if (current.active.delete(cancel)) active--;
             Request.InputStream.Close();
+          }
+          function cancel(error) {
+            if (socket) socket.abort(error);
+            else finish(error);
+          }
+          const {response:Response,finish}=outgoing((error,result)=>{
+            if (socket) return;
+            release();
+            if (upgrade && !error) error=new Error('Upgrade declined with status '+result.status);
             if (error) reject(error); else resolve(result);
           });
-          const item=Object.freeze({Request,Response});
+          function AcceptWebSocketAsync(protocol) {
+            if (!upgrade || socket || !current.active.has(cancel)) invalid('No pending WebSocket upgrade');
+            if (!context.acceptWebSocket)
+              throw failure('PlatformNotSupportedException','Import System.Net.WebSockets to accept upgrades');
+            socket=context.acceptWebSocket(Request,protocol,release);
+            finish();
+            resolve(socket.peer);
+            return Promise.resolve(socket.value);
+          }
+          const item=Object.freeze({Request,Response,AcceptWebSocketAsync});
           tag(item,'HttpListenerContext','System.Net.HttpListenerContext');
           active++;
-          current.active.add(finish);
+          current.active.add(cancel);
           if (current.waiters.length) {
             waiting--;
             current.waiters.shift().resolve(item);
@@ -205,7 +223,7 @@ export function httpListeners(context) {
       }
       try {
         virtualHttpListener(Object.freeze({prefixes:Object.freeze([...prefixes.keys()]),
-          signal:current.controller.signal,request}));
+          signal:current.controller.signal,request:input=>dispatch(input,false),openWebSocket:input=>dispatch(input,true)}));
       } catch {
         stop();
         throw failure('HttpListenerException','Virtual listener registration failed');

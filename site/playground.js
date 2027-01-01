@@ -590,6 +590,41 @@ struct PackedReading {
     public byte Tag;
     public int Value;
 }`
+  },
+  {
+    title: 'Virtual WebSocket · send and receive',
+    file: 'Echo.cs',
+    source: `using System;
+using System.Net;
+using System.Net.WebSockets;
+using System.Text;
+using System.Threading;
+
+// The playground sends one greeting and echoes the reply in memory.
+using var listener = new HttpListener();
+listener.Prefixes.Add("http://demo.invalid/echo/");
+listener.Start();
+
+var request = await listener.GetContextAsync();
+var connection = await request.AcceptWebSocketAsync(null);
+using var socket = connection.WebSocket;
+Console.WriteLine($"Connected to {connection.RequestUri.AbsolutePath}");
+
+var token = CancellationToken.None;
+var buffer = WebSocket.CreateServerBuffer(512);
+var first = await socket.ReceiveAsync(buffer, token);
+string greeting = Encoding.UTF8.GetString(buffer.Array, 0, first.Count);
+Console.WriteLine($"Received   {greeting}");
+
+var reply = Encoding.UTF8.GetBytes(greeting.ToUpperInvariant());
+await socket.SendAsync(new ArraySegment<byte>(reply),
+    WebSocketMessageType.Text, true, token);
+var echo = await socket.ReceiveAsync(buffer, token);
+Console.WriteLine($"Echo       {Encoding.UTF8.GetString(buffer.Array, 0, echo.Count)}");
+
+await socket.ReceiveAsync(buffer, token);
+await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", token);
+Console.WriteLine($"{socket.State} · {socket.CloseStatusDescription}");`
   }
 ];
 

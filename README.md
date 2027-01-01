@@ -573,7 +573,7 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Runtime.CompilerServices` | `DefaultInterpolatedStringHandler`, `RuntimeHelpers.GetHashCode` and `IsReferenceOrContainsReferences<T>()` |
 | `System.Collections.Immutable` | `ImmutableDictionary<TKey,TValue>`, `ImmutableArray<T>` and its mutable builder. `MoveToImmutable` checks capacity and copies the backing data. |
 | `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 address literals, numeric scope IDs, address mapping, `IPEndPoint`, `AddressFamily`, virtual `TcpClient` and `NetworkStream`. No DNS queries or native sockets |
-| `System.Net.WebSockets` | Message and status enums, receive results and in-memory server buffers up to 100,000 bytes. No live connections |
+| `System.Net.WebSockets` | Virtual server-side upgrades, fragmented messages, close handshakes, cancellation, receive results and server buffers up to 100,000 bytes. No native sockets |
 | `System.Runtime.InteropServices` | `Marshal.SizeOf` and `Marshal.OffsetOf` for sequential and explicit structs, including literal `Pack`, `Size` and `FieldOffset`. Virtual `RuntimeInformation`, `OSPlatform` and `Architecture` |
 | `System.ComponentModel`, `System.Drawing` | Property change arguments, invalid enum exceptions and selected named colors |
 
@@ -682,6 +682,21 @@ try {
 ```
 
 `GetContext()` accepts already queued requests. For pending work use `GetContextAsync()` or `BeginGetContext` and `EndGetContext`. Stop and disposal abort the registration signal and reject unfinished requests. Restarting creates a new registration. A session supports 16 listeners, 32 open requests and 32 pending waits. Request and response bodies are limited to 1 MiB each and script execution budgets still apply.
+
+### Exchanging WebSocket messages in memory
+
+Import `System.Net` and `System.Net.WebSockets` in the script. On the registration received by `virtualHttpListener`, call `openWebSocket({url})` to queue an upgrade. Only that explicit operation sets `Request.IsWebSocketRequest`. An ordinary request with an Upgrade header remains HTTP. The script accepts the request using `await context.AcceptWebSocketAsync(null)` and obtains its `WebSocket`. To select a subprotocol, offer it in the request's `Sec-WebSocket-Protocol` header.
+
+```js
+// The script is waiting for a request under the registered /echo/ prefix.
+const peer = await endpoint.openWebSocket({url: 'http://demo.invalid/echo/inbox'})
+peer.send('hello from the browser')
+const reply = await peer.receive()
+console.log(reply.type, new TextDecoder().decode(reply.body))
+peer.close(1000, 'receipt confirmed')
+```
+
+`peer.send` accepts a string or `Uint8Array`. Supply `'text'` or `'binary'` and a third argument of `false` for a non-final fragment. Reads into small buffers preserve the remainder for the next receive. Each direction queues up to 256 frames and 1 MiB. One receive may wait on each side. `CloseAsync` waits for the peer's close frame. Aborting, stopping the listener or canceling a pending receive terminates the virtual connection. The [playground](https://jfk-solutions.github.io/javascript-csharp-interpreter/) includes an echo example with a fixed in-memory peer.
 
 ### Testing byte streams with a virtual peer
 

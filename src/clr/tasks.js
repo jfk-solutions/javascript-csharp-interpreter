@@ -51,6 +51,14 @@ export function threading(context) {
   // Other lazy CLR modules may check a token before doing synchronous work.
   // Never consult a script or host object's cancellation-shaped properties.
   context.cancellationError = token => control(token)?.canceled ? cancellation(tag,token) : undefined;
+  context.subscribeCancellation = (token,notify)=>{
+    const state=control(token);
+    if (!state?.canCancel) return;
+    if (state.canceled) { notify(cancellation(tag,token)); return; }
+    const cancel=()=>notify(cancellation(tag,token));
+    state.subscriptions.add(cancel);
+    return ()=>state.subscriptions.delete(cancel);
+  };
 
   function token(state) {
     const value = Object.freeze({

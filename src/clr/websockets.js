@@ -1,6 +1,7 @@
 import {Thrown,makeException} from '../runtime/errors.js';
 import {createRectangularArray} from '../arrays.js';
 import {deferred} from './sequence.js';
+import {virtualSocket} from './virtual-websocket.js';
 
 const ns = 'System.Net.WebSockets.';
 const enums = {
@@ -20,8 +21,14 @@ function checkSize(size,min,param) {
     throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid size.',null,param));
 }
 
-// Pure protocol values for host adapters. There is no transport or listener.
-export function websockets({tick,tag,registerEnum,registerTypes}) {
+export function websockets(context) {
+  const {tick,tag,registerEnum,registerTypes}=context;
+  const segments=new WeakMap(), sockets=new WeakSet();
+  context.acceptWebSocket=(request,protocol,release)=>{
+    const connection=virtualSocket(context,segments,result,request,protocol,release);
+    sockets.add(connection.socket);
+    return connection;
+  };
   for (const [type,name] of enumNames) registerEnum(name,type);
   const results = new WeakSet();
   const register = registerTypes(ns.slice(0,-1),['WebSocketReceiveResult','ValueWebSocketReceiveResult']);
@@ -47,6 +54,7 @@ export function websockets({tick,tag,registerEnum,registerTypes}) {
         for (const byte of bytes) { tick(); yield byte; }
       },{Array:bytes,Offset:0,Count:size});
       tag(segment,'ArraySegment<byte>','System.ArraySegment<byte>');
+      segments.set(segment,{array:bytes,offset:0,count:size});
       return segment;
     }
   });
@@ -55,6 +63,10 @@ export function websockets({tick,tag,registerEnum,registerTypes}) {
     classes:{WebSocketReceiveResult:(...args)=>result(false,...args),
       ValueWebSocketReceiveResult:(...args)=>result(true,...args)},
     member(value,key) {
+      if (sockets.has(value)) {
+        if (key==='State') return {type:ns+'WebSocketState',get:()=>value.State};
+        if (key==='CloseStatus') return {type:ns+'WebSocketCloseStatus?',get:()=>value.CloseStatus};
+      }
       const name = enumNames.get(value);
       if (name && Object.hasOwn(value,key)) return {type:name,constant:true,get:()=>value[key]};
       if (!results.has(value)) return;

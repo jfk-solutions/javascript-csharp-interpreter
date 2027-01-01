@@ -28,6 +28,7 @@ parents.set('OperationCanceledException','SystemException');
 parents.set('TaskCanceledException','OperationCanceledException');
 parents.set('HttpRequestException','Exception');
 parents.set('SocketException','SystemException');
+parents.set('WebSocketException','Exception');
 parents.set('HttpListenerException','SystemException');
 parents.set('ProtocolViolationException','InvalidOperationException');
 parents.set('IOException','SystemException');
@@ -90,6 +91,7 @@ function describe(exception) {
       : e.Name === 'EncoderFallbackException' || e.Name === 'DecoderFallbackException' ? 'System.Text.'
       : ['InvalidDataException','IOException','EndOfStreamException','FileNotFoundException','DirectoryNotFoundException'].includes(e.Name) ? 'System.IO.'
       : e.Name === 'SocketException' ? 'System.Net.Sockets.'
+      : e.Name === 'WebSocketException' ? 'System.Net.WebSockets.'
       : ['HttpListenerException','ProtocolViolationException'].includes(e.Name) ? 'System.Net.'
       : e.Name === 'HttpRequestException' ? 'System.Net.Http.' : 'System.';
     append(namespace + e.Name);

@@ -456,7 +456,7 @@ export const catalog = [
       type('IPEndPoint','MinPort MaxPort Parse TryParse Address Port AddressFamily Equals ToString'),
       type('HttpListener','Prefixes Start Stop IsListening GetContext GetContextAsync BeginGetContext EndGetContext Close Abort Dispose',
         'The host supplies virtualHttpListener to receive an in-memory registration. No real HTTP port is opened.'),
-      type('HttpListenerContext','Request Response'),
+      type('HttpListenerContext','Request Response AcceptWebSocketAsync'),
       type('HttpListenerRequest','Url RawUrl HttpMethod Headers QueryString ContentType ContentLength64 HasEntityBody InputStream KeepAlive AcceptTypes IsWebSocketRequest'),
       type('HttpListenerResponse','Headers OutputStream StatusCode StatusDescription ContentType ContentLength64 Close Abort Dispose'),
       type('HttpStatusCode','Continue SwitchingProtocols Processing EarlyHints OK Created Accepted NonAuthoritativeInformation NoContent ResetContent PartialContent MultiStatus AlreadyReported IMUsed MultipleChoices Ambiguous MovedPermanently Moved Found Redirect SeeOther RedirectMethod NotModified UseProxy Unused TemporaryRedirect RedirectKeepVerb PermanentRedirect BadRequest Unauthorized PaymentRequired Forbidden NotFound MethodNotAllowed NotAcceptable ProxyAuthenticationRequired RequestTimeout Conflict Gone LengthRequired PreconditionFailed RequestEntityTooLarge RequestUriTooLong UnsupportedMediaType RequestedRangeNotSatisfiable ExpectationFailed MisdirectedRequest UnprocessableEntity UnprocessableContent Locked FailedDependency UpgradeRequired PreconditionRequired TooManyRequests RequestHeaderFieldsTooLarge UnavailableForLegalReasons InternalServerError NotImplemented BadGateway ServiceUnavailable GatewayTimeout HttpVersionNotSupported VariantAlsoNegotiates InsufficientStorage LoopDetected NotExtended NetworkAuthenticationRequired',
@@ -465,9 +465,10 @@ export const catalog = [
   },
   {
     name:'System.Net.WebSockets',
-    description:'Inspect simulated messages and allocate buffers in memory. Opening a connection is unavailable.',
+    description:'Accept an in-memory upgrade from a virtual HTTP listener and exchange text and binary fragments. No external socket is opened.',
     types:[
-      type('WebSocket','CreateServerBuffer'),
+      type('WebSocket','CreateServerBuffer State SubProtocol CloseStatus CloseStatusDescription ReceiveAsync SendAsync CloseAsync CloseOutputAsync Abort Dispose'),
+      type('HttpListenerWebSocketContext','WebSocket RequestUri Headers IsLocal'),
       type('WebSocketReceiveResult','Count MessageType EndOfMessage CloseStatus CloseStatusDescription'),
       type('ValueWebSocketReceiveResult','Count MessageType EndOfMessage'),
       type('WebSocketMessageType','Text Binary Close'),

@@ -1,6 +1,16 @@
 import { CSharpInterpreter, parse } from '../src/index.js';
 
 const outputLimit = 32 * 1024;
+const echoPrefix = 'http://demo.invalid/echo/';
+
+// A single in-memory peer for the playground example. No external socket.
+async function echoPeer(endpoint) {
+  const peer = await endpoint.openWebSocket({url:echoPrefix+'inbox'});
+  peer.send('hello from the browser');
+  const reply = await peer.receive();
+  if (reply.type !== 'close') peer.send(reply.body,reply.type);
+  peer.close(1000,'receipt confirmed');
+}
 
 function entryPoint(source) {
   const { classes } = parse(source);
@@ -42,7 +52,11 @@ self.onmessage = async ({data:source}) => {
     const {className,name,args} = entryPoint(source);
     const engine = new CSharpInterpreter({write, diagnostics:true, cooperativeSleep:true, globals:{args:[]},
       // Each run gets an empty, disposable in-memory tree. No browser storage.
-      virtualFiles:[],virtualWritable:true});
+      virtualFiles:[],virtualWritable:true,
+      virtualHttpListener(endpoint) {
+        if (!endpoint.prefixes.includes(echoPrefix)) throw new Error('Unsupported playground prefix');
+        echoPeer(endpoint).catch(()=>{}); // The user can stop or edit an in-flight example.
+      }});
     instance = await engine.createAsync(source,className);
     const result = await instance.invoke(name,...args);
     if (['string','number','boolean'].includes(typeof result))

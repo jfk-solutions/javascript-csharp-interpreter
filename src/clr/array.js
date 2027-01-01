@@ -82,6 +82,8 @@ function compareScalar(a, b) {
 }
 
 export function array(runtime) {
+  const segments = new WeakMap();
+  runtime.arraySegment = value=>segments.get(value);
   const { tick, defaultValue = () => null, copyValue = item => item, valueEquals = Object.is } = runtime;
   const emptyArrays = new Map(), enumerators = new WeakMap(), views = new WeakMap();
   function fail(name,message) { throw new Thrown(makeException(name,message)); }
@@ -340,12 +342,14 @@ export function array(runtime) {
     integer(start, vector(value).length);
     count ??= value.length - start;
     integer(count, value.length - start);
-    return deferred(function* () {
+    const result = deferred(function* () {
       for (let i = 0; i < count; i++) {
         tick();
         yield itemAt(value, start + i);
       }
     }, {Array: value, Offset: start, Count: count});
+    segments.set(result,{array:value,offset:start,count});
+    return result;
   }
 
   function copy(source, start, target, dest, length) {
