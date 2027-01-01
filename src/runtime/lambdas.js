@@ -2,6 +2,7 @@ import { bind, select } from './bindings.js';
 import { delegateSignature, lambdaOutput } from './generics.js';
 import { isReference } from './references.js';
 import { simple, typeArguments } from './types.js';
+import { inferenceOwner } from './static-hints.js';
 
 const signatures = new WeakMap();
 
@@ -113,11 +114,7 @@ export function lambda(node,locals,expectedType,context,p) {
 
 function buildDelegate(node,locals,expectedType,context,p) {
   context.lambda = node;
-  context.lambdaOwner = locals.owner ?? p.scriptType(locals.receiver);
-  // A file's lexical context carries imports, while the merged declaration
-  // holds the fields and methods, including closed generic substitutions.
-  if (locals.declaring && context.lambdaOwner && !context.lambdaOwner.fields)
-    context.lambdaOwner = {...locals.declaring,usings:context.lambdaOwner.usings,sourcePath:context.lambdaOwner.sourcePath};
+  context.lambdaOwner = inferenceOwner(locals,p);
   const original = signature(node,expectedType,p,locals.owner);
   const planFor = !original.declared && !original.result && !locals.checked && !node.async &&
     node.params.length===1 && !node.modifiers?.[0] && !node.defaults?.[0] &&

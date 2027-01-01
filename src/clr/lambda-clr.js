@@ -1,4 +1,5 @@
 import {math, mathResult} from './system/math.js';
+import {Convert,numericResult} from './system/numbers.js';
 import {simple,typeArguments} from '../runtime/types.js';
 import {nullableSyntax} from '../runtime/generics.js';
 
@@ -72,6 +73,7 @@ export function lambdaClr({callee,args,types},read,receiverType) {
   }
   if (target.kind !== 'name' && !(target.kind === 'member' &&
       target.target.kind === 'name' && target.target.name === 'System')) return;
+  if (target.name === 'Convert') return numericResult(Convert,name);
   if (!['Math','MathF'].includes(target.name) || !Object.hasOwn(math,name) ||
       typeof math[name] !== 'function') return;
   if (target.name === 'MathF') return name === 'Sign' ? 'int' : 'float';

@@ -1,6 +1,17 @@
 import {inferExpressionType,scalarType} from './generics.js';
 import {valueType} from './bindings.js';
 
+// Multi-file members carry a compact lexical scope, not the class itself.
+// Probe the merged (possibly closed generic) declaration while retaining
+// the imports and file-local names of the source containing this expression.
+export function inferenceOwner(locals,p) {
+  const lexical = locals.owner;
+  if (lexical?.fields) return lexical;
+  const declaration = locals.declaring ?? p.scriptType(locals.receiver);
+  if (!lexical || !declaration) return declaration;
+  return {...declaration,usings:lexical.usings,sourcePath:lexical.sourcePath};
+}
+
 function conditionalAccess(node) {
   while (node.kind === 'member' || node.kind === 'index' || node.kind === 'call') {
     if (node.optional) return true;
@@ -25,7 +36,7 @@ export function staticHints(p) {
       const type = numericType ?? scalarType(value);
       return node.constant === false ? {type} : {type,constant:true,value};
     }
-    const owner = locals.owner ?? p.scriptType(locals.receiver);
+    const owner = inferenceOwner(locals,p);
     const type = inferExpressionType(node,locals,p.tick,owner,p.isType);
     if (!type || type === 'var' || type === 'dynamic') return;
     if (!type.endsWith('?') && conditionalAccess(node) && valueType(type,p.isType))

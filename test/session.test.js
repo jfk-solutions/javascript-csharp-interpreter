@@ -2,6 +2,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('multi-file conditional probes use merged generic members and the current file imports',async t=>{
+  const sources = [
+    {path:'Values.cs',source:`using Formula = Narrow;
+      public partial class Meter<T> {
+        T Reading => throw new System.Exception("skipped property");
+        T Fetch() => throw new System.Exception("skipped method");
+      }
+      static class Narrow { public static int Get() => 5; }`},
+    {path:'Methods.cs',source:`using System;
+      using Formula = Wide;
+      public partial class Meter<T> {
+        public string Parse(bool active) {
+          var number = active ? Convert.ToInt64("42") : 0;
+          return $"{number.GetType().Name}/{number}";
+        }
+        public double Probe(bool active) =>
+          (active ? Reading : 1) / 2 + (active ? Fetch() : 1) / 2 + (active ? Formula.Get() : 1) / 2;
+      }
+      static class Wide { public static double Get() => throw new Exception("skipped alias"); }`},
+    {path:'Entry.cs',source:`class Entry {
+      Meter<double> meter = new Meter<double>();
+      public string Parse(bool active) => meter.Parse(active);
+      public double Probe() => meter.Probe(false);
+    }`}
+  ];
+  const session = await new CSharpInterpreter().createSessionAsync(sources);
+  t.after(()=>session.dispose());
+  const entry = session.createWithGlobals({},'Entry');
+  assert.equal(entry.invoke('Parse',false),'Int64/0');
+  assert.equal(entry.invoke('Parse',true),'Int64/42');
+  assert.equal(entry.invoke('Probe'),1.5);
+});
+
 test('module startup runs once before entry statics and uses session globals',async t=>{
   const files = [
     {path:'Entry.cs',source:`class App {
@@ -248,4 +281,155 @@ test('overlapping async calls preserve entry globals across interleaved continua
   const pending = session.createWithGlobals({Owner:'pending',Wait:()=>new Promise(()=>{})},'Entry').invoke('Run');
   session.dispose();
   await assert.rejects(pending,/disposed/i);
+});
+
+test('multi-file sessions isolate shared statics and bind type startup to the first caller',async t=>{
+  const files = [
+    {path:'Entries/Meter.cs',source:`namespace Plant;
+      public partial class Meter {
+        string label;
+        public Meter(string label) { this.label = label; }
+        public string Read() => label + "/" + State.Next();
+      }`},
+    {path:'State/State.cs',source:`namespace Plant;
+      static class State {
+        static readonly string initial = Owner.Name;
+        static int count;
+        static State() { Record(initial); }
+        public static string Next() => initial + "/" + Owner.Name + "/" + (++count);
+      }`},
+    {path:'Entries/Meter.Name.cs',source:`namespace Plant;
+      public partial class Meter {
+        public string Name() => Owner.Name;
+      }`},
+    {path:'Entries/Monitor.cs',source:`namespace Plant;
+      class Monitor { public string Read() => State.Next(); }`}
+  ];
+  const started = [];
+  const engine = new CSharpInterpreter({globals:{Owner:{Name:'default'},Record:name=>started.push(name)}});
+  const first = await engine.createSessionAsync(files);
+  const second = await engine.createSessionAsync(files);
+  t.after(()=>{ first.dispose(); second.dispose(); });
+  const globals = {Owner:{Name:'left'}};
+  const left = first.createWithGlobals(globals,'Plant.Meter','meter');
+  const right = first.createWithGlobals({Owner:{Name:'right'}},'Plant.Monitor');
+  const isolated = second.createWithGlobals(globals,'Plant.Meter','other');
+  assert.equal(left.invoke('Name'),'left');
+  assert.deepEqual(started,[]);
+  assert.equal(right.invoke('Read'),'right/right/1');
+  assert.equal(left.invoke('Read'),'meter/right/left/2');
+  assert.equal(isolated.invoke('Read'),'other/left/left/1');
+  globals.Owner.Name = 'updated';
+  assert.equal(left.invoke('Read'),'meter/right/updated/3');
+  assert.equal(first.create('Plant.Monitor').invoke('Read'),'right/default/4');
+  first.dispose();
+  assert.throws(()=>right.invoke('Read'),/disposed/i);
+  assert.equal(isolated.invoke('Read'),'other/left/updated/2');
+  assert.deepEqual(started,['right','left']);
+});
+
+test('closed generic static fields are shared per type across separate entry sources',async t=>{
+  const session = await new CSharpInterpreter().createSessionAsync([
+    {path:'State.cs',source:`namespace Session;
+      static class Counter<T> {
+        static readonly string initial = Owner;
+        static int value;
+        public static string Next() => $"{initial}/{Owner}/{++value}";
+      }`},
+    {path:'A.cs',source:`namespace Session;
+      class A { public string Next()=>Counter<int>.Next()+":"+Counter<string>.Next(); }`},
+    {path:'B.cs',source:`using Session;
+      class B { public string Next()=>Counter<string>.Next(); }`}
+  ]);
+  t.after(()=>session.dispose());
+  const a = session.createWithGlobals({Owner:'a'},'Session.A');
+  const b = session.createWithGlobals({Owner:'b'},'B');
+  assert.equal(b.invoke('Next'),'b/b/1');
+  assert.equal(a.invoke('Next'),'a/a/1:b/a/2');
+  assert.equal(b.invoke('Next'),'b/b/3');
+  assert.equal(a.invoke('Next'),'a/a/2:b/a/4');
+});
+
+test('published async instance callbacks retain their entry across replacement from another source',async t=>{
+  const files = [
+    {path:'Registry.cs',source:`using System;
+      using System.Threading.Tasks;
+      static class Registry {
+        public static Func<Task<string>> Current;
+        public static int Count;
+      }`},
+    {path:'Listener.cs',source:`using System.Threading.Tasks;
+      class Listener {
+        int count;
+        public void Publish() => Registry.Current = Receive;
+        async Task<string> Receive() {
+          string before = Owner;
+          await Wait();
+          return $"{before}/{Owner}/{++count}/{++Registry.Count}";
+        }
+      }`},
+    {path:'Dispatcher.cs',source:`using System;
+      using System.Threading.Tasks;
+      class Dispatcher {
+        public Func<Task<string>> Capture() => Registry.Current;
+        public async Task<string> Send() {
+          string result = await Registry.Current();
+          return Owner + "/" + result + "/" + Owner;
+        }
+      }`}
+  ];
+  let release;
+  const gate = new Promise(resolve=>{ release = resolve; });
+  const session = await new CSharpInterpreter().createSessionAsync(files);
+  t.after(()=>session.dispose());
+  const globals = {Owner:'one',Wait:()=>gate};
+  const first = session.createWithGlobals(globals,'Listener');
+  const second = session.createWithGlobals({Owner:'two',Wait:()=>Promise.resolve()},'Listener');
+  const sender = session.createWithGlobals({Owner:'sender'},'Dispatcher');
+  first.invoke('Publish');
+  const saved = sender.invoke('Capture');
+  const pending = sender.invoke('Send');
+  second.invoke('Publish');
+  assert.equal(await sender.invoke('Send'),'sender/two/two/1/1/sender');
+  globals.Owner = 'changed';
+  release();
+  assert.equal(await pending,'sender/one/changed/1/2/sender');
+  assert.equal(await saved(),'changed/changed/2/3');
+  assert.equal(await sender.invoke('Send'),'sender/two/two/2/4/sender');
+  session.dispose();
+  assert.throws(saved,/disposed/i);
+});
+
+test('static event subscribers from separate entries retain their own live host receivers',async t=>{
+  const session = await new CSharpInterpreter().createSessionAsync([
+    {path:'Hub.cs',source:`using System;
+      static class Hub {
+        public static event Action<string> Changed;
+        public static void Raise() => Changed?.Invoke(Owner);
+      }`},
+    {path:'Subscriber.cs',source:`class Subscriber {
+      public void Start() => Hub.Changed += Changed;
+      public void Stop() => Hub.Changed -= Changed;
+      void Changed(string sender) => Record(sender,Owner);
+    }`},
+    {path:'Sender.cs',source:'class Sender { public string Raise() { Hub.Raise(); return Owner; } }'}
+  ]);
+  t.after(()=>session.dispose());
+  const log = [];
+  const host = name=>({Owner:name,Record(sender,owner){ log.push([this.Owner,sender,owner]); }});
+  const first = host('first');
+  const a = session.createWithGlobals(first,'Subscriber');
+  const b = session.createWithGlobals(host('second'),'Subscriber');
+  const sender = session.createWithGlobals({Owner:'source'},'Sender');
+  a.invoke('Start');
+  b.invoke('Start');
+  first.Owner = 'changed';
+  assert.equal(sender.invoke('Raise'),'source');
+  a.invoke('Stop');
+  assert.equal(sender.invoke('Raise'),'source');
+  b.invoke('Stop');
+  assert.equal(sender.invoke('Raise'),'source');
+  assert.deepEqual(log,[
+    ['changed','source','changed'],['second','source','second'],['second','source','second']
+  ]);
 });
