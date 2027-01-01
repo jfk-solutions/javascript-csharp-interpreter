@@ -238,6 +238,7 @@ export function declarations(p) {
     const items = [];
     for (const {name,type,attributes} of signature.parameters) {
       cls.fields.push({name,type,init:null,property:cls.kind === 'record',public:cls.kind === 'record',auto:true,primary:true,
+        initOnly:cls.kind==='record' && (!cls.recordStruct || cls.modifiers.includes('readonly')),
         attributes:attributes.filter(a => a.target === 'property' || a.target === 'field'),static:false});
       items.push({kind:'expr',expr:{kind:'assign',op:'=',
         left:{kind:'member',target:{kind:'name',name:'this',receiver:true},name},right:{kind:'name',name}}});

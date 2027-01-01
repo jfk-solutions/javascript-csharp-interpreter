@@ -79,6 +79,8 @@ export interface FieldDeclaration {
   readonly type: string;
   readonly static: boolean;
   readonly property?: boolean;
+  readonly initOnly?: boolean;
+  readonly required?: boolean;
   readonly event?: boolean;
   readonly init: SyntaxNode | null;
 }

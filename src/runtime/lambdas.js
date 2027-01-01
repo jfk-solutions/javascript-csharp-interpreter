@@ -133,6 +133,7 @@ function buildDelegate(node,locals,expectedType,context,p) {
       if (lastContract.declared) contract = lastContract;
     }
     const inner = p.scope(locals);
+    inner.initScope = undefined;
     inner.referenceResult = undefined;
     inner.result = contract.result;
     if (call?.requestReference) {

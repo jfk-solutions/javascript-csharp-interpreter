@@ -112,6 +112,7 @@ export function expressions(p) {
     const target = evaluate(node,locals,undefined,hint);
     return {target,type:hint.type,conditional:hint.conditionalAccess,context:{
       receiverType:hint.boxedType ?? hint.type,
+      initScope:node.receiver ? locals.initScope : undefined,
       receiverRef:hint.receiverRef,
       owner:locals.owner ?? p.scriptType(locals.receiver)
     }};
@@ -311,7 +312,8 @@ export function expressions(p) {
           } else populate(()=>member(receiver(),left.name).get(),right.items,locals);
         } else {
           const value = receiver();
-          const ref = left.kind === 'index' ? indexReference(left,locals,value) : member(value,left.name);
+          const ref = left.kind === 'index' ? indexReference(left,locals,value,{initializer:true})
+            : member(value,left.name,{initializer:true});
           const hint = {};
           const item = evaluate(right,locals,ref.type,hint);
           write(ref,item,hint.type,hint.boxedType);

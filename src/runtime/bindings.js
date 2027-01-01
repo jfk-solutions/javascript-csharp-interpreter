@@ -9,9 +9,16 @@ import {Thrown,makeException} from './errors.js';
 export const blocked = new Set(['constructor','prototype','__proto__','caller','callee','arguments']);
 export const own = (o,k) => o != null && !blocked.has(k) && Object.hasOwn(o,k);
 export const read = value => ({get:()=>value});
+// Constructor and init rights belong to one receiver and expire on return,
+// even if a delegate retains a nested lexical scope.
+export function withInitScope(frame,body) {
+  const token = frame.initScope = {receiver:frame.receiver,owner:frame.declaring};
+  try { return body(); }
+  finally { token.receiver=null; }
+}
 export function scope(parent,receiver = parent?.receiver) {
   return {parent,receiver,owner:parent?.owner,declaring:parent?.declaring,bindings:new Map(),result:parent?.result,
-    referenceResult:parent?.referenceResult,yields:parent?.yields,checked:parent?.checked};
+    referenceResult:parent?.referenceResult,yields:parent?.yields,checked:parent?.checked,initScope:parent?.initScope};
 }
 const storedValue = Symbol('converted value');
 export function replaceCell(ref,value,boxedType) {

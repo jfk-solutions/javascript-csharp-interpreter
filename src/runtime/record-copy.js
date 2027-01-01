@@ -1,4 +1,4 @@
-import {cell,scope} from './bindings.js';
+import {cell,scope,withInitScope} from './bindings.js';
 import {withExceptionFrame,Thrown,makeException} from './errors.js';
 
 export function recordCloner(p,{objects,cloneStorage,withEntry,allocate,bodyValue,lifetime}) {
@@ -37,7 +37,7 @@ export function recordCloner(p,{objects,cloneStorage,withEntry,allocate,bodyValu
         }
         // Explicit copy constructors start with zeroed storage. Only the
         // synthesized copy at a given level copies that level's fields.
-        if (ctor) return withExceptionFrame(lifetime,ctor.name,()=>bodyValue(ctor.body,frame));
+        if (ctor) return withExceptionFrame(lifetime,ctor.name,()=>withInitScope(frame,()=>bodyValue(ctor.body,frame)));
         const fields = objects.get(original)?.fields;
         if (!fields) throw new Thrown(makeException('NullReferenceException','Missing source record'));
         for (const field of cls.fields) if (!field.static) {

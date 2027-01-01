@@ -4,6 +4,46 @@ import {parse,CSharpInterpreter} from '../src/index.js';
 
 const files = (...sources)=>sources.map((source,i)=>({path:i+'.cs',source}));
 
+test('init writes stay on the initialized receiver and expire before callbacks',async t=>{
+  const app = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Threading.Tasks;
+    record Sample(int Id) {
+      readonly int stored;
+      public int Value { get => stored; init { stored = value; this.Other = value + 1; } }
+      public int Other { get; init; }
+      public Action Later { get; init; }
+      public Sample() : this(3) { this.Other=4; Later=()=>{ Other=10; }; }
+      public void Bad() { Other=12; }
+    }
+    record struct Pair(int X);
+    readonly record struct Frozen(int X);
+    class Probe {
+      Sample item = new Sample();
+      int Read() => item.Other;
+      int Copy() { var x = item with { Value=6 }; return x.Value + x.Other; }
+      async Task<int> Async() {
+        var x = new Sample { Value = await Task.FromResult(8) };
+        var y = x with { Value = await Task.FromResult(20) };
+        return x.Other + y.Other;
+      }
+      int Mutable() { var pair=new Pair(1); pair.X=2; return pair.X; }
+      void Change() { item.Value=20; }
+      void Self() => item.Bad();
+      void Late() => item.Later();
+      void Positional() { item.Id=11; }
+      void Immutable() { var f=new Frozen(1); f.X=2; }
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Read'),4);
+  assert.equal(app.invoke('Copy'),13);
+  assert.equal(await app.invoke('Async'),30);
+  assert.equal(app.invoke('Mutable'),2);
+  for (const name of ['Change','Self','Late','Positional','Immutable'])
+    assert.throws(()=>app.invoke(name),/Invalid assignment/,name);
+  assert.equal(app.invoke('Read'),4);
+});
+
 test('required member checks precede initialization but never run for parse-only analysis',async()=>{
   let touched=0;
   const engine=new CSharpInterpreter({diagnostics:true,globals:{Host:{Started(){touched++;}}}});

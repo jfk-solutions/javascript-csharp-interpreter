@@ -15,7 +15,7 @@ import { lambdaCall,lambdaMember,groupOutput } from './lambda-calls.js';
 import { lambdaClr } from '../clr/lambda-clr.js';
 import { statements } from './statements.js';
 import { simple, defaultValue as primitiveDefault, convert, primitiveMatch, typeArguments } from './types.js';
-import { blocked, own, read, scope, cell, aliasCell, declare, hostReference, select, bind } from './bindings.js';
+import { blocked, own, read, scope, withInitScope, cell, aliasCell, declare, hostReference, select, bind } from './bindings.js';
 
 import {Thrown,makeException} from './errors.js';
 import {scriptConversions} from './conversions.js';
@@ -586,7 +586,8 @@ export function createSession(unit,options,extra,perEntry=true) {
             return {get:storage.get,set:storage.set,type:field.type};
           return storage;
         }
-        if (!field.property) return field.readonly && !info.initializing
+        const inInit = context?.initScope?.receiver===info.receiver;
+        if (!field.property) return field.readonly && !info.initializing && !(inInit && context.initScope.owner===owner)
           ? {get:()=>copyValue(storage.get(),field.type),type:field.type,typeOwner,boxedType:storage.boxedType} : storage;
         const resultHint = {};
         const accessorEntry = currentEntry;
@@ -605,6 +606,8 @@ export function createSession(unit,options,extra,perEntry=true) {
           }
           frame.result = field.type;
           frame.bindings.set('field',storage);
+          if (field.initOnly && body===field.set)
+            return withInitScope(frame,()=>invokeBody(body,frame,resultHint));
           return invokeBody(body,frame,resultHint);
         }
         if (field.refReturn && field.get) {
@@ -621,7 +624,8 @@ export function createSession(unit,options,extra,perEntry=true) {
           get boxedType() { return field.get ? resultHint.boxedType : storage.boxedType; },
           set boxedType(type) { if (!field.set) storage.boxedType = type; },
           get:field.get ? ()=>accessor(field.get) : ()=>copyValue(storage.get(),field.type),
-          set:field.set ? (v,type,boxed)=>accessor(field.set,v,undefined,boxed ?? type) : field.readonly && !info.initializing ? undefined : storage.set};
+          set:field.initOnly && !context?.initializer && !inInit ? undefined :
+            field.set ? (v,type,boxed)=>accessor(field.set,v,undefined,boxed ?? type) : field.readonly && !info.initializing ? undefined : storage.set};
       }
       const methods = methodsFor(type,key,info.static);
       if (methods) {
@@ -884,7 +888,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     const baseNames = init?.args.map(n=>n.argName);
     if (init?.target === 'this') resume(()=>initialize(info,level,baseArgs,false,baseNames));
     else if (!info.static) initialize(info,level+1,baseArgs,true,baseNames);
-    if (ctor) bodyValue(ctor.body,frame);
+    if (ctor) withInitScope(frame,()=>bodyValue(ctor.body,frame));
   }
   const failedInitializers = new WeakMap();
   function staticObject(type) {

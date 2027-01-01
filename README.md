@@ -515,6 +515,8 @@ try {
 
 Before running initializers, the interpreter checks selected `required` declarations, missing required initializers and common cases where a returned reference would outlive a local or parameter. These diagnostics cover a subset of compiler checks. The parse-only API still accepts incomplete projects.
 
+The evaluator restricts `init` writes to object and `with` initializers, constructors and other init accessors on the same receiver. This also applies to positional properties on record classes and readonly record structs. A later assignment fails at execution. Ordinary positional record structs retain mutable properties.
+
 Managed `sizeof` supports primitive types, enums and known struct layouts, including nested fields, packing, fixed buffers and inline arrays. It can differ from `Marshal.SizeOf` for fields such as `bool` and `char`. Layout calculations do not grant memory access.
 
 The [C# 15 fixture suite](test/syntax) checks parser acceptance and selected syntax tree structures. Run `npm run test:syntax` with the .NET 11 SDK to check the same inputs with Roslyn. The 22 valid fixtures exercise 247 of 250 concrete Roslyn node classes, including structured comments and directives. The other three appear in the malformed fixture. This inventory measures the diversity of the inputs. It cannot establish full grammar or execution compatibility.

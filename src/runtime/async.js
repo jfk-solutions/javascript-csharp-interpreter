@@ -421,7 +421,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
             }
             const left = item.left.args ? {...item.left,args:yield* sequence(item.left.args)} : item.left;
             const location = () => left.kind === 'index'
-              ? p.indexReference(left,frame,receiver()) : p.member(receiver(),left.name);
+              ? p.indexReference(left,frame,receiver(),{initializer:true}) : p.member(receiver(),left.name,{initializer:true});
             if (item.right.kind === 'array' && item.right.initializer) {
               // Braces mutate the existing object. Its getter is evaluated
               // for each write, while index arguments are evaluated once.
