@@ -1,4 +1,71 @@
 {
+  "LinqClosures": {
+    "BetweenElements": [
+      2,
+      15
+    ],
+    "BindAtEnumeration": [
+      3,
+      0,
+      -3,
+      -6,
+      -9
+    ],
+    "CheckedCapture": "throws OverflowException",
+    "EscapedBlock": [
+      3,
+      7,
+      11
+    ],
+    "IndependentClosures": [
+      40,
+      310,
+      58
+    ],
+    "IndexAfterFilter": [
+      8,
+      112,
+      214
+    ],
+    "IndexRestart": [
+      22,
+      31
+    ],
+    "IndexedPredicate": [
+      21,
+      13
+    ],
+    "MutablePredicate": [
+      3,
+      14,
+      6
+    ],
+    "MutableSelector": [
+      23,
+      5,
+      47,
+      8
+    ],
+    "NestedLocal": [
+      15,
+      20,
+      25
+    ],
+    "NestedParameters": [
+      3,
+      15,
+      36
+    ],
+    "ReplaceDelegate": [
+      30,
+      21
+    ],
+    "SharedDelegateState": [
+      2,
+      4,
+      6
+    ]
+  },
   "IntegerAggregates": {
     "AverageEmpty": "True",
     "AverageSelector": "25.5",
