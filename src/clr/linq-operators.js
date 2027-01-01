@@ -169,8 +169,11 @@ export function linqOperator(key,{
   }
 
   function prefix(predicate,take) {
-    const test = callback(predicate,element,'int');
+    if (typeof required(predicate,'callback') !== 'function') throw new TypeError('Expected a callback');
     return typed(query(function* (box) {
+      // The declared element can be object. Bind each enumeration's current
+      // boxed type so equal JS values (1, 1L, 1U) remain distinguishable.
+      const test = typedLambda(predicate,{declared:element,box},'int');
       let index = 0, testing = true;
       for (const item of items(box)) {
         if (testing) {

@@ -915,6 +915,23 @@ test('MinBy and MaxBy keep the first tie and handle nullable keys, comparers and
   } finally { instance.dispose(); }
 });
 
+test('SkipWhile and TakeWhile predicates distinguish equal boxed values of different types', async () => {
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Linq;
+    class Probe {
+      public string Run() {
+        object[] values = {1,1L,1U,"tail"};
+        var skipped = values.SkipWhile(x=>x is int);
+        var taken = values.TakeWhile((x,i)=>i==0 || x is long);
+        object[] letters = {'a',"a",'a'};
+        var chars = letters.TakeWhile(x=>x is char).Count();
+        return $"{skipped.Count()}/{taken.Count()}/{chars}/{skipped.First() is long}/{taken.Last() is long}";
+      }
+    }`);
+  try { assert.equal(instance.invoke('Run'),'3/2/1/True/True'); }
+  finally { instance.dispose(); }
+});
+
 test('SkipWhile and TakeWhile retain indexes, short-circuit predicates and restart per enumeration', async () => {
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Linq;
