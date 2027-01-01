@@ -116,16 +116,21 @@ function buildDelegate(node,locals,expectedType,context,p) {
   context.lambda = node;
   context.lambdaOwner = inferenceOwner(locals,p);
   const original = signature(node,expectedType,p,locals.owner);
-  const planFor = !original.declared && !original.result && !locals.checked && !node.async &&
+  // A declared delegate can use the same integer plan as an inferred
+  // projection only when neither its parameter nor its return needs conversion.
+  const parameter = original.parameters[0];
+  const exactDelegate = original.declared && parameter?.type==='int' && !parameter.modifier &&
+    !parameter.init && !original.refReturn && (original.result==='int' || original.result==='bool');
+  const planFor = (exactDelegate || !original.declared && !original.result) && !locals.checked && !node.async &&
     node.params.length===1 && !node.modifiers?.[0] && !node.defaults?.[0] &&
     (!node.types?.[0] || node.types[0]==='int') && node.body.kind==='return' &&
     node.body.expr && !node.body.async && !node.body.cooperative && !node.body.iterator && p.lambdaPlan;
-  let lastType, lastOwner, lastContract;
+  let lastType, lastOwner, lastContract, plan;
   const body = p.bindEntry((args,types,names,call) => {
     if (planFor && types && (types[0]?.declared ?? types[0])==='int' &&
         args.length===1 && typeof args[0]==='number' && Object.is(args[0],args[0]|0)) {
-      const plan = planFor(node);
-      if (plan) {
+      plan ??= planFor(node);
+      if (plan && (!exactDelegate || original.result===plan.result)) {
         const value = p.run(()=>plan.run(args));
         const output = types[0]?.output;
         if (output) output.declared = output.type = plan.result;

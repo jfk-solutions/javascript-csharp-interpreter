@@ -98,6 +98,16 @@ C# source starts on the syntax tree evaluator. Simple integer loops can bind dir
 
 LINQ counts calls to each lambda separately. For example, when you enumerate `Enumerable.Range(1, 1000).Where(x => x % 2 == 0).Select(x => x * 3)`, the predicate runs 1,000 times and the projection runs 500 times. Both can switch to verified bytecode during that enumeration. This optimization covers simple expressions over one `int` parameter. A predicate such as `x => x > threshold` that captures a variable keeps reading its current value through the syntax tree evaluator.
 
+The same optimization applies when you store these lambdas in compatible `Func<int, bool>` and `Func<int, int>` variables. You can compare the `linq` and `linq-delegate-sum` benchmarks to measure both forms on the same input.
+
+```cs
+Func<int, bool> even = x => x % 2 == 0;
+Func<int, int> triple = x => x * 3;
+int total = Enumerable.Range(1, 1000).Where(even).Select(triple).Sum();
+```
+
+`Sum()` and `Average()` can read ordinary arrays directly. They visit the elements in order and stop at the first error. For `long` inputs, the runtime uses JavaScript numbers while each addition remains exact. If the result would leave the safe integer range, it repeats the addition with the original operands using `BigInt` and checks the 64-bit bounds. Use the `linq-array-sum`, `linq-long-array-sum` and `linq-array-where-average` benchmarks to compare these paths.
+
 For example, this method takes the bytecode path after warmup when called with two ordinary integers.
 
 ```csharp

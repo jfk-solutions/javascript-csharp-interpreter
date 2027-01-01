@@ -1051,7 +1051,7 @@ Marshaled layouts assume default packing of 8 bytes and ANSI characters. Explici
 
 On the 24th call, the interpreter checks whether it can compile the whole method. The supported subset covers short methods with exact by-value `int` inputs, `int` locals and an `int` or `bool` result. It handles integer arithmetic, bit operations, comparisons, conditional expressions (`?:`), `if`, `for` and `while`. The compiler verifies the generated CIL and maps stack operands to registers in a JavaScript VM. Each invocation gets fresh registers. Source step limits apply before and after compilation.
 
-LINQ can also reuse verified bytecode for single-parameter integer predicates and projections. A query such as `values.Where(x => x % 2 == 0).Select(x => x * 3)` can reach the 24-call threshold during its first enumeration. Lambdas that read captured values stay on the syntax tree evaluator.
+LINQ can also reuse verified bytecode for single-parameter integer predicates and projections, including compatible `Func<int, bool>` and `Func<int, int>` delegates. A query such as `values.Where(x => x % 2 == 0).Select(x => x * 3)` can reach the 24-call threshold during its first enumeration. Lambdas that read captured values stay on the syntax tree evaluator. Array sums and averages read elements in order and check each partial integer sum at the required width.
 
 Conditions can short-circuit with `&&`, `||` and `!`. Eligible methods can also read and update simple instance `int` fields and auto-properties. Each invocation resolves storage on the current object. The compiler can bind a single nonvirtual integer helper in the same class if its entire body can run using only its arguments and locals. The helper shares the caller's step and depth limits.
 

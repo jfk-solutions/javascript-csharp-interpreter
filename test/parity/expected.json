@@ -1,4 +1,48 @@
 {
+  "IntegerAggregates": {
+    "AverageEmpty": "True",
+    "AverageSelector": "25.5",
+    "AverageSigned": "-0.5",
+    "AverageUsesLong": "2147483646.5",
+    "AverageWideCancellation": "0.5",
+    "AverageWideOverflow": "throws OverflowException",
+    "CapturedThreshold": [
+      30,
+      -48
+    ],
+    "CheckedAfterSum": "throws OverflowException",
+    "CheckedSelector": "throws OverflowException",
+    "EmptySum": "0",
+    "FilterBeforeCheckedSelector": "6",
+    "FilteredAverage": "11",
+    "FilteredOverflow": "throws OverflowException",
+    "FilteredProjection": "15",
+    "NegativeOverflow": "throws OverflowException",
+    "NullAverage": "True",
+    "NullSum": "0",
+    "NullableAverage": "4.5",
+    "NullableLongSum": "9007199254741010",
+    "NullableOverflow": "throws OverflowException",
+    "NullableSelector": "5.5",
+    "PositiveOverflow": "throws OverflowException",
+    "PredicateOrder": [
+      6,
+      129349
+    ],
+    "ReorderedSum": "2147483647",
+    "SelectorOverflowOrder": [
+      1,
+      2
+    ],
+    "SignedSum": "28",
+    "UncheckedSelector": "-2147483648",
+    "UncheckedSumStillThrows": "throws OverflowException",
+    "WideCancellation": "8",
+    "WideOverflow": "throws OverflowException",
+    "WideRetained": "9223372036854775804",
+    "WideUnderflow": "throws OverflowException",
+    "WidenedSelector": "2147483649"
+  },
   "IntegerBranches": {
     "AndMask": [
       0,

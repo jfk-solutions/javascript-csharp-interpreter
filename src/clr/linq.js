@@ -1,5 +1,5 @@
 import { collections, list } from './collections.js';
-import { typedEnumerables, deferred, isArray, isSequence, itemAt, iterate, read } from './sequence.js';
+import { typedEnumerables, deferred, isArray, isSequence, itemAt, iterate, listStates, read } from './sequence.js';
 import { stringComparerKey } from './system/strings.js';
 import { Thrown, makeException } from '../runtime/errors.js';
 import { compact, fit64 } from '../integer.js';
@@ -243,6 +243,7 @@ export function linq(runtime) {
     };
   }
   const elementTypes = new WeakMap();
+  const queryIterators = new WeakMap();
   runtime.linqElement = value => elementTypes.get(value);
   const knownElement = value => elementTypes.get(value) ?? runtime.immutableArrayType?.(value);
   const elementOf = (value,declared) => knownElement(value) ?? sequenceElement(value,declared);
@@ -288,7 +289,37 @@ export function linq(runtime) {
     if (box) {
       box.type = undefined;
       box.declared = element;
-      source = typedEnumerables.get(source)?.(box) ?? source;
+    }
+    // Open our own queries directly. Keep the same resume boundary, including
+    // the final MoveNext and early disposal, without another generator layer.
+    const open = queryIterators.get(source);
+    if (open) {
+      const iterator = open(box);
+      let done = false;
+      try {
+        for (;;) {
+          tick();
+          const step = iterator.next();
+          if (step.done) { done = true; break; }
+          if (box) box.type ??= element;
+          const item = step.value;
+          yield typeof item==='number' ? item : copyValue(normalized(item),element);
+        }
+      } finally {
+        if (!done) iterator.return();
+      }
+      return;
+    }
+    if (box) source = typedEnumerables.get(source)?.(box) ?? source;
+    if (isArray(source) && !listStates.has(source)) {
+      // The source is live. A selector may replace a later element.
+      for (let i=0;i<source.length;i++) {
+        tick();
+        const item = itemAt(source,i);
+        if (box) box.type = boxedAt(source,i) ?? element;
+        yield typeof item==='number' ? item : copyValue(normalized(item),element);
+      }
+      return;
     }
     const dictionary = source instanceof Map;
     const array = box && Array.isArray(source);
@@ -353,16 +384,19 @@ export function linq(runtime) {
     const external = capture?.() ?? resume;
     // Keep runtime types on the enumerator, never on a primitive or on the
     // shared query. Independent enumerations can interleave and see mutations.
-    const create = box => deferred(() => {
+    const open = box => {
       const source = factory(box ?? {});
       const step = fn => running?.() ? resume(fn) : external(fn);
+      const next = () => source.next();
       return {
-        next: () => step(() => source.next()),
+        next: () => step(next),
         return: () => step(() => source.return()),
         [Symbol.iterator]() { return this; }
       };
-    });
+    };
+    const create = box => deferred(() => open(box));
     const result = create();
+    queryIterators.set(result,open);
     if (factory.length) typedEnumerables.set(result,create);
     return result;
   }
@@ -656,9 +690,23 @@ export function linq(runtime) {
       const width = integerWidth(operation === 'Sum' ? resultType : output);
       let wide = width === 'long' || width === 'ulong' ? width : undefined;
       const checkedInt = operation === 'Sum' && width === 'int';
-      for (const item of items(selector === identity ? undefined : input)) {
+      function accumulate(item) {
         let number = normalized(select(item));
-        if (number == null && (nullable || extrema && !output)) continue;
+        // Avoid allocating BigInts for ordinary long values. When either
+        // operand or the tentative sum is outside the safe range, recompute
+        // from the original operands before checking the 64-bit bounds.
+        if (typeof number==='number' && typeof result==='number' && !extrema && !decimals && !single) {
+          const next = result + number;
+          if (!wide || Number.isSafeInteger(number) && Number.isSafeInteger(next) &&
+              (wide!=='ulong' || next>=0)) {
+            if (checkedInt && (next < -2147483648 || next > 2147483647))
+              throw error('OverflowException','Sum exceeds Int32 range');
+            result = next;
+            count++;
+            return;
+          }
+        }
+        if (number == null && (nullable || extrema && !output)) return;
         if (chars && typeof number === 'string') number = number.charCodeAt(0);
         if (isDecimal(number)) decimals = true;
         else if (typeof number !== 'number' && typeof number !== 'bigint' &&
@@ -684,6 +732,18 @@ export function linq(runtime) {
             throw error('OverflowException','Sum exceeds Int32 range');
         }
         count++;
+      }
+      if (selector===identity && !extrema && isArray(value) && !listStates.has(value) &&
+          !Object.hasOwn(value,Symbol.for('csharp.dimensions'))) {
+        // No callback needs boxing information. Still read each own element
+        // exactly once, in order, and stop on the first failure.
+        for (let i=0;i<value.length;i++) {
+          tick();
+          const item = itemAt(value,i);
+          accumulate(typeof item==='number' ? item : copyValue(normalized(item),sourceType ?? type));
+        }
+      } else {
+        for (const item of items(selector === identity ? undefined : input)) accumulate(item);
       }
       if (!count && nullable && operation !== 'Sum') return null;
       if (!count && operation !== 'Sum') throw error('InvalidOperationException','Sequence contains no elements');
