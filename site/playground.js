@@ -658,6 +658,52 @@ gen.Emit(OpCodes.Ret);
 var sqrt = (Func<double,double>)root.CreateDelegate(
     typeof(Func<double,double>));
 Console.WriteLine($"sqrt(144) = {sqrt(144)}");`
+  },
+  {
+    title: 'Binary data · pack, zip and restore',
+    file: 'Reading.cs',
+    source: `using System;
+using System.IO;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+
+// Pack a measurement into seven bytes.
+var sample = new Reading { Channel = 3, Count = 513, Value = 1.5f };
+var bytes = new byte[Marshal.SizeOf(sample)];
+var ptr = Marshal.AllocHGlobal(bytes.Length);
+try
+{
+    Marshal.StructureToPtr(sample, ptr, false);
+    Marshal.Copy(ptr, bytes, 0, bytes.Length);
+}
+finally { Marshal.FreeHGlobal(ptr); }
+
+Console.WriteLine($"Packed   {Convert.ToHexString(bytes)}");
+
+// The playground keeps every file in session memory.
+File.WriteAllBytes("raw.bin", bytes);
+using (var zip = ZipFile.Open("log.zip", ZipArchiveMode.Create))
+    zip.CreateEntryFromFile("raw.bin", "sample.bin");
+
+ZipFile.ExtractToDirectory("log.zip", "out");
+var raw = File.ReadAllBytes("out/sample.bin");
+var pin = GCHandle.Alloc(raw, GCHandleType.Pinned);
+try
+{
+    var copy = Marshal.PtrToStructure<Reading>(pin.AddrOfPinnedObject());
+    Console.WriteLine($"Channel  {copy.Channel}");
+    Console.WriteLine($"Samples  {copy.Count}");
+    Console.WriteLine($"Value    {copy.Value}");
+}
+finally { pin.Free(); }
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+struct Reading
+{
+    public byte Channel;
+    public ushort Count;
+    public float Value;
+}`
   }
 ];
 

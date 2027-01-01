@@ -311,11 +311,13 @@ Console.WriteLine($"10 + 20 = {add(10, 20)}");
 Console.WriteLine($"-7 + 12 = {add(-7, 12)}");
 ```
 
-The [CIL examples](test/parity/EmittedMethods.cs) cover integer arithmetic, checked overflow, comparisons, locals, loops, `call` and `callvirt`. Signatures support `int`, `double`, script reference types and `void` returns. Use matching `Func` or `Action` delegates. Method operands must be session-owned descriptors for supported public script methods or the approved double signatures of `Math.Sqrt` and `Math.Pow`. Script calls share static state with ordinary C# calls.
+The [CIL examples](test/parity/EmittedMethods.cs) cover integer arithmetic, checked overflow, comparisons, locals, loops, `call` and `callvirt`. Signatures support `int`, `bool`, `double`, script reference types and `void` returns. Use matching `Func` or `Action` delegates. Method operands must be session-owned descriptors for supported public script methods or the approved double signatures of `Math.Sqrt` and `Math.Pow`. Script calls share static state with ordinary C# calls.
 
 The limits per method are 8,192 instructions, 4,096 labels, 256 locals and 256 evaluation stack slots. Assembly loading, type generation, by-reference operands, unsafe instructions and exception regions are unavailable.
 
 ## Inspect and run a typed lambda
+
+`Expression.GetFuncType`, `GetActionType` and `GetDelegateType` can construct closed delegate signatures for `Expression.Lambda` with up to 16 parameters. For ordinary script method groups, `delegateValue.Method.Name` returns the declared method name of the last invocation. This metadata is unavailable for anonymous callbacks and host functions.
 
 Use `createAsync` with `using System.Linq.Expressions;` to load expression tree support. You can inspect the nodes before executing the delegate.
 
@@ -681,7 +683,18 @@ try {
 }
 ```
 
-The callback also receives headers, an optional text body and an abort signal. It can return a promise. A real transport must validate destinations, methods, headers and redirects, apply timeouts and honor cancellation. Each instance allows 32 pending requests. Text bodies are limited to 1,048,576 UTF-16 code units.
+The callback also receives headers, an optional text body and an abort signal. It can return a promise. A real transport must validate destinations, methods, headers and redirects, apply timeouts and honor cancellation. Each session or standalone script allows 32 pending requests in total. Text bodies are limited to 1,048,576 UTF-16 code units.
+
+For offline network diagnostics, supply either or both snapshots when constructing the interpreter.
+
+```js
+const engine = new CSharpInterpreter({
+  virtualPing: [{ host: 'demo.invalid', address: '192.0.2.1', roundtripTime: 8 }],
+  virtualTcpListeners: [{ address: '127.0.0.1', port: 8080 }]
+});
+```
+
+With `using System.Net.NetworkInformation;`, `Ping.Send` returns a synchronous reply. An unknown host or a configured delay above the requested timeout yields `IPStatus.TimedOut`. `IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()` returns the configured endpoints. Both features require explicit snapshots of up to 256 entries each and never access the network.
 
 For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ id: 'demo', name: 'Virtual', networkInterfaceType: 6, operationalStatus: 1, addresses: ['192.0.2.1'] }]`. The numbers represent Ethernet and Up. Use an empty array for a machine with no adapters. Omitting the option makes discovery throw `PlatformNotSupportedException`.
 
@@ -911,6 +924,8 @@ Both `XDocument.Load(path)` and `XElement.Load(path)` use the same mounted text 
 
 Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs. The interpreter captures the iterable once. Each session gets its own index, released on disposal. There is no operating system fallback.
 
+Use explicit `FileAccess.Read` on a read-only mount. The two-argument `FileStream(path, FileMode.Open)` requests read/write access. Writes require `virtualWritable: true` and are visible in the session after flush or disposal. The `FileStreamOptions` overloads for `FileStream` and `StreamWriter` accept `Mode`, `Access` and `Share`. Sharing flags are validated without simulating operating system locks.
+
 Binary mounts accept a copied `Uint8Array`, for example `virtualFiles: [['/in/archive.zip', bytes]]`. A `{ byteLength }` entry still exposes only its size. With `createAsync`, importing `System.IO.Compression` enables ZIP access to the same virtual tree.
 
 ```cs
@@ -982,9 +997,15 @@ Use `File.WriteAllBytes` for binary data or `File.Create(path)` to create or tru
 
 The writable overlay accepts up to 1 MiB per file and 16 MiB across active writes. Replacing a metadata-only entry makes the newly supplied text readable without revealing its previous contents.
 
+Use `Task.Wait()` for tasks that have already completed. `Task.Wait(0)` returns false if work is pending. A synchronous wait that would block the event loop fails immediately. Use `await` or `WaitAsync` when completion depends on asynchronous work.
+
 `Task.WaitAsync` supports cancellation tokens, timeouts up to 2,147,483,647 milliseconds and combinations of both. Canceling a wait leaves the original task running. Custom time providers are unavailable.
 
 `RuntimeInformation` reads the supplied `environment` options only. For example, set `{ platform: 'Unix', osPlatform: 'Linux', osArchitecture: 'Arm64' }` to distinguish Linux from other Unix systems. Additional options include `processArchitecture`, `osDescription`, `runtimeIdentifier` and `frameworkDescription`. Unspecified details can throw on access.
+
+Pinned byte arrays and virtual allocations can exchange binary data with script structs. The [marshaling examples](test/parity/VirtualMarshal.cs) use `GCHandle.Alloc(bytes, GCHandleType.Pinned)`, `Marshal.PtrToStructure<T>`, `StructureToPtr`, `Copy` and `AllocHGlobal`. Release each pin with `Free()` and each allocation with `FreeHGlobal`. Addresses are opaque and session-local. The limits are 1 MiB per allocation and 16 MiB across at most 4,096 live allocations. A disposed session invalidates every address.
+
+The binary layout is little-endian. Supported fields include numeric scalars, ASCII characters, booleans, GUIDs, decimals, nested structs, fixed primitive buffers and inline arrays. Serializing overlapping fields is rejected. Native pointers and pointer arithmetic are unavailable.
 
 Marshaled layouts assume default packing of 8 bytes and ANSI characters. Explicit offsets may overlap for size and offset calculations. Script fields still store independent values, so writing one field does not reinterpret bits in another. Native memory operations are unavailable.
 
