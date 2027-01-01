@@ -61,6 +61,59 @@ Use absolute virtual paths with forward slashes. A trailing slash declares a dir
 
 Use `createAsync()` or `createSessionAsync()` with a filesystem provider. The interpreter loads the tree when the program needs the supported filesystem, ZIP or XML APIs. In a shared session, all entries see the same working tree.
 
+## List directories and receive newly created files
+
+`load()` supplies the initial tree. The runtime infers parent directories from file paths. Add an entry ending in `/` for an empty directory. C# calls such as `Directory.GetFiles`, `GetDirectories` and `DirectoryInfo.GetFileSystemInfos` query the session's tree. There is no separate listing callback or per-entry timestamp or permission field.
+
+| What happens | What the provider sees |
+| --- | --- |
+| C# creates a directory | `mkdir` with its path on flush |
+| C# creates or replaces a file | `write` with its path and final bytes on flush |
+| C# deletes a file or directory | `delete` or `rmdir` on flush |
+| Another app creates a file in the backing store | A new session sees it when `load()` includes it |
+
+This provider stores both directory entries and files in a JavaScript map. The script sees its own changes immediately. The map only changes when the host flushes.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const entries = new Map([['/in/job.txt', 'Ready'], ['/empty/', undefined]]);
+const filesystem = {
+  load() { return entries; },
+  commit(changes) {
+    for (const change of changes) {
+      const { kind, path } = change;
+      console.log(kind, path);
+      if (kind === 'mkdir') entries.set(path + '/', undefined);
+      if (kind === 'write') entries.set(path, change.data.slice());
+      if (kind === 'delete') entries.delete(path);
+      if (kind === 'rmdir') entries.delete(path + '/');
+    }
+  }
+};
+const engine = new CSharpInterpreter({ providers: { filesystem } });
+const script = await engine.createAsync(`
+  using System.IO;
+  class Job {
+    public int Save() {
+      if (!Directory.Exists("/empty")) return -1;
+      Directory.CreateDirectory("/out");
+      File.WriteAllText("/out/count.txt", Directory.GetFiles("/in").Length.ToString());
+      return Directory.GetFiles("/out").Length;
+    }
+  }`, 'Job');
+try {
+  console.log(await script.invoke('Save')); // 1
+  console.log(entries.has('/out/count.txt')); // false
+  await script.flush(); // mkdir /out, then write /out/count.txt
+  console.log(new TextDecoder().decode(entries.get('/out/count.txt'))); // 1
+} finally {
+  script.dispose();
+}
+```
+
+The batch describes the final differences. Creating and deleting the same new file before flushing leaves no change. To distinguish creation from replacement, check the last saved paths. External additions and removals require a new script or session to reload the tree. The optional `readFile()` hook below refreshes content for existing readable files only.
+
 ## Add live reads and controlled writes
 
 Here the host keeps a dashboard title in memory and accepts one output file. Change the title after construction to see the difference between the initial snapshot and a live read. Replace the two data operations with your application's storage calls to connect another backend.
