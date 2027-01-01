@@ -13,7 +13,7 @@ import { pairTypes } from './key-value-pair.js';
 import { boxedAt, markBox } from '../runtime/boxing.js';
 import { withCallContext } from '../runtime/host.js';
 import { simple, typeArguments } from '../runtime/types.js';
-import { scalarType } from '../runtime/generics.js';
+import { canonical, delegateSignature, scalarType } from '../runtime/generics.js';
 import { projectionType } from '../runtime/lambdas.js';
 import { isTuple, tupleFields, tupleSlot } from '../runtime/tuples.js';
 
@@ -1017,17 +1017,53 @@ export function linq(runtime) {
     Repeat: (value,count) => repeat(value,count)
   };
   // Qualified calls and using static share the extension implementations.
+  // Select between (TSource defaultValue) and (Func<TSource,bool> predicate)
+  // without running the supplied delegate, even for an empty source.
+  function isPredicate(value,hint,element) {
+    const type = hint?.type;
+    if (typeof value!=='function' && !(value==null && simple(type)==='Func')) return false;
+    const normalized = name => canonical(name).replace(/\bSystem\.(Func|Action)\b/g,'$1');
+    if (type && type!=='var' && type!=='dynamic') {
+      if (element && normalized(type)===normalized(element)) return false;
+      if (simple(type)!=='Func') return false;
+      const signature = typeArguments(type);
+      if (signature.length!==2 || simple(signature[1])!=='bool') return false;
+      // Func<string,bool> is an object default, not a predicate over object.
+      return simple(element)!=='object' || simple(signature[0])==='object';
+    }
+    const fallback = delegateSignature(element,lookupType,hint?.lambdaOwner);
+    if (!fallback && !['object','Delegate','MulticastDelegate'].includes(simple(element))) return true;
+    const lambda = hint?.lambda;
+    if (lambda) {
+      if (lambda.params.length!==1) return false;
+      if (lambda.types?.[0]) return normalized(lambda.types[0])===normalized(element);
+      if (fallback && fallback.args.length!==1) return true;
+      const output = projectionType(value,element);
+      if (output && simple(output)!=='bool') return false;
+      if (fallback && !output && projectionType(value,...fallback.args)) return false;
+      // Relational operators on a delegate are invalid. The parameter here
+      // belongs to the default delegate, e.g. funcs.FirstOrDefault(x => x > 0).
+      const expr = lambda.body?.expr;
+      if (fallback && expr?.kind==='binary' && ['<','>','<=','>='].includes(expr.op) &&
+          [expr.left,expr.right].some(x=>x.kind==='name' && x.name===lambda.params[0])) return false;
+    }
+    const methods = isType?.methodGroups?.get(value);
+    if (methods) return methods.some(level=>level.methods.some(m=>m.parameters.length===1 &&
+      simple(m.result)==='bool' && [normalized(element),'object'].includes(normalized(m.parameters[0].type))));
+    return true;
+  }
+
   function trackResult(fn,context,key,offset=0) {
     return withCallContext(fn,(result,hints,...args)=>{
       const previous = context.result, previousFallback = context.fallbackType;
       if (withFallback.has(key) && (!offset || args[0]!=null)) {
         const count = args.length-offset;
+        const element = offset ? context.types?.[0] ?? elementOf(args[0],context.receiverType) : context.element;
         const predicate = key!=='DefaultIfEmpty' && (count===2 || count===1 &&
-          (typeof args[offset]==='function' || /^(?:System\.)?Func</.test(hints[offset]?.type)));
+          isPredicate(args[offset],hints[offset],element));
         if (predicate) requireCallback(args[offset],'predicate');
         const index = offset+(predicate ? 1 : 0);
         const hint = hints[index];
-        const element = offset ? context.types?.[0] ?? elementOf(args[0],context.receiverType) : context.element;
         if (hint && ['object','dynamic'].includes(simple(element))) {
           // Box struct defaults at the call site. A previously boxed value
           // retains identity, including on repeated DefaultIfEmpty passes.
@@ -1036,6 +1072,11 @@ export function linq(runtime) {
           if (key==='DefaultIfEmpty') context.fallbackType = actual;
           // A matching element overwrites this with its own box in find/single.
           else result.boxedType = actual;
+        }
+        // Move only callable defaults into the unambiguous second slot.
+        if (key!=='DefaultIfEmpty' && count===1 && !predicate && typeof args[offset]==='function') {
+          args[offset+1] = args[offset];
+          args[offset] = undefined;
         }
       }
       context.result = result;

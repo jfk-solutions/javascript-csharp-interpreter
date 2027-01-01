@@ -75,3 +75,84 @@ test('OrDefault rejects null predicates but accepts a typed null fallback', asyn
     }
   `), '3/True');
 });
+
+test('typed delegates are defaults unless the argument is a predicate over the source element', async () => {
+  assert.equal(await run(`
+    using System;
+    using System.Linq;
+    public class C {
+      public static string Run() {
+        Func<int, bool>[] empty = {};
+        int calls = 0;
+        Func<int, bool> fallback = n => { calls++; return n > 0; };
+        Func<int, bool>[] one = { n => n == 7 };
+        var a = empty.FirstOrDefault(fallback);
+        var b = Enumerable.LastOrDefault(empty, fallback);
+        var c = one.SingleOrDefault(fallback);
+        var d = one.FirstOrDefault(f => f(7));
+        var e = one.LastOrDefault(f => f(0), fallback);
+        var f = empty.SingleOrDefault((Func<int,bool>)null);
+        return $"{calls}/{a(1)}/{b(-1)}/{c(8)}/{d(7)}/{e(2)}/{f==null}/{calls}";
+      }
+    }
+  `), '0/True/False/False/True/True/True/3');
+});
+
+test('object defaults distinguish a boxed predicate from a Func<object, bool> predicate', async () => {
+  assert.equal(await run(`
+    using System;
+    using System.Linq;
+    public class C {
+      public static string Run() {
+        object[] empty = {};
+        object[] one = { "text" };
+        Func<int,bool> other = n => n > 0;
+        Func<object,bool> pred = x => x is string;
+        object obj = pred;
+        var a = empty.FirstOrDefault(other);
+        var b = empty.LastOrDefault(obj);
+        var c = empty.SingleOrDefault(pred);
+        var d = one.FirstOrDefault(pred);
+        return $"{object.ReferenceEquals(a,other)}/{object.ReferenceEquals(b,obj)}/{c == null}/{d}";
+      }
+    }
+  `), 'True/True/True/text');
+});
+
+test('direct lambdas use delegate element signatures without evaluating candidate predicates', async () => {
+  assert.equal(await run(`
+    using System;
+    using System.Linq;
+    public class C {
+      public static string Run() {
+        Func<int,int>[] empty = {};
+        Func<string>[] blank = {};
+        Func<int,bool>[] rows = { x => x > 0 };
+        var a = empty.SingleOrDefault(x => x * 2);
+        var b = blank.FirstOrDefault(() => "none");
+        var c = rows.LastOrDefault(x => x > 4);
+        var d = rows.SingleOrDefault(x => x(2));
+        return $"{a(7)}/{b()}/{c(1)}/{d(0)}";
+      }
+    }
+  `), '14/none/True/False');
+});
+
+test('static method groups can supply a default or filter a delegate sequence', async () => {
+  assert.equal(await run(`
+    using System;
+    using System.Linq;
+    public class C {
+      static int Twice(int x) => x*2;
+      static bool Test(Func<int,int> x) => x(2)==4;
+      public static string Run() {
+        Func<int,int>[] empty = {};
+        Func<int,int>[] one = { Twice };
+        var a = empty.LastOrDefault(Twice);
+        var b = one.FirstOrDefault(Test);
+        var c = empty.SingleOrDefault((int n) => n + 4);
+        return $"{a(3)}/{b(7)}/{c(5)}";
+      }
+    }
+  `), '6/14/9');
+});

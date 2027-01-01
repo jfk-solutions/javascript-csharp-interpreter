@@ -30,11 +30,9 @@ export function linqOperator(key,{
 
   function single(args, allowDefault) {
     if (args.length > (allowDefault ? 2 : 1)) throw new TypeError('Invalid Single argument count');
-    const filtered = args.length && (!allowDefault || args.length === 2 ||
-      typeof args[0] === 'function' || /^(?:System\.)?Func</.test(seedType()));
-    // Single delegates predicate validation to matching, including ParamName.
-    if (allowDefault && filtered && typeof required(args[0],'callback') !== 'function')
-      throw new TypeError('Expected a callback');
+    // Callable defaults arrive as (undefined, defaultValue). Only the first
+    // slot is ever a predicate. matching handles predicate validation.
+    const filtered = args.length && (!allowDefault || typeof args[0]==='function');
     let found = false, result;
     const box = {};
     for (const item of matching(filtered ? args[0] : undefined,box)) {
@@ -49,7 +47,7 @@ export function linqOperator(key,{
     }
     if (found) return result;
     if (!allowDefault) invalid(filtered ? 'Sequence contains no matching element' : 'Sequence contains no elements');
-    const fallbackIndex = filtered ? 1 : 0;
+    const fallbackIndex = filtered || args.length===2 ? 1 : 0;
     return args.length > fallbackIndex ? copyValue(args[fallbackIndex], element) : fallbackValue(box);
   }
 
