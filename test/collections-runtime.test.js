@@ -2,6 +2,84 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('queue and concurrent out variables retain declared types even when empty',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Collections.Concurrent;
+    class Probe {
+      static string Name<T>(T value) => typeof(T).Name;
+      public string QueueTypes() {
+        var q = new Queue<long>();
+        q.Enqueue(1L);
+        q.TryPeek(out var peek);
+        q.TryDequeue(out var first);
+        q.TryDequeue(out var missing);
+        var jobs = new ConcurrentQueue<uint>();
+        jobs.Enqueue(2U);
+        jobs.TryDequeue(out var second);
+        var waiting = new BlockingCollection<ulong>();
+        waiting.Add(3UL);
+        waiting.TryTake(out var task);
+        waiting.TryTake(out var none);
+        return Name(peek)+"/"+Name(first)+"/"+Name(missing)+"/"+Name(second)+"/"+Name(task)+"/"+Name(none);
+      }
+      public string MapTypes() {
+        var map = new ConcurrentDictionary<int,long>();
+        map.TryAdd(1,1L);
+        map.TryRemove(1,out var got);
+        map.TryRemove(1,out var missing);
+        return Name(got)+"/"+Name(missing)+"/"+missing;
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('QueueTypes'),'Int64/Int64/Int64/UInt32/UInt64/UInt64');
+  assert.equal(instance.invoke('MapTypes'),'Int64/Int64/0');
+});
+
+test('concurrent queues, blocking collections and dictionaries retain each object box',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Concurrent;
+    class Probe {
+      static string Name<T>(T value) => typeof(T).Name;
+      public string Run() {
+        var jobs = new ConcurrentQueue<object>();
+        jobs.Enqueue(2U);
+        jobs.Enqueue(1L);
+        jobs.TryDequeue(out var one);
+        jobs.TryDequeue(out var two);
+        var waiting = new BlockingCollection<object>();
+        waiting.Add(3UL);
+        waiting.TryTake(out var task);
+        var map = new ConcurrentDictionary<int,object>();
+        map.TryAdd(1,4L);
+        map.TryRemove(1,out var item);
+        map[1] = 4U;
+        map.TryRemove(1,out var fromIndex);
+        return Name(one)+"/"+one.GetType().Name+"/"+two.GetType().Name+"/"+task.GetType().Name+
+          "/"+item.GetType().Name+"/"+fromIndex.GetType().Name;
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'Object/UInt32/Int64/UInt64/Int64/UInt32');
+});
+
+test('Stack Pop and Peek raise catchable InvalidOperationException on empty stacks',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Probe {
+      public int Run() {
+        var s = new Stack<string>();
+        int n = 0;
+        try { s.Pop(); } catch(InvalidOperationException) {n++;}
+        try { s.Peek(); } catch(InvalidOperationException) {n++;}
+        return n;
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),2);
+});
+
 test('Dictionary TryAdd, Remove(out) and defaults honor the key comparer and value type', async t=>{
   const app = await new CSharpInterpreter().createAsync(`
     using System;

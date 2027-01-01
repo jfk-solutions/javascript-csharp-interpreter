@@ -5,6 +5,68 @@ import { CSharpInterpreter, createReference } from '../src/index.js';
 
 const tick = () => {};
 
+test('Dictionary key and value views reflect updates, keep comparer semantics and reject writes',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq;
+    using System.Collections.Generic;
+    class Example {
+      object Run() {
+        var d = new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+        var keys = d.Keys;
+        var values = d.Values;
+        var query = values.Where(n => n > 1);
+        d.Add("A",1);
+        d["a"] = 2;
+        d.Add("B",3);
+        var found = keys.Contains("a") && values.Contains(2) && !values.Contains(1);
+        var sum = query.Sum();
+        d.Remove("a");
+        var copy = new int[2];
+        values.CopyTo(copy,1);
+        var key = keys.Single();
+        ICollection<int> collection = values;
+        int rejected = 0;
+        try { collection.Add(4); } catch (NotSupportedException) { rejected++; }
+        try { collection.Remove(3); } catch (NotSupportedException) { rejected++; }
+        try { collection.Clear(); } catch (NotSupportedException) { rejected++; }
+        d.Clear();
+        return new object[]{object.ReferenceEquals(d.Keys,keys),object.ReferenceEquals(d.Values,values),
+          found,sum,copy,key,collection.IsReadOnly,rejected,keys.Count,values.Count,query.Count()};
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Run'),[true,true,true,5,[0,3],"B",true,3,0,0,0]);
+});
+
+test('Dictionary views preserve boxed slots on enumeration and CopyTo and invalidate iterators on insert',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    using System.Linq;
+    class Example {
+      object Run() {
+        var d = new Dictionary<object,object>();
+        var keys = d.Keys;
+        var values = d.Values;
+        d.Add(1,2L);
+        d.Add(1L,2U);
+        var array = new object[2];
+        values.CopyTo(array,0);
+        var e = values.GetEnumerator();
+        e.MoveNext();
+        string first = e.Current.GetType().Name;
+        d.Add(1U,3);
+        bool invalidated = false;
+        try { e.MoveNext(); } catch (InvalidOperationException) { invalidated = true; }
+        return new object[]{first,invalidated,array[0].GetType().Name,array[1].GetType().Name,
+          keys.OfType<long>().Count(),keys.Contains(1L),!keys.Contains(1UL),values.Contains(2U),!values.Contains(2)};
+      }
+    }`);
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Run'),['Int64',true,'Int64','UInt32',1,true,true,true,true]);
+});
+
 test('Dictionary pair imports, explicit enumerators and read-only copies retain boxed CLR values',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;
@@ -1663,7 +1725,7 @@ test('key indexes track removal and reject unregistered comparator objects', () 
   assert.throws(() => call(table, 'Add', 'TAG', 2), /Duplicate/);
   assert.equal(call(table, 'Remove', 'Tag'), true);
   table.set('TAG', 3);
-  assert.deepEqual(get(table, 'Keys'), ['TAG']);
+  assert.deepEqual([...get(table, 'Keys')], ['TAG']);
   const unique = HashSet(['A', 'a', 'b'], comparer);
   assert.equal(get(unique, 'Count'), 2);
   call(unique, 'Clear');

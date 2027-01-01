@@ -1,13 +1,12 @@
 import { collections } from './collections.js';
-import { method } from './sequence.js';
+import { read } from './sequence.js';
 import { queueOperations } from './queue.js';
 import { isReference } from '../runtime/references.js';
-import { typeArguments } from '../runtime/types.js';
+import { hostCall, withCallContext } from '../runtime/host.js';
 
 // Each operation executes synchronously on the interpreter thread. There is
 // no waiting, cross-worker state, or blocking take operation.
 export function concurrent(context) {
-  const { defaultValue = () => null } = context;
   const generic = collections(context);
   const dictionaries = new WeakSet(), queues = queueOperations(context);
 
@@ -17,27 +16,19 @@ export function concurrent(context) {
     return map;
   }
 
-  function checkOut(output) {
-    if (!isReference(output) || output.modifier !== 'out') throw new TypeError('Expected out argument');
-  }
-
   function member(value, key, options = {}) {
     if (dictionaries.has(value)) {
-      return method({
-        TryAdd(k, item) {
-          if (value.has(k)) return false;
-          value.set(k, item);
-          return true;
-        },
-        TryRemove(k, output) {
-          checkOut(output);
-          const exists = value.has(k);
-          const item = exists ? value.get(k) : defaultValue(typeArguments(options.receiverType ?? '')[1]);
-          if (exists) value.delete(k);
-          output.set(item);
-          return exists;
-        }
-      }, key) ?? generic.member(value, key, options);
+      if (key !== 'TryRemove') return generic.member(value,key,options);
+      // Reuse the generic dictionary's typed Remove(key, out value) path.
+      // Validate the out argument before it can select Remove(key) instead.
+      const remove = generic.member(value,'Remove',options).get();
+      function invoke(result,hints,k,output) {
+        if (!isReference(output) || output.modifier !== 'out') throw new TypeError('Expected out argument');
+        const args = [k,output];
+        Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints});
+        return hostCall(remove,args,undefined,result);
+      }
+      return read(withCallContext((...args)=>invoke({},[],...args),invoke));
     }
     return queues.member(value, key, options);
   }
@@ -51,6 +42,7 @@ export function concurrent(context) {
         return queues.create(undefined, 'blocking');
       }
     },
+    index:(value,key,hint)=>dictionaries.has(value) ? generic.index(value,key,hint) : undefined,
     member
   };
 }

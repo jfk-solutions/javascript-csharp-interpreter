@@ -27,6 +27,8 @@ const listEnumerators = new WeakMap();
 const objectMaps = new WeakMap();
 const objectSets = new WeakMap();
 const readOnlyMaps = new WeakMap();
+const dictionaryViews = new WeakMap();
+const dictionaryMembers = new WeakMap();
 const elementType = Symbol.for('csharp.elementType');
 const argumentType = hint => hint?.boxedType ?? hint?.type;
 const contextual = fn => withCallContext((...args) => fn({},[],...args),fn);
@@ -111,6 +113,7 @@ class KeyedMap extends Map {
   #version = 0;
   #capacity = 0;
   get comparer() { return this.#comparer; }
+  get sorted() { return !!this.#compare; }
   get version() { return this.#version; }
   get capacity() { return this.#capacity; }
   ensureCapacity(size, trim = false) {
@@ -290,7 +293,7 @@ export function collections(runtime) {
     if (arguments.length === 2 && runtime.linqContains) return runtime.linqContains(value,item,comparer);
     throw new TypeError('Unsupported Contains overload');
   };
-  const queues = queueOperations({tick, defaultValue, copyValue});
+  const queues = queueOperations(runtime);
   const priorities = priorityQueues(runtime, {compare, checkCapacity, grow, contextual, objectSlot, boxType});
   const linked = linkedLists(runtime, copyTo, contains);
   const sorted = sortedSets(runtime, compare, copyTo, contains, listEnumerators);
@@ -628,9 +631,70 @@ export function collections(runtime) {
     }
   }
 
+  // Keep the two collection objects stable and enumerate the current table
+  // on demand. A view must not retain removed entries or expose key tokens.
+  function dictionaryView(receiver,table,objectMap,types,property) {
+    let cache = dictionaryViews.get(receiver);
+    if (!cache) dictionaryViews.set(receiver,cache = {});
+    if (cache[property]) return cache[property];
+    const keys = property === 'Keys';
+    const element = types[keys ? 0 : 1];
+    const boxed = objectSlot(element);
+    const size = ()=>mapSize.call(table);
+    function* entries(box,initial) {
+      if (initial !== table.version) fail('InvalidOperationException','Dictionary changed during enumeration');
+      for (const pair of iterate(table,tick)) {
+        const meta = keys && objectMap?.tokens.get(pair.Key);
+        const item = keys ? (meta ? meta.key : pair.Key) : pair.Value;
+        if (box) box.type = boxed ? (keys ? meta?.type : table.storedBox(pair.Key)) ?? scalarType(item) : element;
+        yield copyValue(item,element);
+        if (initial !== table.version) fail('InvalidOperationException','Dictionary changed during enumeration');
+      }
+    }
+    const sequence = box => deferred(()=>entries(box,table.version));
+    const view = sequence();
+    typedEnumerables.set(view,sequence);
+    const reject = ()=>fail('NotSupportedException','Dictionary collection is read-only');
+    const methods = {
+      Add:reject,Remove:reject,Clear:reject,
+      Contains:contextual((result,hints,...args)=>{
+        if (args.length === 2 && runtime.linqContains) return runtime.linqContains(view,...args);
+        if (args.length !== 1) throw new TypeError('Unsupported Contains overload');
+        const test = member(receiver,keys ? 'ContainsKey' : 'ContainsValue',
+          {call:true,receiverType:'Dictionary<' + types.join(',') + '>'}).get();
+        Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints});
+        return hostCall(test,args,undefined,result);
+      }),
+      CopyTo(target,index) {
+        if (target == null) fail('ArgumentNullException','Missing target array');
+        if (!isArray(target)) throw new TypeError('Expected target array');
+        range(target.length,index,size());
+        const box = {};
+        for (const item of entries(box,table.version)) storeAt(target,index++,item,box.type);
+      },
+      GetEnumerator() {
+        const box = {};
+        const iterator = sequence(box).GetEnumerator();
+        listEnumerators.set(iterator,{type:element,get boxedType() { return box.type; }});
+        return iterator;
+      }
+    };
+    dictionaryMembers.set(view,{size,methods});
+    const type = element && 'IEnumerable<' + element + '>';
+    if (type) runtime.tag?.(view,keys ? 'KeyCollection<' + element + '>' : 'ValueCollection<' + element + '>',
+      'ICollection<' + element + '>','IReadOnlyCollection<' + element + '>',type);
+    return cache[property] = {...read(view),type};
+  }
+
   const listBindings = new WeakMap();
   const boxedMethods = new WeakMap();
   function member(value, key, context = {}) {
+    const collection = dictionaryMembers.get(value);
+    if (collection) {
+      if (key === 'Count' && !context.call) return read(collection.size());
+      if (key === 'IsReadOnly') return read(true);
+      return method(collection.methods,key);
+    }
     const view = readOnlyMaps.get(value);
     if (view?.live) {
       if (['Count','Keys','Values','ContainsKey','TryGetValue','GetValueOrDefault'].includes(key))
@@ -656,7 +720,7 @@ export function collections(runtime) {
       const values = stacks.get(value);
       if (key === 'Count' && !context.call) return read(values.length);
       function top(remove) {
-        if (!values.length) throw new Error('Stack is empty');
+        if (!values.length) fail('InvalidOperationException','Stack is empty');
         return copyValue(remove ? values.pop() : values.at(-1));
       }
       return method({
@@ -831,6 +895,7 @@ export function collections(runtime) {
         });
       }
       if (key === 'Keys' || key === 'Values') {
+        if (managed && !value.sorted) return dictionaryView(receiver,value,objectMap,args,key);
         const view = [];
         for (const pair of iterate(value, tick)) {
           const meta = key === 'Keys' && objectMap?.tokens.get(pair.Key);
