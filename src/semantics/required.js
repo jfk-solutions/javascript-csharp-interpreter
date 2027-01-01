@@ -17,7 +17,7 @@ function exempt(ctors,args,chain=false) {
     if (!named) return p.filter(x=>!x.init && x.modifier!=='params').length<=args.length;
     const supplied=new Set();
     for (const [i,arg] of args.entries()) {
-      const param=arg.argName ? p.find(x=>x.name===arg.argName) : p[i] ?? p.at(-1);
+      const param=arg.argName ? p.find(x=>(x.definitionName ?? x.name)===arg.argName) : p[i] ?? p.at(-1);
       if (!param || supplied.has(param) && param.modifier!=='params') return false;
       supplied.add(param);
     }
@@ -25,7 +25,7 @@ function exempt(ctors,args,chain=false) {
   });
   if (possible.length>1) {
     const exact = possible.filter(({parameters:p})=>p.length===args.length && args.every((arg,i)=>{
-      const param=arg.argName ? p.find(x=>x.name===arg.argName) : p[i];
+      const param=arg.argName ? p.find(x=>(x.definitionName ?? x.name)===arg.argName) : p[i];
       if (arg.kind!=='literal' || arg.value==null) return false;
       const actual = arg.numericType ?? ({string:'string',boolean:'bool',number:'int'})[typeof arg.value];
       return simple(param.type)===actual;

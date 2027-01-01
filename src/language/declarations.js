@@ -657,8 +657,68 @@ function reconcilePrimaryMembers(cls) {
   ctor.body.items = ctor.body.items.filter((_,index)=>!supplied.has(ctor.params[index]));
 }
 
+// Accessibility and type-wide modifiers may appear on only one part.
+// An unsafe context belongs to the source part where it is written.
+const sharedModifiers = new Set(['public','private','internal','protected','abstract','sealed',
+  'static','readonly','ref','closed','new']);
+function mergeTypeModifiers(first,part) {
+  for (const modifier of part.modifiers ?? []) {
+    if (!sharedModifiers.has(modifier)) continue;
+    const modifiers = first.modifiers ??= [];
+    if (!modifiers.includes(modifier)) modifiers.push(modifier);
+  }
+  if (part.static) first.static = true;
+  if (part.closed) first.closed = true;
+}
+
+// Each part may list interfaces. Only the leading entry of a part can
+// name a base class. Prefer an explicit primary base initializer or a known
+// class over an interface, without guessing from a naming convention.
+function partialBaseSelector(classes) {
+  let kinds;
+  function kind(part) {
+    if (!kinds) {
+      kinds = new Map();
+      for (const type of classes) {
+        const path = [type.namespace,type.declaringType,type.name].filter(Boolean).join('.');
+        for (const name of [path,type.name]) {
+          const key = name+'~'+type.generic.length;
+          kinds.set(key,kinds.has(key) && kinds.get(key)!==type.kind ? null : type.kind);
+        }
+      }
+    }
+    const owner = part.baseLexical ?? part;
+    let name = part.base;
+    const root = name.split(/[.<]/,1)[0];
+    const alias = owner.usings.findLast(u=>u.alias===root);
+    if (alias) name = alias.name+name.slice(root.length);
+    // Look up the leaf, not the containing type in Outer<T>.Nested<U>.
+    let path = '', arity = 0, depth = 0;
+    for (let i=0;i<name.length;i++) {
+      if (name[i]==='<') {
+        if (!depth) arity = shortArity(name,i);
+        depth++;
+      } else if (name[i]==='>') depth--;
+      else if (!depth) {
+        if (name[i]==='.') arity = 0;
+        path += name[i];
+      }
+    }
+    return kinds.get(path.replace(/^global::/,'')+'~'+arity);
+  }
+  const initialized = cls=>cls.methods.some(m=>m.primary && m.initializer?.target==='base');
+  return (first,part)=>{
+    if (!part.base) return false;
+    if (!first.base) return true;
+    if (!['class','record'].includes(first.kind) || first.recordStruct) return false;
+    if (initialized(part)) return true;
+    return kind(first)==='interface' && ['class','record'].includes(kind(part)) && !initialized(first);
+  };
+}
+
 export function mergePartials(classes) {
   const partials = new Map(), aliases = new WeakMap();
+  const useBase = partialBaseSelector(classes);
   const merged = classes.filter(cls => {
     if (!cls.partial) return true;
     const key = JSON.stringify([cls.fileLocal && cls.sourcePath,cls.namespace,cls.declaringType,cls.declaringArities,cls.name,cls.generic.length]);
@@ -667,8 +727,12 @@ export function mergePartials(classes) {
     if (first.kind !== cls.kind) throw new SyntaxError('Conflicting partial declarations of ' + cls.name);
     // A single source string may reopen a namespace with different aliases.
     if (cls.sourcePath === undefined && first.usings !== cls.usings) assignMemberScope(cls);
-    if (!first.base && cls.base && first.usings !== cls.usings) first.baseLexical = lexicalOwner(cls);
-    first.base ??= cls.base;
+    if (useBase(first,cls)) {
+      first.base = cls.base;
+      if (first.usings !== cls.usings) first.baseLexical = lexicalOwner(cls);
+      else delete first.baseLexical;
+    }
+    mergeTypeModifiers(first,cls);
     if (cls.topLevel) first.topLevel = true;
     if (cls.attributes?.length) (first.attributes ??= []).push(...cls.attributes);
     mergeParameterDetails(first,cls);

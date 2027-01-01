@@ -17,6 +17,25 @@ test('Unicode names, number boundaries, operators and UTF-16 offsets', () => {
   assert.throws(() => tokenize('\\u0020'), SyntaxError);
 });
 
+test('a base prefix, separator or exponent cannot leave an incomplete numeric token', () => {
+  const start = 'class C { object M() => ';
+  for (const token of ['0x','0B','0x_','0b_2','0xu','1_','1_e2','1_.5','.1_','1.2_',
+    '0xFF_','0xF_l','0b0_','1e','1e-','1E+','1.5e_3','.1E+_2','1e3_']) {
+    assert.throws(()=>tokenize(token),SyntaxError,token);
+    errorAt(start + token + '; }',start.length);
+  }
+  errorAt(start + '$"{1.2e+_3:X}"; }','1.2e');
+  assert.deepEqual(words('0x__ff 0B__1 1__2.3__4e-5__6 1._2 1m_ 0xFUL_'),
+    ['0x__ff','0B__1','1__2.3__4e-5__6','1','.','_2','1m','_','0xFUL','_']);
+});
+
+test('an adjacent query equals keyword can start an incomplete exponent', () => {
+  const join = 'class C { object M(int[] xs) => from x in xs join y in xs on ';
+  const tail = 'equals y select x; }';
+  for (const number of ['1','1.5','.5']) errorAt(join + number + tail,join.length);
+  for (const number of ['1 ','1e2','1f','0b1']) assert.doesNotThrow(()=>parse(join + number + tail));
+});
+
 test('optional token ends retain the original spelling and exclude surrounding trivia', () => {
   const first = '@\\u0063lass', last = 'r\u200de\\u0073ult';
   const argument = first + ' /* interior */ +\r\n    ' + last;

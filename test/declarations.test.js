@@ -3,6 +3,19 @@ import assert from 'node:assert/strict';
 import { parse } from '../src/parser.js';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('required member checks match named arguments against a partial constructor definition',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System.Diagnostics.CodeAnalysis;
+    partial class Target {
+      public required int Id { get; init; }
+      [SetsRequiredMembers] public partial Target(int input);
+      public partial Target(int value) => Id = value;
+    }
+    class Test { public int Run()=>new Target(input:3).Id; }`, 'Test');
+  assert.equal(instance.invoke('Run'),3);
+  instance.dispose();
+});
+
 test('compilation units may contain only directives or assembly metadata', () => {
   const imports = parse('global using System.Collections.Generic;');
   assert.equal(imports.classes.length,0);
@@ -1006,6 +1019,76 @@ test('merged partial declarations retain constraints without duplicate clauses',
   assert.deepEqual(cache.constraints,[{parameter:'T',types:['notnull']}]);
   assert.equal(cache.methods.length,1);
   assert.deepEqual(cache.methods[0].constraints,[{parameter:'U',types:['class','new()']}]);
+});
+
+test('type-wide modifiers from later parts control constructor visibility and type metadata',()=>{
+  const source = `
+    partial class Abstract(int id);
+    public abstract partial class Abstract;
+    partial class Utility {}
+    public static partial class Utility {}
+    partial record Base(int Id);
+    public abstract partial record Base;
+    partial struct Token {}
+    public readonly ref partial struct Token {}
+    partial class Closed {}
+    closed partial class Closed {}
+    class Test {
+      public int Run() => typeof(Abstract).GetConstructors().Length
+        + typeof(Utility).GetConstructors().Length + typeof(Base).GetConstructors().Length;
+    }`;
+  const [abstract,utility,base,token,closed] = parse(source).classes;
+  assert.ok(abstract.modifiers.includes('abstract') && abstract.modifiers.includes('public'));
+  assert.ok(utility.static && utility.modifiers.includes('static'));
+  assert.ok(base.modifiers.includes('abstract'));
+  assert.ok(token.modifiers.includes('ref') && token.modifiers.includes('readonly'));
+  assert.ok(closed.closed && closed.modifiers.includes('closed'));
+  const instance = new CSharpInterpreter().create(source,'Test');
+  try { assert.equal(instance.invoke('Run'),0); }
+  finally { instance.dispose(); }
+});
+
+test('required member accessibility accounts for public visibility in another partial declaration',()=>{
+  const source = `
+    partial class Target { internal required int X; }
+    public partial class Target {}
+    class Test {}
+  `;
+  assert.doesNotThrow(()=>parse(source));
+  assert.throws(()=>new CSharpInterpreter().create(source,'Test'),/CS9032/);
+});
+
+test('partial classes inherit a concrete base from another file regardless of interface order',()=>{
+  const files = [
+    {path:'Contract.cs',source:`
+      namespace Work;
+      interface Tag {}
+      partial class Item : Tag {}
+      partial class Box : Tag {}
+      class Test { public int Run() => new Item(4).Id + new Box().Value; }
+    `},
+    {path:'Derived.cs',source:`
+      using Root = Models.Parent;
+      using Models;
+      namespace Work;
+      partial class Item(int x) : Root(x + 1) {}
+      partial class Box : Base<int> {}
+    `},
+    {path:'Base.cs',source:`
+      namespace Models;
+      class Parent(int id) { public int Id => id; }
+      class Base<T> { public int Value => 6; }
+    `}
+  ];
+  for (const project of [files,[...files].reverse()]) {
+    const item = parse(project).classes.find(c=>c.name==='Item');
+    assert.equal(item.base,'Root');
+    assert.equal(item.baseLexical?.sourcePath ?? item.sourcePath,'Derived.cs');
+    assert.ok(item.bases.includes('Tag'));
+    const instance = new CSharpInterpreter().create(project,'Work.Test');
+    try { assert.equal(instance.invoke('Run'),11); }
+    finally { instance.dispose(); }
+  }
 });
 
 test('contextual keywords and verbatim identifiers work as constructor names', () => {

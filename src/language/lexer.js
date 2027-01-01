@@ -21,6 +21,25 @@ function match(pattern, source, index) {
   return pattern.exec(source)?.[0];
 }
 
+function numericLiteral(source, index) {
+  const text = match(number, source, index);
+  const next = source[index + text.length];
+  if (text === '0' && (next === 'x' || next === 'X' || next === 'b' || next === 'B'))
+    invalid('Expected digits after base prefix', index);
+  // The number pattern matches complete digit groups. A trailing separator
+  // or incomplete exponent belongs to that literal, not a new identifier.
+  // After a suffix (or a previous exponent for E), a new token can begin.
+  if (next === '_') {
+    const radix = /^0[xXbB]/.test(text);
+    if (radix ? !/[uUlL]$/.test(text) : /\d$/.test(text))
+      invalid('Invalid digit separator', index);
+  } else if ((next === 'e' || next === 'E') && /\d$/.test(text) &&
+      !/^0[xXbB]|[eE]/.test(text)) {
+    invalid('Expected exponent digits', index);
+  }
+  return text;
+}
+
 // Most source characters are ASCII. Leave non-ASCII and ambiguous tokens
 // to the Unicode, literal and operator scanners below.
 const SPACE = 1, LETTER = 2, DIGIT = 3, SINGLE = 4;
@@ -348,7 +367,7 @@ export function tokenize(source, predefined = [], includeEnds = false, onLine, o
     } else if (char === '.') {
       // Only a leading fractional digit requires the full number scanner.
       if (index + 1 < source.length && ascii[source.charCodeAt(index + 1)] === DIGIT)
-        text = match(number, source, index);
+        text = numericLiteral(source, index);
       else text = source[index + 1] === '.' ? '..' : '.';
     } else if (char === '"' || char === "'" || char === '$' || char === '@') {
       if (char === '"') text = match(plainString, source, index);
@@ -357,7 +376,7 @@ export function tokenize(source, predefined = [], includeEnds = false, onLine, o
         if (literal) text = source.slice(index, literal.end);
       }
     } else if (kind === DIGIT) {
-      text = match(number, source, index);
+      text = numericLiteral(source, index);
     }
     if (text) index += text.length;
     else if (kind === LETTER || code >= 128 || char === '\\' || char === '@') {
