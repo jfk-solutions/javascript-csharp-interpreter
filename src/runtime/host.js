@@ -41,16 +41,32 @@ export function withBudget(fn,invoke) {
 
 export function hostBindings(budget) {
   let handlers = [], subscribing = 0;
-  const bound = new WeakMap();
+  // Method groups can escape through return values, static fields and lazy
+  // sequences. Keep identity stable within an entry, and revoke them with it.
+  const scopes = new WeakMap(), cooperative = new WeakMap(), alternatives = new WeakMap();
+  function register(receiver,name,implementation) {
+    let methods = cooperative.get(receiver);
+    if (!methods) cooperative.set(receiver,methods=new WeakMap());
+    methods.set(receiver[name],implementation);
+  }
+  function scoped(fn,invoke) {
+    const wrapped = budget.bindHost(invoke);
+    if (generics.has(fn)) generics.add(wrapped);
+    if (typedMethods.has(fn)) typedMethods.set(wrapped,budget.bindHost(typedMethods.get(fn)));
+    if (contextualMethods.has(fn)) contextualMethods.set(wrapped,budget.bindHost(contextualMethods.get(fn)));
+    return wrapped;
+  }
   function bind(fn,receiver) {
+    const signal = budget.entrySignal();
+    let bound = scopes.get(signal);
+    if (!bound) scopes.set(signal,bound=new WeakMap());
     let cache = bound.get(receiver);
     if (!cache) bound.set(receiver,cache = new WeakMap());
     if (!cache.has(fn)) {
       const managed = budgeted.get(fn);
-      const wrapped = managed ? (...args)=>managed(args,budget) : (...args)=>Reflect.apply(fn,receiver,args);
-      if (generics.has(fn)) generics.add(wrapped);
-      if (typedMethods.has(fn)) typedMethods.set(wrapped,typedMethods.get(fn));
-      if (contextualMethods.has(fn)) contextualMethods.set(wrapped,contextualMethods.get(fn));
+      const wrapped = scoped(fn,managed ? (...args)=>managed(args,budget) : (...args)=>Reflect.apply(fn,receiver,args));
+      const alternative = cooperative.get(receiver)?.get(fn);
+      if (alternative) alternatives.set(wrapped,scoped(alternative,alternative));
       cache.set(fn,wrapped);
     }
     return cache.get(fn);
@@ -106,7 +122,7 @@ export function hostBindings(budget) {
     }
     if (errors.length) throw new AggregateError(errors,'Event cleanup failed');
   }
-  return {bind,eventRef,dispose};
+  return {bind,eventRef,dispose,register,alternatives};
 }
 
 export function hostCall(fn,args,types,context = {}) {

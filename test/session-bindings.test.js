@@ -2,6 +2,44 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('extracted host methods retain receiver and lifetime even across shared static fields',t=>{
+  const writes = [];
+  const source = `
+    using System;
+    class Example {
+      static Func<int> saved;
+      public Func<int> Direct() => Next;
+      public Func<int> Nested() => Api.Next;
+      public Action<string> Writer() => Console.Write;
+      public void Save() { saved = Api.Next; }
+      public int Invoke() => saved();
+    }`;
+  const globals = {Api:{count:0,Next(){return ++this.count;}},Next:()=>42};
+  const engine = new CSharpInterpreter({globals,write:text=>writes.push(text)});
+  const session = engine.createSession(source);
+  t.after(()=>session.dispose());
+  const first=session.create('Example'), second=session.create('Example');
+  const direct=first.invoke('Direct'), nested=first.invoke('Nested'), writer=first.invoke('Writer');
+  assert.equal(first.invoke('Nested'),nested);
+  assert.equal(direct(),42);
+  assert.equal(nested(),1);
+  writer('ok');
+  first.invoke('Save');
+  assert.equal(second.invoke('Invoke'),2);
+  first.dispose();
+  for (const invoke of [direct,nested,()=>writer('late'),()=>second.invoke('Invoke')])
+    assert.throws(invoke,/disposed/i);
+  assert.deepEqual(writes,['ok']);
+  const live=second.invoke('Nested');
+  assert.equal(live(),3);
+  session.dispose();
+  assert.throws(live,/disposed/i);
+  const standalone=engine.create(source,'Example');
+  const escaped=standalone.invoke('Direct');
+  standalone.dispose();
+  assert.throws(escaped,/disposed/i);
+});
+
 const source = `
   using System;
   class Entry {

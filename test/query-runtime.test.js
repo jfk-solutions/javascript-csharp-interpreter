@@ -14,6 +14,34 @@ async function report(body,...args) {
   finally { instance.dispose(); }
 }
 
+test('a later entry cannot call a disposed producer’s host selector through deferred or indexed LINQ',async t=>{
+  const session=await new CSharpInterpreter().createSessionAsync(`
+    using System.Collections.Generic;
+    using System.Linq;
+    class Example {
+      public IEnumerable<int> Project() => new[]{1,2,3}.Select(Sel);
+      public IEnumerable<int> Range() => Enumerable.Range(1,3);
+      public int[] Snapshot() => Project().ToArray();
+      public int At(IEnumerable<int> rows) => rows.ElementAt(1);
+      public int Sum(IEnumerable<int> rows) => rows.Sum();
+    }`);
+  t.after(()=>session.dispose());
+  let visits=0;
+  const producer=session.createWithBindings({globals:{Sel(x){visits++;return x+10;}}});
+  const consumer=session.create();
+  const query=producer.invoke('Project');
+  const range=producer.invoke('Range');
+  const materialized=producer.invoke('Snapshot');
+  assert.equal(consumer.invoke('At',query),12);
+  assert.equal(visits,4);
+  producer.dispose();
+  assert.throws(()=>consumer.invoke('At',query),/disposed/i);
+  assert.throws(()=>consumer.invoke('Sum',query),/disposed/i);
+  assert.equal(visits,4);
+  assert.equal(consumer.invoke('Sum',materialized),36);
+  assert.equal(consumer.invoke('Sum',range),6);
+});
+
 test('typed secondary from retains the source text for SelectMany through a continuation',()=>{
   const instance = new CSharpInterpreter().create(`
     using System;

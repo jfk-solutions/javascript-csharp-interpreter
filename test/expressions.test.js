@@ -4,6 +4,44 @@ import { CSharpInterpreter } from '../src/index.js';
 import { createSession } from '../src/runtime/instance.js';
 import { compositeKinds } from '../src/runtime/composites.js';
 
+test('compiled expression delegates retain entry bindings and expire independently of shared tree data',async t=>{
+  const session = await new CSharpInterpreter({globals:{Owner:1}}).createSessionAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Probe {
+      static Expression<Func<int>> shared;
+      public static int Value() => Owner;
+      public void Publish() {
+        var call = Expression.Call(typeof(Probe).GetMethod("Value"));
+        shared = Expression.Lambda<Func<int>>(call);
+      }
+      public Func<int> Build() => shared.Compile();
+      public Func<int> Capture(int offset) {
+        Expression<Func<int>> tree = () => offset + Value();
+        return tree.Compile();
+      }
+      public int Run(Func<int> fn) => fn() * 100 + Owner;
+      public object Dynamic(Func<int> fn) => fn.DynamicInvoke();
+    }`);
+  t.after(()=>session.dispose());
+  const globals = {Owner:10};
+  const first = session.createWithBindings({globals},'Probe');
+  const other = session.createWithBindings({globals:{Owner:20}},'Probe');
+  first.invoke('Publish');
+  const compiled = first.invoke('Build'), captured = first.invoke('Capture',3);
+  globals.Owner = 11;
+  assert.equal(compiled(),11);
+  assert.equal(other.invoke('Run',compiled),1120);
+  assert.equal(other.invoke('Dynamic',captured),14);
+  first.dispose();
+  for (const fn of [compiled,captured]) {
+    assert.throws(()=>fn(),/disposed/i);
+    assert.throws(()=>other.invoke('Run',fn),/disposed/i);
+    assert.throws(()=>other.invoke('Dynamic',fn),/disposed/i);
+  }
+  assert.equal(other.invoke('Build')(),20);
+});
+
 test('typed collection index assignments convert keys and values once before and after await',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;

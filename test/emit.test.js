@@ -2,6 +2,35 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CSharpInterpreter} from '../src/index.js';
 
+test('emitted delegates restore their creating entry on static calls and expire with it',async t=>{
+  const session = await new CSharpInterpreter({globals:{Owner:1}}).createSessionAsync(`
+    using System;
+    using System.Reflection.Emit;
+    class Probe {
+      public static int Value() => Owner;
+      public Func<int> Build() {
+        var method = new DynamicMethod("read", typeof(int), Type.EmptyTypes);
+        var il = method.GetILGenerator();
+        il.Emit(OpCodes.Call, typeof(Probe).GetMethod("Value"));
+        il.Emit(OpCodes.Ret);
+        return (Func<int>)method.CreateDelegate(typeof(Func<int>));
+      }
+      public int Invoke(Func<int> fn) => fn() * 100 + Owner;
+    }`);
+  t.after(()=>session.dispose());
+  const globals = {Owner:10};
+  const first = session.createWithBindings({globals},'Probe');
+  const other = session.createWithBindings({globals:{Owner:20}},'Probe');
+  const fn = first.invoke('Build');
+  assert.equal(fn(),10);
+  globals.Owner = 11;
+  assert.equal(other.invoke('Invoke',fn),1120);
+  first.dispose();
+  assert.throws(()=>fn(),/disposed/i);
+  assert.throws(()=>other.invoke('Invoke',fn),/disposed/i);
+  assert.equal(other.invoke('Build')(),20);
+});
+
 const prelude = `using System; using System.Reflection.Emit;
   class App {
     public object Run() {

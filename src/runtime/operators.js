@@ -34,10 +34,18 @@ function delegate(op, a, b) {
       }
     }
   }
+  return multicast(list);
+}
+
+export function multicast(list,active) {
   if (list.length <= 1) return list[0] ?? null;
   const callback = (...args) => {
     let result;
-    for (const fn of list) result = fn(...args);
+    for (let i=0;i<list.length;i++) {
+      if (active && !active(i)) continue;
+      const fn = list[i];
+      result = fn(...args);
+    }
     return result;
   };
   invocations.set(callback,list);

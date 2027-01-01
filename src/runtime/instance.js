@@ -5,6 +5,7 @@ import {withExceptionFrame,captureExceptionFrames,matchesException} from './erro
 import { canonical,generics,nullableSyntax } from './generics.js';
 import { hostBindings,hostCall } from './host.js';
 import { entryLifetime,cleanup } from './entry-lifetime.js';
+import { fieldEvents } from './field-events.js';
 import { cooperativeCalls } from './cooperative.js';
 import { boxedAt, markBox } from './boxing.js';
 import { itemType } from './patterns.js';
@@ -74,6 +75,8 @@ export function createSession(unit,options,extra,perEntry=true) {
   let currentEntry;
   const liveEntries = new Set();
   const entrySignal = ()=>currentEntry?.signal ?? lifetime.signal;
+  const fieldEvent = perEntry && unit.classes.some(c=>c.fields?.some(f=>f.event && !f.property))
+    ? fieldEvents(entrySignal) : undefined;
   const entryError = ()=>currentEntry?.onError ?? options.onError;
   const entryMethods = new WeakMap();
   function withEntry(entry,fn) {
@@ -108,7 +111,16 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (type?.kind === 'record' && type.base && !linkedRecords.has(type)) hierarchy(type);
     return type;
   }
-  const host = hostBindings({tick,resume,entrySignal});
+  function bindHost(fn) {
+    const entry = currentEntry;
+    const bound = (...args)=>{
+      if (disposed || entry?.disposed) throw new Error('Instance disposed');
+      return entry === currentEntry ? fn(...args) : withEntry(entry,()=>fn(...args));
+    };
+    fieldEvent?.bind(bound);
+    return bound;
+  }
+  const host = hostBindings({tick,resume,entrySignal,bindHost});
   const cooperative = cooperativeCalls(host);
 
   const objects = new WeakMap(), statics = new Map(), callbacks = new WeakMap();
@@ -628,6 +640,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     const fn = (...args)=>dispatch(args);
     if (arity!=null) Object.defineProperty(fn,'length',{value:arity});
     callbacks.set(fn,dispatch);
+    fieldEvent?.bind(fn);
     return fn;
   }
   // Static delegates must restore the globals of the entry that obtained them.
@@ -1030,7 +1043,9 @@ export function createSession(unit,options,extra,perEntry=true) {
         continue;
       }
       const initial = f.get && !f.set ? primitiveDefault(f.type) : defaultValue(f.type,cls);
-      info.fields.set(f,cell(initial,f.type,coerce));
+      const slot = cell(initial,f.type,coerce);
+      if (fieldEvent && f.event && !f.property) fieldEvent(slot,info.entry?.signal);
+      info.fields.set(f,slot);
     }
     return info;
   }
