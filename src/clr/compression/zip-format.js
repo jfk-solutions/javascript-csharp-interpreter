@@ -3,6 +3,26 @@ import {inflate} from './inflate.js';
 export const limit = 1048576;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+// DOS ZIP filenames use CP437 for the upper half of the byte range.
+// Browser TextDecoder implementations do not include this code page.
+const cp437 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒ' +
+  'áíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐' +
+  '└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀' +
+  'αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
+
+function entryName(raw,flags,tick) {
+  // Some producers write UTF-8 without setting bit 11. Preserve those
+  // names, but never reinterpret malformed explicitly UTF-8 filenames.
+  try { return decoder.decode(raw); }
+  catch { check(!(flags & 0x800)); }
+  let name = '';
+  for (const byte of raw) {
+    tick();
+    name += byte<128 ? String.fromCharCode(byte) : cp437[byte-128];
+  }
+  return name;
+}
+
 const table = Uint32Array.from({length:256},(_,i)=>{
   for (let b=0;b<8;b++) i = (i>>>1) ^ ((i&1) ? 0xedb88320 : 0);
   return i;
@@ -42,8 +62,7 @@ export function readZip(bytes,tick) {
     if (!(flags&8)) check(uint(local+14)===crc && uint(local+18)===length && uint(local+22)===size);
     const raw = bytes.subarray(pos+46,pos+46+n);
     check(raw.every((b,j)=>bytes[local+30+j]===b));
-    let name;
-    try { name = decoder.decode(raw); } catch { check(false); }
+    const name = entryName(raw,flags,tick);
     const source = bytes.subarray(data,data+length);
     const content = method===8 ? inflate(source,size,tick) : source;
     check(content.length===size && checksum(content)===crc);

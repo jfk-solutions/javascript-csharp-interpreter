@@ -105,7 +105,7 @@ export function memoryStream(context = {}) {
   function MemoryStream(...args) {
     return createStream(args);
   }
-  function createStream(args,commit) {
+  function createStream(args,commit,initial,readable=true,append=false) {
     let dirty = false;
     const [input,index,count,editable,visible] = args;
     const expandable = !args.length || typeof input === 'number';
@@ -130,6 +130,24 @@ export function memoryStream(context = {}) {
       }
     }
 
+    // A writable virtual handle edits its own copy until Flush or Dispose.
+    // Earlier read-only handles keep seeing their original snapshots.
+    if (initial?.length) {
+      const size = bounded(initial.length);
+      data = byteArray(size);
+      for (let i=0;i<size;i++) {
+        tick();
+        data[i] = initial[i];
+      }
+      capacity = length = size;
+    }
+    const appendStart = append ? length : 0;
+    position = appendStart;
+    function seekPosition(value) {
+      const next = nonnegative(value);
+      if (next < appendStart) fail('IOException','Cannot seek before the append position.');
+      return next;
+    }
     function isOpen() { return open && !context.signal?.aborted; }
     function check() {
       if (!isOpen()) fail('ObjectDisposedException','Cannot access a closed stream.');
@@ -137,6 +155,10 @@ export function memoryStream(context = {}) {
     function checkWrite() {
       check();
       if (!writable) fail('NotSupportedException','Stream does not support writing.');
+    }
+    function checkRead() {
+      check();
+      if (!readable) fail('NotSupportedException','Stream does not support reading.');
     }
     function resize(size) {
       if (size === capacity) return;
@@ -167,7 +189,7 @@ export function memoryStream(context = {}) {
       return copy;
     }
     function read(buffer,offset,count,type) {
-      check();
+      checkRead();
       const dest = bufferAccess(buffer,offset,count,type,true);
       const n = Math.max(0,Math.min(length-position,dest.count));
       // The supplied array may be this stream's own backing store.
@@ -206,7 +228,7 @@ export function memoryStream(context = {}) {
       try { flush(); } finally { open = false; }
     }
     function transfer(target,start) {
-      check();
+      checkRead();
       const destination = getMemoryStream(target,context);
       if (!destination) throw new TypeError('Expected a local MemoryStream');
       destination.write(data,origin+Math.min(start,length),Math.max(0,length-start));
@@ -219,14 +241,14 @@ export function memoryStream(context = {}) {
     const typed = fn => withArgumentTypes((...args) => fn(...args),
       ([type],buffer,offset,count) => fn(buffer,offset,count,type));
     const result = Object.freeze({
-      get CanRead() { return isOpen(); },
+      get CanRead() { return isOpen() && readable; },
       get CanWrite() { return isOpen() && writable; },
       get CanSeek() { return isOpen(); },
       get Capacity() { check(); return capacity; },
       set Capacity(size) { check(); resize(nonnegative(size)); },
       get Length() { check(); return length; },
       get Position() { check(); return position; },
-      set Position(value) { check(); position = nonnegative(value); },
+      set Position(value) { check(); position = seekPosition(value); },
       Seek(offset,kind) {
         check();
         if (typeof offset === 'bigint') offset = Number(offset);
@@ -234,13 +256,13 @@ export function memoryStream(context = {}) {
         if (kind !== 0 && kind !== 1 && kind !== 2) fail('ArgumentException','Invalid seek origin.');
         const next = offset + (kind === 0 ? 0 : kind === 1 ? position : length);
         if (next < 0) fail('IOException','Cannot seek before the beginning of a stream.');
-        position = nonnegative(next);
+        position = seekPosition(next);
         // MemoryStream.Seek returns the absolute backing-buffer offset.
         return origin+position;
       },
       SetLength(size) {
         checkWrite();
-        const end = nonnegative(size);
+        const end = seekPosition(size);
         extend(end);
         if (commit && length !== end) dirty = true;
         length = end;
@@ -251,7 +273,7 @@ export function memoryStream(context = {}) {
       ReadAsync:asyncBuffer(read),
       WriteAsync:asyncBuffer(write),
       ReadByte() {
-        check();
+        checkRead();
         if (position >= length) return -1;
         const item = readAt(data,origin+position);
         position++;
@@ -277,7 +299,7 @@ export function memoryStream(context = {}) {
     });
     streams.set(result,Object.freeze({
       owner:context,read,write,dispose,flush,
-      get canRead() { return isOpen(); },
+      get canRead() { return isOpen() && readable; },
       get canWrite() { return isOpen() && writable; },
       get position() { check(); return position; },
       set position(n) { result.Position = n; },
@@ -302,7 +324,7 @@ export function memoryStream(context = {}) {
   }
   return {
     readOnlyFile:(name,bytes)=>fileStream(name,MemoryStream(bytes,false)),
-    writableFile:(name,commit)=>fileStream(name,createStream([],commit)),
+    writableFile:(name,commit,initial,readable,append)=>fileStream(name,createStream([],commit,initial,readable,append)),
     classes:{MemoryStream}, globals:{SeekOrigin},
     member(value,key) {
       if (value === SeekOrigin && Object.hasOwn(SeekOrigin,key)) return {type:'SeekOrigin',get:()=>SeekOrigin[key]};

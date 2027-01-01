@@ -2,6 +2,8 @@ import { Thrown } from '../runtime/errors.js';
 
 // Array-backed lists and their read-only views share a mutation counter.
 export const listStates = new WeakMap();
+// Array-backed CLR views opt in without inspecting properties on host arrays.
+export const readOnlyArrays = new WeakSet();
 // Registered CLR sequences can publish the current element's boxed type
 // without attaching metadata to host iterators or to primitive values.
 export const typedEnumerables = new WeakMap();

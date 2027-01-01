@@ -1,4 +1,5 @@
 import {Thrown,makeException} from '../../runtime/errors.js';
+import {readOnlyArrays} from '../sequence.js';
 import {readZip,writeZip,limit} from './zip-format.js';
 
 const ZipArchiveMode = Object.freeze({Read:0,Create:1,Update:2});
@@ -44,13 +45,29 @@ export function compression(context) {
       tag?.(result,'ZipArchiveEntry','System.IO.Compression.ZipArchiveEntry');
       return result;
     }
+    // Keep a live view of public wrappers, separate from the ZIP contents.
+    // Duplicate paths denote distinct entries, so cache by position, not name.
+    const wrappers = entries.map(entry);
+    const reject = ()=>fail('NotSupportedException','ZIP entry collection is read-only.');
+    Object.defineProperties(wrappers,{
+      Count:{get:()=>wrappers.length},
+      Contains:{value:item=>wrappers.includes(item)},
+      IndexOf:{value:item=>wrappers.indexOf(item)},
+      Add:{value:reject},Insert:{value:reject},Remove:{value:reject},
+      RemoveAt:{value:reject},Clear:{value:reject}
+    });
+    const view = new Proxy(wrappers,{
+      set:reject,deleteProperty:reject,defineProperty:reject,preventExtensions:reject,setPrototypeOf:reject
+    });
+    readOnlyArrays.add(view);
+    tag?.(view,'ReadOnlyCollection<ZipArchiveEntry>','IReadOnlyList<ZipArchiveEntry>',
+      'IList<ZipArchiveEntry>','IEnumerable<ZipArchiveEntry>');
     const archive = Object.freeze({
       Mode:mode,
-      get Entries() { active(); return entries.map(entry); },
+      get Entries() { active(); return view; },
       GetEntry(name) {
         active();
-        const match = entries.find(e=>e.name===name);
-        return match ? entry(match) : null;
+        return wrappers.find(e=>e.FullName===name) ?? null;
       },
       CreateEntryFromFile(source,name,level=0) {
         active();
@@ -63,8 +80,10 @@ export function compression(context) {
         size += content.length;
         const item = {name,content};
         entries.push(item);
+        const wrapper = entry(item);
+        wrappers.push(wrapper);
         dirty = true;
-        return entry(item);
+        return wrapper;
       },
       Dispose() {
         if (closed) return;

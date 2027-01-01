@@ -151,9 +151,20 @@ export function virtualFiles(entries,context = {}) {
   function content(path) {
     if (!files.has(path)) throw new Thrown(makeException('FileNotFoundException','Virtual file not found'));
     const text = files.get(path);
-    if (text instanceof Uint8Array) return new TextDecoder().decode(text);
+    if (text instanceof Uint8Array) {
+      // Like StreamReader, consume one matching preamble and otherwise use
+      // UTF-8. Never replace the mounted bytes with their decoded form.
+      const encoding = text[0]===0xff && text[1]===0xfe ? 'utf-16le'
+        : text[0]===0xfe && text[1]===0xff ? 'utf-16be' : 'utf-8';
+      for (let i=0;i<text.length;i+=1024) tick();
+      return new TextDecoder(encoding).decode(text);
+    }
     if (typeof text !== 'string') throw new Thrown(makeException('UnauthorizedAccessException','Virtual file content was not provided'));
     return text;
+  }
+  function readText(path) {
+    const text = content(path);
+    return typeof files.get(path)==='string' && text.startsWith('\uFEFF') ? text.slice(1) : text;
   }
   function fileBytes(path) {
     if (!encoded.has(path)) encoded.set(path,new TextEncoder().encode(content(path)));
@@ -177,7 +188,7 @@ export function virtualFiles(entries,context = {}) {
     catch (error) { handle.Dispose(); throw error; }
   }
   function* lines(path) {
-    const source = reader(content(path));
+    const source = reader(readText(path));
     try {
       for (let line; (line = source.ReadLine()) !== null;) yield line;
     } finally { source.Dispose(); }
@@ -308,25 +319,29 @@ export function virtualFiles(entries,context = {}) {
       for (let i=0;i<text.length;i+=1024) tick();
       const bytes = fileBytes(from);
       if (bytes.length>limit) throw new RangeError('Virtual file too large');
-      publish(to,parent,text,bytes,move ? from : undefined);
+      // Byte identity also identifies a file revision for open writers.
+      // Copying a backup back or moving away and back must not revive
+      // handles to a deleted revision, even if its contents are identical.
+      const snapshot = bytes.slice();
+      publish(to,parent,typeof text === 'string' ? text : snapshot,snapshot,move ? from : undefined);
     };
   }
   function writeBytes(full,bytes) {
     const parent = directory(full.slice(0,full.lastIndexOf('/')) || '/');
     publish(full,parent,bytes,bytes);
   }
+  function writableHandle(full,last,readable,append) {
+    return createVirtualFile(full,bytes=>{
+      // Never restore a file that has since been deleted, moved or replaced.
+      if (encoded.get(full)!==last) throw new Thrown(makeException('IOException','Virtual file was replaced.'));
+      writeBytes(full,bytes);
+      last = bytes;
+    },last,readable,append);
+  }
   const File = Object.freeze({
     Create(path) {
       if (arguments.length!==1) throw new TypeError('Expected a file path');
-      const full = mutableFile(path);
-      let last = new Uint8Array();
-      writeBytes(full,last);
-      return createVirtualFile(full,bytes=>{
-        // Never restore a file that has since been deleted, moved or replaced.
-        if (encoded.get(full)!==last) throw new Thrown(makeException('IOException','Virtual file was replaced.'));
-        writeBytes(full,bytes);
-        last = bytes;
-      });
+      return FileStream(path,FileMode.Create);
     },
     WriteAllBytes(path,bytes) {
       const full = mutableFile(path);
@@ -354,7 +369,7 @@ export function virtualFiles(entries,context = {}) {
       WriteAllLines:writer(false,true), AppendAllLines:writer(true,true)
     }),
     Exists: path => exists(files,path),
-    ReadAllText:path=>content(resolve(path)),
+    ReadAllText:path=>readText(resolve(path)),
     OpenRead:openRead,
     OpenText:path=>openText(path),
     ReadAllBytes(path) {
@@ -546,14 +561,66 @@ export function virtualFiles(entries,context = {}) {
   const FileInfo = path => info(path,false);
   const FileMode = Object.freeze({CreateNew:1,Create:2,Open:3,OpenOrCreate:4,Truncate:5,Append:6});
   const FileAccess = Object.freeze({Read:1,Write:2,ReadWrite:3});
-  function FileStream(path,mode,access,...extra) {
-    if (mode!==FileMode.Open || access!==FileAccess.Read)
-      throw new Thrown(makeException('UnauthorizedAccessException','The virtual file tree is read-only.'));
-    if (extra.length) throw new TypeError('Expected path, FileMode.Open and FileAccess.Read');
-    return openRead(path);
+  const FileShare = Object.freeze({None:0,Read:1,Write:2,ReadWrite:3,Delete:4,Inheritable:16});
+  const options = new WeakSet();
+  function valid(key,value) {
+    if (Number.isInteger(value)) {
+      if (key==='Mode' && value>=FileMode.CreateNew && value<=FileMode.Append) return value;
+      if (key==='Access' && value>=FileAccess.Read && value<=FileAccess.ReadWrite) return value;
+      const flags = FileShare.ReadWrite | FileShare.Delete | FileShare.Inheritable;
+      if (key==='Share' && (value & flags)===value) return value;
+    }
+    throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid file '+key));
+  }
+  function FileStreamOptions() {
+    const result = {};
+    for (let [key,value] of Object.entries({Mode:FileMode.Open,Access:FileAccess.Read,Share:FileShare.Read})) {
+      Object.defineProperty(result,key,{enumerable:true,get:()=>value,set:n=>{ value=valid(key,n); }});
+    }
+    options.add(result);
+    tag?.(result,'FileStreamOptions','System.IO.FileStreamOptions');
+    return Object.freeze(result);
+  }
+  function FileStream(path,mode,access,share=FileShare.Read) {
+    if (arguments.length<2 || arguments.length>4)
+      throw new TypeError('Expected path, file mode, optional access and share');
+    if (arguments.length===2 && options.has(mode))
+      return FileStream(path,mode.Mode,mode.Access,mode.Share);
+    if (arguments.length===2) access = mode===FileMode.Append ? FileAccess.Write : FileAccess.ReadWrite;
+    valid('Mode',mode);
+    valid('Access',access);
+    // Sharing flags are validated but never acquire platform handles. Readers
+    // hold snapshots and writers detect replacement when publishing changes.
+    valid('Share',share);
+    if (mode===FileMode.Open && access===FileAccess.Read) return openRead(path);
+    const full = mutableFile(path);
+    const append = mode===FileMode.Append;
+    if (append && access!==FileAccess.Write ||
+        access===FileAccess.Read && mode!==FileMode.OpenOrCreate)
+      throw new Thrown(makeException('ArgumentException','Incompatible file mode and access.'));
+    const exists = files.has(full);
+    if (exists && mode===FileMode.CreateNew)
+      throw new Thrown(makeException('IOException','Virtual file already exists.'));
+    if (!exists && (mode===FileMode.Open || mode===FileMode.Truncate)) {
+      directory(full.slice(0,full.lastIndexOf('/')) || '/');
+      throw new Thrown(makeException('FileNotFoundException','Virtual file not found.'));
+    }
+    let bytes;
+    if (!exists || mode===FileMode.Create || mode===FileMode.Truncate) {
+      bytes = new Uint8Array();
+      writeBytes(full,bytes);
+    } else bytes = fileBytes(full);
+    return access===FileAccess.Read ? openVirtualFile(full,bytes)
+      : writableHandle(full,bytes,access===FileAccess.ReadWrite,append);
+  }
+  function openWriterOptions(path,settings) {
+    if (!options.has(settings) || settings.Access===FileAccess.Read)
+      throw new Thrown(makeException('ArgumentException','Expected local file options with write access.'));
+    return FileStream(path,settings);
   }
   context.attachArchive?.({File,Path,Directory,mutableFile,
     read:path=>fileBytes(resolve(path)),
     write:(path,bytes)=>writeBytes(mutableFile(path),bytes)});
-  return {File,Path,Directory,DirectoryInfo,FileInfo,FileAttributes,SearchOption,FileStream,FileAccess,FileMode,openText};
+  return {File,Path,Directory,DirectoryInfo,FileInfo,FileAttributes,SearchOption,FileStream,FileAccess,FileMode,
+    FileShare,FileStreamOptions,openWriterOptions,openText};
 }

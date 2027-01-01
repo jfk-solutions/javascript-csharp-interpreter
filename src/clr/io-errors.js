@@ -25,7 +25,7 @@ export function ioErrors(context = {}) {
   if (context.virtualFiles !== undefined) {
     const watchers = virtualWatchers(context);
     const fromStream = text.StreamReader;
-    const {DirectoryInfo,FileInfo,FileStream,openText,...globals} = virtualFiles(context.virtualFiles,{
+    const {DirectoryInfo,FileInfo,FileStream,FileStreamOptions,openText,openWriterOptions,...globals} = virtualFiles(context.virtualFiles,{
       attachArchive:storage=>context.archiveStorage=storage,
       virtualPathAliases:context.virtualPathAliases,
       virtualWritable:context.virtualWritable,
@@ -38,10 +38,14 @@ export function ioErrors(context = {}) {
       ? openText(source,...args) : fromStream(source,...args);
     if (context.virtualWritable === true) {
       const fromMemory = text.StreamWriter;
-      text.StreamWriter = (target,...args)=>typeof target === 'string'
-        ? openVirtualWriter(globals,target,...args) : fromMemory(target,...args);
+      text.StreamWriter = (target,...args)=>{
+        if (typeof target!=='string') return fromMemory(target,...args);
+        if (args.length===1 && typeof args[0]==='object')
+          return fromMemory(openWriterOptions(target,args[0]));
+        return openVirtualWriter(globals,target,...args);
+      };
     }
-    Object.assign(memory.classes,{DirectoryInfo,FileInfo,FileStream});
+    Object.assign(memory.classes,{DirectoryInfo,FileInfo,FileStream,FileStreamOptions});
     Object.assign(memory.globals,globals);
     context.readVirtualText = globals.File.ReadAllText;
     memory.classes.FileSystemWatcher = watchers.factory(globals.Path,globals.Directory);

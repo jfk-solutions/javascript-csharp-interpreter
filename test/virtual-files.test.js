@@ -283,6 +283,42 @@ test('StreamReader paths and OpenText APIs share virtual resolution but own inde
   assert.equal(handle.CanRead,false);
 });
 
+test('ReadAllText and ReadAllLines detect a single BOM on mounted and extracted bytes',async t=>{
+  const cases = [
+    ['utf8',Uint8Array.of(0xef,0xbb,0xbf,0xc3,0xa4,10,0x42),'ä\nB'],
+    ['le',Uint8Array.of(0xff,0xfe,0xe4,0,10,0,0x42,0),'ä\nB'],
+    ['be',Uint8Array.of(0xfe,0xff,0,0xe4,0,10,0,0x42),'ä\nB'],
+    ['double',Uint8Array.of(0xff,0xfe,0xff,0xfe,65,0),'\uFEFFA'],
+    ['plain',Uint8Array.of(0xc3,0xa4),'ä'],
+    ['string','\uFEFFä','ä']
+  ];
+  const app = await new CSharpInterpreter({virtualWritable:true,
+    virtualFiles:cases.map(([name,bytes])=>[name,bytes])}).createAsync(`
+      using System.IO;
+      using System.IO.Compression;
+      class Probe {
+        void RoundTrip(string[] paths) {
+          using (var z = ZipFile.Open("files.zip",ZipArchiveMode.Update))
+            foreach (var path in paths) z.CreateEntryFromFile(path,path);
+          ZipFile.ExtractToDirectory("files.zip","out");
+        }
+        string Text(string path) => File.ReadAllText(path);
+        string Lines(string path) => string.Join("\\n",File.ReadAllLines(path));
+        string Stream(string path) {
+          using var reader = new StreamReader(path);
+          return reader.ReadToEnd();
+        }
+        byte[] Bytes(string path) => File.ReadAllBytes(path);
+      }`,'Probe');
+  t.after(()=>app.dispose());
+  app.invoke('RoundTrip',cases.map(([name])=>name));
+  for (const [name,data,expected] of cases) for (const path of [name,'out/'+name]) {
+    for (const method of ['Text','Stream','Lines']) assert.equal(app.invoke(method,path),expected,path);
+    const bytes = typeof data==='string' ? new TextEncoder().encode(data) : data;
+    assert.deepEqual(app.invoke('Bytes',path),[...bytes]);
+  }
+});
+
 test('path reader encoding and BOM options operate on the mounted UTF-8 bytes',async t=>{
   const instance = await new CSharpInterpreter({virtualFiles:[['bom','\uFEFFé'],['plain','é']]}).createAsync(`
     using System.IO;

@@ -1,4 +1,4 @@
-import { deferred, integer, isArray, itemAt, method, read, typedEnumerables } from './sequence.js';
+import { deferred, integer, isArray, itemAt, method, read, readOnlyArrays, typedEnumerables } from './sequence.js';
 import { isReference } from '../runtime/references.js';
 import { boxedAt, markBox } from '../runtime/boxing.js';
 import { withCallContext } from '../runtime/host.js';
@@ -398,7 +398,8 @@ export function array(runtime) {
     if (key === 'GetLongLength') return {result:'long',get:()=>dimension=>dims[integer(dimension,dims.length-1)]};
     if (key === 'SyncRoot') return read(value);
     if (key === 'IsFixedSize') return read(true);
-    if (key === 'IsReadOnly' || key === 'IsSynchronized') return read(false);
+    if (key === 'IsReadOnly') return read(readOnlyArrays.has(value));
+    if (key === 'IsSynchronized') return read(false);
     return method({
       Clone: () => clone(value, dims.length),
       CopyTo: (target, index) => copy(value, 0, target, index, vector(value).length),
