@@ -76,8 +76,10 @@ export function declare(locals,name,value,type,constant = false,convertValue) {
   return ref;
 }
 export function hostReference(target,key,host,readonly = false) {
-  if (typeof target !== 'object' || !own(target,key)) return;
+  if (!target || typeof target !== 'object' || blocked.has(key)) return;
   const descriptor = Object.getOwnPropertyDescriptor(target,key);
+  if (!descriptor) return;
+  if (readonly==='entry') readonly = !descriptor.set;
   return host.eventRef(target,descriptor) ?? {
     get() {
       const value = target[key];

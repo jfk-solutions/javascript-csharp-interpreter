@@ -24,6 +24,42 @@ test('public int calls recheck untyped inputs and preserve overload ranking',t=>
   assert.equal(instance.invoke('Pick',1.25),'double');
 });
 
+test('int overloads recheck typed, named, omitted and converted arguments on every call',t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Work {
+      int Pick(int x, int y = 8) => x * 10 + y;
+      int Pick(long x, int y = 9) => 100 + y;
+      int Pick(double x, int y = 7) => 200 + y;
+      public string Run(int n) {
+        int first = Pick(n, 2);
+        int second = Pick(y: 3, x: n);
+        return $"{first}/{second}/{Pick(1L, 4)}/{Pick(1.0, 5)}/{Pick(n)}/{Pick(n, 6)}";
+      }
+    }
+  `);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run',1),'12/13/104/205/18/16');
+  assert.equal(instance.invoke('Run',2),'22/23/104/205/28/26');
+});
+
+test('int overload dispatch respects priority, explicit generic calls and ref arguments',t=>{
+  const instance = new CSharpInterpreter().create(`
+    using System.Runtime.CompilerServices;
+    class Work {
+      int Pick(int n) => 1;
+      [OverloadResolutionPriority(1)] int Pick(long n) => 2;
+      int Value(int n) => n;
+      int Value<T>(T n) => 3;
+      int Read(int n) => n;
+      int Read(ref int n) => ++n;
+      public int Run(int n) => Pick(n)*1000 + Value<int>(n)*100 + Read(n)*10 + Read(ref n);
+    }
+  `);
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run',4),2345);
+  assert.equal(instance.invoke('Run',5),2356);
+});
+
 test('repeated positional calls preserve virtual receivers, static defaults and named arguments',t=>{
   const instance = new CSharpInterpreter().create(`
     class Base {

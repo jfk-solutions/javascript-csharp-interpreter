@@ -26,6 +26,39 @@ function positionalScalars(method,args,names) {
   return {method,values:args,sourceTypes,defaults:false};
 }
 
+// A unique exact Int32 signature outranks ordinary scalar conversions.
+// Cache the signature only, never the arguments, receiver or a bound frame.
+function intSignature(levels) {
+  if (levels.length!==1 || levels[0].owner.kind==='interface') return null;
+  const {methods,owner} = levels[0];
+  let exact;
+  for (const method of methods) {
+    if (!method.body || method.generic?.length || method.constraints?.length || method.attributes?.length ||
+        method.modifiers?.some(m=>m==='virtual' || m==='override' || m==='abstract')) return null;
+    let ints = method.parameters.length>0;
+    for (const param of method.parameters) {
+      if (param.modifier || param.readonly || !scalarKinds.has(param.type)) return null;
+      if (param.type!=='int') ints = false;
+    }
+    if (ints) {
+      if (exact) return null;
+      exact = method;
+    }
+  }
+  return exact ? {method:exact,owner,sourceTypes:exact.parameters.map(p=>p.type)} : null;
+}
+
+function exactInts(plan,args,names) {
+  if (args.length!==plan.sourceTypes.length) return false;
+  const hints = args[hintsTag];
+  for (let i=0;i<args.length;i++) {
+    const hint = hints?.[i];
+    if (names?.[i] || hints && (hint?.type!=='int' || hint.modifier) ||
+        typeof args[i]!=='number' || scalarType(args[i])!=='int') return false;
+  }
+  return true;
+}
+
 function signature(member) {
   const type = name=>canonical(name).replace(/[\p{L}_][\p{L}\p{N}_]*/gu,part=>{
     const index = member.generic?.indexOf(part) ?? -1;
@@ -38,6 +71,7 @@ function signature(member) {
 // Bind names and defaults against the static signature before dispatching.
 export function dispatchTable(p,lookupType) {
   const interfaces = new WeakMap();
+  const intSignatures = new WeakMap();
   const slots = new WeakMap(), signatures = new WeakMap(), fields = new WeakMap();
   function signatureOf(member) {
     let key = signatures.get(member);
@@ -117,7 +151,18 @@ export function dispatchTable(p,lookupType) {
     }
     return {owner,member};
   }
-  function selectMethod(info,levels,args,names,types,virtual=true) {
+  function selectMethod(info,levels,args,names,types,boundVirtual) {
+    // Pre-bound CIL and expression calls supply a dispatch mode and a
+    // one-off levels array. Only persistent method groups benefit here.
+    const virtual = boundVirtual ?? true;
+    if (boundVirtual===undefined && args.length && !types?.length) {
+      let plan = intSignatures.get(levels);
+      if (plan===undefined) intSignatures.set(levels,plan = intSignature(levels));
+      if (plan && exactInts(plan,args,names)) {
+        const {method,owner,sourceTypes} = plan;
+        return {method,template:method,owner,values:args,sourceTypes,defaults:false};
+      }
+    }
     for (const {owner,methods} of levels) {
       let selected;
       const options = methods.length>1 ? [] : undefined;

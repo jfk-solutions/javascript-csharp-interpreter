@@ -803,6 +803,40 @@ export function createSession(unit,options,extra,perEntry=true) {
       throw new Thrown(makeException('NullReferenceException','Object reference not set to an instance of an object.'));
     throw new Error('Unavailable member: ' + key);
   }
+  // Only remember resolution inside the script type. Locals, entry bindings,
+  // host descriptors and the storage of a particular instance stay dynamic.
+  const resolvedNames = new WeakMap();
+  function instanceName(node,locals,info) {
+    const type = info.chain[0];
+    if (info.static || info.nonVirtual || info.initializing || currentEntry!==info.entry ||
+        locals.declaring!==type) return scriptMember(info,node.name,undefined,locals);
+    const hit = resolvedNames.get(node);
+    if (hit?.type===type) {
+      if (hit.method) {
+        const fn = info.methods.get(hit.method);
+        if (fn) return read(fn);
+      } else if (hit.field) {
+        const cell = info.fields.get(hit.field);
+        cell.typeOwner = hit.field.lexical ?? type;
+        return cell;
+      } else return;
+    }
+    const ref = scriptMember(info,node.name,undefined,locals);
+    if (!ref) {
+      // Reentrant initializers can still fail, so never memoize their misses.
+      const owner = objects.get(statics.get(type));
+      if (owner && !owner.initializing) resolvedNames.set(node,{type});
+    } else if (ref.direct) {
+      const field = dispatch.field(type,node.name,false);
+      if (field && !field.property && !field.refReturn && !field.readonly &&
+          !field.event && !field.bufferSize && info.fields.get(field)===ref)
+        resolvedNames.set(node,{type,field});
+    } else {
+      const method = methodsFor(type,node.name,false)?.[0];
+      if (method && info.methods.has(method)) resolvedNames.set(node,{type,method});
+    }
+    return ref;
+  }
   function reference(node,locals,readonly = false,discard = false) {
     if (node.kind === 'unary' && (node.op === 'checked' || node.op === 'unchecked')) {
       const inner = scope(locals);
@@ -845,7 +879,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       if (libraryView) return read(libraryView);
       if (info.chain.length>1) throw new Error('Missing base type');
     }
-    const ref = info && scriptMember(info,key,undefined,locals);
+    const ref = info && instanceName(node,locals,info);
     if (ref) return ref;
     if (info && !info.static && clr.inherited) {
       const inherited = clr.inherited(info.receiver,key,locals);
@@ -855,9 +889,9 @@ export function createSession(unit,options,extra,perEntry=true) {
       const parentRef = scriptMember(objects.get(staticObject(outer)),key);
       if (parentRef) return parentRef;
     }
-    if (currentEntry && own(currentEntry,key))
-      return hostReference(currentEntry,key,host,!Object.getOwnPropertyDescriptor(currentEntry,key)?.set);
-    if (own(globals,key)) return hostReference(globals,key,host,true);
+    const global = (currentEntry && hostReference(currentEntry,key,host,'entry')) ??
+      hostReference(globals,key,host,true);
+    if (global) return global;
     if (discard && key === '_') return {set() {}};
     return typeReference(node,locals.owner ?? info?.chain[0]);
   }
