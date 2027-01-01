@@ -13,5 +13,5 @@ export class NodeTcpProvider implements TcpProvider {
     /** Per-peer receive capacity and maximum read or write size. Default and upper bound 1 MiB. */
     readonly maxBufferBytes?: number;
   });
-  readonly connect: (endpoint: {host: string; port: number; signal?: AbortSignal}) => Promise<TcpPeer>;
+  readonly connect: (endpoint: {readonly host: string; readonly port: number; readonly signal?: AbortSignal}) => Promise<TcpPeer>;
 }

@@ -1,4 +1,18 @@
-import type { FileChange, FileEntry, FileSystemProvider } from './index.js';
+import type { ConsoleProvider, FileChange, FileEntry, FileSystemProvider } from './types.js';
+
+export interface NodeConsoleOptions {
+  readonly input?: AsyncIterable<Uint8Array | string>;
+  readonly output?: {write(text: string): unknown};
+  readonly error?: {write(text: string): unknown};
+}
+
+export class NodeConsoleProvider implements ConsoleProvider {
+  constructor(options?: NodeConsoleOptions);
+  read(signal?: AbortSignal): Promise<string | null>;
+  write(text: string): void;
+  writeError(text: string): void;
+  dispose(): void;
+}
 
 interface NodeFileOptions {
   readonly writable?: boolean;

@@ -63,6 +63,8 @@ Here `Allow` stands for `(method: MethodDeclaration, declaringType: string) => b
 
 On a standalone instance or a session, `flush(): Promise<number>` commits pending filesystem provider changes and returns their count. With no pending provider changes it returns zero. Await one flush before starting another. A failed commit rejects the Promise.
 
+`refreshFiles(): Promise<number>` loads the provider tree again and returns the number of file and directory differences. Flush pending edits and close open writers first. Refresh rejects concurrent flushes, invalid trees and unsaved changes. Without a mounted provider it returns zero. All entries in the session see the replacement together.
+
 Call `dispose(): void` in a `finally` block. Disposal ends the lifetime of every entry owned by that session and releases subscriptions and pending resources. It never commits pending changes. Call `await session.flush()` after successful work if changes should persist. For a `ScriptEntry`, call both operations on the owning session.
 
 ## Expose host capabilities

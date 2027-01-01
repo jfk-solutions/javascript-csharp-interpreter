@@ -20,10 +20,11 @@ function equal(left,right) {
 
 // Keep the directory markers in the map keys so replacing a directory with
 // a file (or vice versa) generates both a removal and a creation.
-export function changes(before,after) {
+export function changes(before,after,countOnly=false) {
   const previous = new Map(before), current = new Map(after);
   const deletes = [], removals = [], creations = [], writes = [];
   const depth = new Map();
+  let modified = 0;
   function directory(entries,key) {
     const path = key.slice(0,-1);
     let level = 0;
@@ -48,11 +49,14 @@ export function changes(before,after) {
     if (!next) {
       // Neither a name nor a length provides content, even for zero bytes.
       if (exists && !bytes(old) && metadata(old)===metadata(data)) continue;
+      if (countOnly) { modified++; continue; }
       throw new TypeError('Missing file content for '+path);
     }
     if (exists && equal(bytes(old),next)) continue;
+    if (countOnly) { modified++; continue; }
     writes.push({kind:'write',path,data:typeof data==='string' ? next : new Uint8Array(next)});
   }
+  if (countOnly) return deletes.length+removals.length+creations.length+modified;
   const compare = (a,b)=>a<b ? -1 : a>b ? 1 : 0;
   return [
     ...deletes.sort().map(path=>({kind:'delete',path})),

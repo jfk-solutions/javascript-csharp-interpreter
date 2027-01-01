@@ -16,6 +16,8 @@ The optional [managed assembly loader](docs/managed.md) reads host-supplied DLL 
 
 The host can mount a browser directory, Node.js files, IndexedDB, HTTP assets and in-memory storage under separate virtual paths. File edits stay local until the host calls `await script.flush()`. Optional live reads let a synchronous C# call such as `File.ReadAllText(path)` suspend while a JavaScript provider waits for data. Use `await script.invoke(...)` to receive the result.
 
+Use `await script.refreshFiles()` to reload external changes after flushing local edits. For interactive input, a [console provider](docs/custom-providers.md#read-from-the-console) can supply lines, text chunks or individual keys. Each provider has a named TypeScript interface exported from `@jfk-solutions/javascript-csharp-interpreter/providers`.
+
 [Provider guide and integration examples](docs/providers.md) cover file permissions, custom middleware, HTTP, WebSockets, TCP and console output. No provider is installed automatically.
 
 [Build your own providers](docs/custom-providers.md) shows how to implement a `FileSystemProvider` with live reads and controlled writes, capture console output and connect custom HTTP, listener, TCP and WebSocket services.

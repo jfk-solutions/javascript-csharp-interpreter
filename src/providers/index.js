@@ -1,4 +1,5 @@
 export * from './browser.js';
+export * from './console.js';
 export * from './fetch.js';
 export * from './mount.js';
 export * from './memory.js';

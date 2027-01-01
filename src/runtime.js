@@ -19,7 +19,7 @@ function limit(n, fallback) {
 }
 
 function standalone(session,className) {
-  try { return {...session.create(className),dispose:session.dispose,flush:session.flush}; }
+  try { return {...session.create(className),dispose:session.dispose,flush:session.flush,refreshFiles:session.refreshFiles}; }
   catch (error) { session.dispose(); throw error; }
 }
 
@@ -87,8 +87,16 @@ export class CSharpInterpreter {
     }
     httpTransport = callback(http,'request',httpTransport);
     virtualHttpListener = callback(httpListener,'register',virtualHttpListener);
-    write = callback(providers.console,'write',write);
-    if (providers.console?.writeError !== undefined) writeError = callback(providers.console,'writeError',writeError);
+    const terminal = providers.console;
+    if (terminal !== undefined) {
+      if (!terminal || typeof terminal !== 'object') throw new TypeError('Expected a console provider');
+      if (terminal.write !== undefined) write = callback(terminal,'write',write);
+      if (terminal.writeError !== undefined) writeError = callback(terminal,'writeError',writeError);
+      for (const key of ['read','readLine','readKey','keyAvailable']) {
+        if (terminal[key] !== undefined)
+          (this.consoleProvider ??= {})[key] = callback(terminal,key);
+      }
+    }
     if (tcp !== undefined) this.tcpProvider = {connect:callback(tcp,'connect',virtualTcp)};
     if (websocket !== undefined) this.webSocketProvider = {connect:callback(websocket,'connect')};
     if (typeof virtualWritable !== 'boolean' || virtualWritable && virtualFiles === undefined)
@@ -190,15 +198,17 @@ export class CSharpInterpreter {
     const sleep = this.cooperativeSleep && modules.some(([name])=>name==='System.Threading');
     const tcp = !!this.tcpProvider;
     const files = !!this.fileSystemProvider?.readFile && modules.some(([name])=>name==='System.IO');
-    if (sleep || tcp || files) {
+    const input = this.consoleProvider;
+    const consoleInput = !!(input?.read || input?.readLine || input?.readKey);
+    if (sleep || tcp || files || consoleInput) {
       const {markCooperative} = await import('./runtime/cooperative-analysis.js');
-      markCooperative(unit,{sleep,tcp,files});
+      markCooperative(unit,{sleep,tcp,files,consoleInput});
     }
     if (!this.fileSystemProvider || !modules.some(([name])=>['System.IO','System.Xml.Linq','System.IO.Compression'].includes(name)))
       return createSession(unit,this,modules,perEntry);
     const {mountSession} = await import('./providers/session.js');
     const mount = await mountSession(this.fileSystemProvider,captureFiles);
     const session = createSession(unit,Object.assign(Object.create(this),mount.options),modules,perEntry);
-    return {...session,flush:mount.flush};
+    return {...session,flush:mount.flush,refreshFiles:mount.refreshFiles};
   }
 }

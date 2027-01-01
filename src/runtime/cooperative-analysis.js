@@ -2,13 +2,15 @@ import { simple } from './types.js';
 
 const tcpCalls = new Set(['Connect','Read','Write','ReadByte','WriteByte']);
 const fileCalls = new Set(['ReadAllText','ReadAllBytes','ReadAllLines']);
+const consoleCalls = new Set(['ReadLine','Read','ReadKey','Peek','ReadToEnd']);
 
 // Include named callers transitively, even when they precede the helper.
-export function markCooperative(unit,{sleep,tcp,files}) {
+export function markCooperative(unit,{sleep,tcp,files,consoleInput}) {
   const callers = new Map(), pending = [];
   const delegates = new Set(['Func','Action','Predicate','Converter','Comparison','Delegate']);
   const fields = new Set(), indirect = [], synchronous = new WeakSet();
-  let hasFileReference = false;
+  const inputs = files || consoleInput;
+  let hasInputReference = false;
   for (const type of unit.classes) if (type.kind==='delegate') delegates.add(type.name);
   const delegateType = type=>typeof type==='string' && delegates.has(simple(type));
   function delegateCall(callee,scope) {
@@ -22,8 +24,8 @@ export function markCooperative(unit,{sleep,tcp,files}) {
   }
   function visit(body,name,method,parent) {
     if (!body || body.iterator) return;
-    const scope = files && {parent,names:new Set()};
-    if (files) {
+    const scope = inputs && {parent,names:new Set()};
+    if (inputs) {
       for (const param of method.parameters ?? [])
         if (delegateType(param.type)) scope.names.add(param.name);
       // An inferred lambda parameter may itself be a delegate.
@@ -39,14 +41,15 @@ export function markCooperative(unit,{sleep,tcp,files}) {
         visit(node.body,node.name,node,scope);
         continue;
       }
-      if (files && (node.kind==='name' || node.kind==='member') && fileCalls.has(node.name))
-        hasFileReference = true;
-      if (files && node.kind==='var' && (node.type==='var' || delegateType(node.type)))
+      if ((node.kind==='name' || node.kind==='member') &&
+          (files && fileCalls.has(node.name) || consoleInput && consoleCalls.has(node.name)))
+        hasInputReference = true;
+      if (inputs && node.kind==='var' && (node.type==='var' || delegateType(node.type)))
         scope.names.add(node.name);
       if (node.kind==='call') {
         const key = node.callee.name;
         const call = {node,body,name,scope};
-        if (files) indirect.push(call);
+        if (inputs) indirect.push(call);
         if (sleep && key==='Sleep' && (!node.callee.target || node.callee.target.name==='Thread') ||
             tcp && tcpCalls.has(key) || files && fileCalls.has(key))
           pending.push(call);
@@ -55,7 +58,7 @@ export function markCooperative(unit,{sleep,tcp,files}) {
           callers.get(key).push(call);
         }
       }
-      const guarded = files && (node.kind==='lock' || node.kind==='unsafe' || synchronous.has(node));
+      const guarded = inputs && (node.kind==='lock' || node.kind==='unsafe' || synchronous.has(node));
       for (const child of Object.values(node)) if (child && typeof child==='object') {
         if (guarded) synchronous.add(child);
         stack.push(child);
@@ -64,7 +67,7 @@ export function markCooperative(unit,{sleep,tcp,files}) {
   }
   for (const type of unit.classes) {
     for (const field of type.fields) {
-      if (!files || !delegateType(field.type)) continue;
+      if (!inputs || !delegateType(field.type)) continue;
       fields.add(field.name);
       if (field.init) visit(field.init,undefined,field);
     }
@@ -88,9 +91,15 @@ export function markCooperative(unit,{sleep,tcp,files}) {
   // A delegate may be reassigned, captured or passed to another method.
   // Only a registered suspension yields. Keep these speculative sites out
   // of locks and unsafe blocks, which require the synchronous evaluator.
-  if (hasFileReference) {
-    for (const call of indirect)
-      if (delegateCall(call.node.callee,call.scope)) pending.push(call);
+  if (hasInputReference) {
+    for (const call of indirect) {
+      // Console.In can be captured in a field, local or parameter. Use the
+      // callable's registered identity at runtime to distinguish other readers.
+      const {callee,args} = call.node;
+      const consoleRead = consoleInput && consoleCalls.has(callee.name) &&
+        (args.length===0 || callee.name==='ReadKey' && args.length===1);
+      if (consoleRead || delegateCall(callee,call.scope)) pending.push(call);
+    }
     propagate(true);
   }
 }

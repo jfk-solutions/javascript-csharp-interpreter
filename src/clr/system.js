@@ -14,6 +14,7 @@ import { random } from './system/random.js';
 import { captureEnvironment, environmentMembers, PlatformID, EnvironmentVariableTarget } from './system/environment.js';
 import {simple} from '../runtime/types.js';
 import {Index,Range,makeIndex,makeRange} from '../runtime/range.js';
+import {consoleInput} from './console-input.js';
 
 export { format, composite };
 
@@ -168,7 +169,7 @@ export function system(runtime = {}) {
   });
   const Out = writer(write ?? (text => console.log(text.replace(/\r?\n$/, ''))));
   const errorWriter = writer(writeError ?? write ?? (text => console.error(text.replace(/\r?\n$/, ''))));
-  const Console = Object.freeze({ ...Out, Out, Error:errorWriter });
+  const terminal = consoleInput(runtime,{...Out, Out, Error:errorWriter},Environment.NewLine);
   // Script destructors have no automatic finalization queue. Suppression
   // validates the argument without forcing collection or invoking user code.
   const GC = Object.freeze({
@@ -193,7 +194,7 @@ export function system(runtime = {}) {
   });
   const makeString = (...args) => newString(tick, ...args);
   return {
-    globals: { ...types, Convert: conversions(tick), BitConverter: bitConverter(tick), Console, String: string, string, Object:object, object,
+    globals: { ...types, Convert: conversions(tick), BitConverter: bitConverter(tick), ...terminal.globals, String: string, string, Object:object, object,
       PlatformID, Environment, EnvironmentVariableTarget, GC, MemoryExtensions:memory.methods },
     classes: { ...classes, String: makeString, string: makeString },
     defaults:{Index:()=>Index.Start,Range:()=>makeRange()},
@@ -205,7 +206,7 @@ export function system(runtime = {}) {
     member(value, key, context) {
       if (value === Environment && ['TickCount64','TickCount','ProcessorCount'].includes(key))
         return {type:key === 'TickCount64' ? 'long' : 'int', get:()=>Environment[key]};
-      return memory.member(value,key,context) ?? member(value,key,tick,context?.receiverType,Environment.NewLine);
+      return terminal.member(value,key) ?? memory.member(value,key,context) ?? member(value,key,tick,context?.receiverType,Environment.NewLine);
     },
   };
 }

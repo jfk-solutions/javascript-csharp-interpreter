@@ -178,6 +178,83 @@ test('provider continuations share the original execution budget',async t=>{
   assert.ok(reads > 1);
 });
 
+test('console reads resume through named helpers and captured delegates without promoting unrelated calls',async t=>{
+  const gate = deferred(), started = deferred(), lines = ['second','third'];
+  let count = 0;
+  const providers = {console:{readLine(signal) {
+    if (++count===1) { started.resolve(signal); return gate.promise; }
+    return lines.shift();
+  }}};
+  const globals = {Other:{ReadLine:()=>Promise.resolve('independent')}};
+  const app = await new CSharpInterpreter({providers,globals}).createAsync(`
+    using System;
+    class App {
+      int sequence;
+      public int Next() => ++sequence;
+      string Fetch() => Console.ReadLine();
+      public string Run(bool live) {
+        Other.ReadLine();
+        if (!live) return "skipped";
+        Func<string> next = Console.In.ReadLine;
+        return $"{Next()}/{Fetch()}/{Next()}/{next.Invoke()}";
+      }
+      public string Immediate() => Console.ReadLine() + "!";
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Run',false),'skipped');
+  assert.equal(count,0);
+  const pending = app.invoke('Run',true);
+  assert.ok(pending instanceof Promise);
+  assert.equal((await started.promise).aborted,false);
+  assert.equal(app.invoke('Next'),2);
+  gate.resolve('first');
+  assert.equal(await pending,'1/first/3/second');
+  assert.equal(app.invoke('Immediate'),'third!');
+  assert.equal(count,3);
+});
+
+test('Console and a captured Console.In share the same asynchronous input cursor',async t=>{
+  const chunks = ['A','B','cd\n','E','F',null];
+  const providers = {console:{async read(){return chunks.shift();}}};
+  const app = await new CSharpInterpreter({providers}).createAsync(`
+    using System;
+    using System.Threading.Tasks;
+    class App {
+      public async Task<string> Run() {
+        var reader = Console.In;
+        int first = reader.Peek();
+        int a = Console.In.Read();
+        await Task.Yield();
+        int b = Console.Read();
+        string line = reader.ReadLine();
+        return $"{first}/{a}/{b}/{line}/{Console.In.ReadToEnd()}";
+      }
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(await app.invoke('Run'),'65/65/66/cd/EF');
+  assert.equal(chunks.length,0);
+});
+
+test('Console.ReadKey suspends through a delegate and a local function',async t=>{
+  const events = [];
+  const providers = {console:{write(){},async readKey(intercept) {
+    events.push(intercept);
+    return {key:'A',keyChar:intercept ? 'A' : 'a'};
+  }}};
+  const app = await new CSharpInterpreter({providers}).createAsync(`
+    using System;
+    class App {
+      public string Run() {
+        Func<bool,ConsoleKeyInfo> key = Console.ReadKey;
+        char Next() => key(true).KeyChar;
+        return $"{Console.ReadKey().KeyChar}/{Next()}";
+      }
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(await app.invoke('Run'),'a/A');
+  assert.deepEqual(events,[false,true]);
+});
+
 test('synchronous socket calls suspend for providers, including typed buffers, helpers and disposal',async t=>{
   const events = [];
   const providers = {tcp:{async connect({host,port}) {

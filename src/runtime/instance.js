@@ -247,7 +247,8 @@ export function createSession(unit,options,extra,perEntry=true) {
   const inline = inlineArrays({objects,lookupType,tick,coerce,copyValue,defaultValue});
   const execution = {tick,run,resume,capture,bindEntry,copyValue,structKey,valueEquals,extraLevels:new WeakMap(),running:()=>depth>0,signal:lifetime.signal};
   if (userConversion) execution.collectionParameters = new WeakMap();
-  const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
+  const clr = library({...execution,typedLambda,write,writeError:options.writeError,consoleProvider:options.consoleProvider,
+    environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     call,formatValue:value=>p.format(value),constructScript:cls=>construct(fullName(cls),[],null,undefined,cls),
     scriptAssembly:options.scriptAssembly,
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,httpTransport:options.httpTransport,
@@ -1187,8 +1188,9 @@ export function createSession(unit,options,extra,perEntry=true) {
       throw new TypeError('Expected an entry globals object');
     return withEntry(entryGlobals,()=>open(className,args));
   }
-  return {create,createWithGlobals,dispose,async flush() {
+  async function noFiles() {
     if (disposed) throw new Error('Instance disposed');
     return 0;
-  }};
+  }
+  return {create,createWithGlobals,dispose,flush:noFiles,refreshFiles:noFiles};
 }

@@ -9,13 +9,13 @@ Use the [built-in adapters](providers.md) for a browser directory, Node.js folde
 | Key under `providers` | Required host method | Example use |
 | --- | --- | --- |
 | `filesystem` | `load()` | Present records as virtual files |
-| `console` | `write(text)` | Route script output to a panel |
+| `console` | All callbacks optional | Supply input, capture output or handle keys |
 | `http` | `request(request)` | Serve selected URLs from a cache |
 | `httpListener` | `register(listener)` | Deliver an incoming request from your application |
 | `tcp` | `connect(endpoint)` | Open an approved byte stream |
 | `websocket` | `connect(endpoint)` | Exchange messages with an approved peer |
 
-In TypeScript, import types from the provider entry. The compiler checks the object shape without adding a runtime dependency. The [provider declarations](../src/providers/types.d.ts) describe the method signatures.
+In TypeScript, import `FileSystemProvider`, `ConsoleProvider`, `HttpProvider`, `HttpListenerProvider`, `TcpProvider` or `WebSocketProvider` from the provider entry. The compiler checks the object shape without adding a runtime dependency. The [provider declarations](../src/providers/types.d.ts) describe the method signatures.
 
 ```ts
 import type {
@@ -70,7 +70,7 @@ Use `createAsync()` or `createSessionAsync()` with a filesystem provider. The in
 | C# creates a directory | `mkdir` with its path on flush |
 | C# creates or replaces a file | `write` with its path and final bytes on flush |
 | C# deletes a file or directory | `delete` or `rmdir` on flush |
-| Another app creates a file in the backing store | A new session sees it when `load()` includes it |
+| Another app creates a file in the backing store | Call `await script.refreshFiles()` to repeat `load()` |
 
 This provider stores both directory entries and files in a JavaScript map. The script sees its own changes immediately. The map only changes when the host flushes.
 
@@ -101,18 +101,24 @@ const script = await engine.createAsync(`
       File.WriteAllText("/out/count.txt", Directory.GetFiles("/in").Length.ToString());
       return Directory.GetFiles("/out").Length;
     }
+    public int Jobs() => Directory.GetFiles("/in").Length;
   }`, 'Job');
 try {
   console.log(await script.invoke('Save')); // 1
   console.log(entries.has('/out/count.txt')); // false
   await script.flush(); // mkdir /out, then write /out/count.txt
   console.log(new TextDecoder().decode(entries.get('/out/count.txt'))); // 1
+  entries.set('/in/new.txt', 'Ready');
+  console.log(await script.refreshFiles()); // 1 external change
+  console.log(await script.invoke('Jobs')); // 2
 } finally {
   script.dispose();
 }
 ```
 
-The batch describes the final differences. Creating and deleting the same new file before flushing leaves no change. To distinguish creation from replacement, check the last saved paths. External additions and removals require a new script or session to reload the tree. The optional `readFile()` hook below refreshes content for existing readable files only.
+The batch describes the final differences. Creating and deleting the same new file before flushing leaves no change. To distinguish creation from replacement, check the last saved paths.
+
+Use `session.refreshFiles()` for shared sessions. Close open writers and flush first. Refresh rejects pending edits, including edits made while the provider is loading. A failed load leaves the current tree intact. Refresh replaces the snapshot without generating watcher events. It only exposes the paths the provider returns. The optional `readFile()` hook below refreshes content for existing readable files only.
 
 ## Add live reads and controlled writes
 
@@ -192,6 +198,48 @@ A live read cannot expose a metadata-only entry, restore a deleted file or overr
 Use `session.flush()` for shared sessions. Disposal discards pending changes without flushing. A custom mount can also be a child of `MountFileSystem`. Each child receives paths relative to its own root, so a provider mounted at `/dashboard` sees `/report.txt` when C# writes `/dashboard/report.txt`.
 
 
+## Read from the console
+
+Implement just the callbacks your application needs. A form can resolve a promise on submit. The C# method can keep its synchronous signature when called through `createAsync()` and `await script.invoke(...)`.
+
+```js
+import { CSharpInterpreter } from '@jfk-solutions/javascript-csharp-interpreter';
+
+const lines = ['Ada', 'Lovelace'];
+const terminal = {
+  async readLine(signal) {
+    signal.throwIfAborted();
+    return lines.shift() ?? null;
+  },
+  write(text) { console.log(text); }
+};
+const engine = new CSharpInterpreter({ providers: { console: terminal } });
+const script = await engine.createAsync(`
+  using System;
+  class Greeting {
+    public void Run() {
+      string first = Console.ReadLine();
+      string last = Console.ReadLine();
+      Console.Write(first + " " + last);
+    }
+  }`, 'Greeting');
+try {
+  await script.invoke('Run'); // Ada Lovelace
+} finally {
+  script.dispose();
+}
+```
+
+| Optional callback | Contract |
+| --- | --- |
+| `readLine(signal)` | Return one line without a terminator. An empty string is a blank line. Return `null` at EOF. |
+| `read(signal)` | Return a text chunk including any line endings, or `null` at EOF. Takes precedence over `readLine`. |
+| `readKey(intercept, signal)` | Return a plain object such as `{ key: 'A', keyChar: 'A', shift: true }`. Optional modifiers are `shift`, `control` and `alt`. The host controls echo and should suppress it when `intercept` is true. |
+| `keyAvailable()` | Return a boolean synchronously without consuming a key. |
+| `write(text)`, `writeError(text)` | Receive normal and error output synchronously. |
+
+The three read callbacks can return promises. Release pending input handlers when the signal aborts. `Console.Read()` and `Console.In.Peek()` return a UTF-16 code unit or −1. They share the cursor with `ReadLine()`, `Console.In.ReadToEnd()`, `ReadLineAsync()` and `ReadToEndAsync()`. Keys use a separate input channel. A missing input capability raises `PlatformNotSupportedException`. See [built-in console adapters](providers.md#connect-a-console) for browser and Node examples.
+
 ## Answer HTTP requests and capture console output
 
 The host handles one exact GET request through `providers.http`. The script prints the reply through `providers.console`. Both callbacks run entirely in memory.
@@ -230,7 +278,7 @@ try {
 }
 ```
 
-The HTTP handler may return a response immediately or through a promise. Forward the request signal when making a real call. The console callbacks are synchronous. Provide `writeError(text)` to route errors separately and bound the output you keep.
+The HTTP handler may return a response immediately or through a promise. Forward the request signal when making a real call. Console output is synchronous. Provide `writeError(text)` to route errors separately and bound the output you keep.
 
 ## Deliver a request to a C# listener
 

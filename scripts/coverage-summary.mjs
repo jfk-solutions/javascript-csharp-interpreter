@@ -6,7 +6,8 @@ import { basename } from 'node:path';
 const groups = {
   'Buffers & numerics': ['buffers','binary-primitives','spans','bit-operations'],
   'Managed assemblies': ['managed','managed-body','managed-catalog','managed-decode','managed-globals','managed-heaps','managed-link','managed-math','managed-pe','managed-signatures','managed-tables','managed-verifier'],
-  'Host providers': ['provider-examples','provider-browser','provider-changes','provider-clientwebsocket','provider-cooperative','provider-fetch','provider-memory','provider-mount','provider-node','provider-paths','provider-session','provider-tcp','provider-tcpclient','provider-websocket'],
+  'Host providers': ['provider-examples','provider-browser','provider-changes','provider-clientwebsocket','provider-cooperative','provider-fetch','provider-memory','provider-mount','provider-node','provider-paths','provider-session','provider-tcp','provider-tcpclient','provider-websocket',
+    'provider-buffered-console','provider-console','provider-console-keys','provider-node-console','provider-refresh'],
   'Language syntax': ['lexer','parser','declarations','syntax','compilation','file-types','project'],
   'Script execution': ['conditional-results','null-operators','member-cache','source-bytecode','expressions','expression-render','nameof','objects','record-format','dispatch','statements','overloads','binding','partial-methods','parity','emit'],
   'Core runtime': ['sha256','system','dates','encoding','json','math','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address','processes'],

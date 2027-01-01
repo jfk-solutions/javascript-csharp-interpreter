@@ -1,9 +1,9 @@
-import type {FileChange,FileSystemProvider} from './index.js';
+import type {FileChange,FileSystemProvider,HttpProvider} from './types.js';
 import type {HttpTransportRequest,HttpTransportResponse} from '../index.js';
 
 /** Explicit HTTP(S) origins only. Requests omit credentials and reject redirects.
  * Bodies are limited to 1 MiB. Responses are decoded as UTF-8. */
-export class FetchProvider {
+export class FetchProvider implements HttpProvider {
   constructor(options: {readonly origins: Iterable<string>; readonly fetch?: typeof globalThis.fetch});
   readonly request: (request: HttpTransportRequest) => Promise<HttpTransportResponse>;
 }

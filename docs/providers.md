@@ -48,6 +48,8 @@ Configure file access through the provider instead of combining it with `virtual
 
 Await one flush before starting another. A rejected flush can leave some external writes in place. Check the destination before retrying. Serialize writes to a shared destination across sessions. A snapshot provides no lock against concurrent changes.
 
+To pick up external additions or removals, close open writers, flush local edits and call `await script.refreshFiles()` or `await session.refreshFiles()`. This calls `load()` again and returns the number of file and directory differences. An allowlist still limits what can appear. A refresh with pending edits fails so the host can resolve the conflict. See [the directory example](custom-providers.md#list-directories-and-receive-newly-created-files).
+
 ## When execution can suspend
 
 Ordinary methods can call the three live file readers and provider-backed TCP operations directly or through named helper methods. The interpreter saves intermediate values and resumes at the call site. A host failure during a live file read becomes a catchable `IOException`. Disposing the session aborts pending reads.
@@ -136,6 +138,30 @@ try {
 
 A mount at `/input` cannot coexist with one at `/input/sub`. Use `/` only as the sole mount. The router checks all affected batches before calling the first child commit. Commits across providers are sequential and do not form one transaction.
 
+## Connect a console
+
+For browser input, pass a buffered console as `providers.console`. Connect your submit handler to `push()` and include the newline yourself. When input ends, `close()` lets readers drain the remaining text before returning EOF.
+
+```js
+import { BufferedConsoleProvider } from '@jfk-solutions/javascript-csharp-interpreter/providers';
+
+const terminal = new BufferedConsoleProvider({ write: text => console.log(text) });
+terminal.push('Ada\n');
+terminal.close();
+```
+
+The default buffer holds 65,536 UTF-16 code units. Use `maxBufferLength` to change it. For Node.js, pass the streams explicitly. Dispose the adapter when finished to release pending reads. The host retains ownership of its streams.
+
+```js
+import { NodeConsoleProvider } from '@jfk-solutions/javascript-csharp-interpreter/providers/node';
+
+const terminal = new NodeConsoleProvider({
+  input: process.stdin, output: process.stdout, error: process.stderr
+});
+```
+
+Use `createAsync()` and await the invocation so synchronous C# reads can suspend. Both adapters provide text input. To handle individual keys, implement [custom console callbacks](custom-providers.md#read-from-the-console).
+
 ## HTTP and console middleware
 
 A provider is an object implementing the relevant methods. You can wrap a provider to narrow its permissions. Here the host allows one exact GET URL and records script output without forwarding arbitrary fields to the console.
@@ -164,7 +190,7 @@ const engine = new CSharpInterpreter({
 });
 ```
 
-Replace the example origin and URL with a service you control. Bound retained output in long-running applications. For direct logging use `new BrowserConsoleProvider()`. The console callbacks run synchronously.
+Replace the example origin and URL with a service you control. Bound retained output in long-running applications. For direct logging use `new BrowserConsoleProvider()`. Output callbacks run synchronously.
 
 `FetchProvider` requires a nonempty allowlist of exact HTTP(S) origins, including any nondefault port. One origin authorizes all paths on it. The adapter permits GET, POST, PUT, PATCH and DELETE. It forwards selected content, language and conditional request headers, omits credentials and referrers, and rejects redirects. Request and response bodies are limited to 1 MiB each. Responses are decoded as UTF-8. Browser cross-origin rules still apply. Use the request's `signal` if you implement your own transport and set an application deadline where required.
 

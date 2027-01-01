@@ -28,7 +28,7 @@ export function virtualFiles(entries,context = {}) {
   const createVirtualFile = context.createVirtualFile ?? memoryStream(context).writableFile;
   const openVirtualReader = context.openVirtualReader ?? streamText(context).classes.StreamReader;
   const reader = stringReader(context);
-  const files = new Map(), directories = new Map(), encoded = new Map();
+  let files, directories, encoded;
   const writable = context.virtualWritable === true;
   const written = new Map();
   let writtenBytes = 0;
@@ -85,34 +85,56 @@ export function virtualFiles(entries,context = {}) {
     reserve(path);
     directories.set(path,{files:[],directories:[]});
   }
-  createDirectory('/');
-  for (const entry of entries) {
-    if (!Array.isArray(entry) || entry.length < 1 || entry.length > 2)
-      throw new TypeError('Expected a virtual path and optional file text');
-    const raw = dataAt(entry,0), data = captureFileData(dataAt(entry,1));
-    if (typeof data === 'string' && data.length > limit) throw new RangeError('Virtual file too large');
-    const path = resolve(raw);
-    const isDirectory = pathText(raw).endsWith('/');
-    if (isDirectory && data !== undefined) throw new TypeError('Virtual directories cannot contain file text or metadata');
-    if (isDirectory && directories.has(path)) continue;
-    if (directories.has(path) || files.has(path)) throw new Error('Duplicate virtual path');
-    const parts = path.slice(1).split('/');
-    let parent = '/';
-    for (let i=0;i<parts.length-(isDirectory ? 0 : 1);i++) {
-      const child = parent === '/' ? '/' + parts[i] : parent + '/' + parts[i];
-      if (files.has(child)) throw new Error('Virtual file used as directory');
-      if (!directories.has(child)) {
-        directory(parent).directories.push(child);
-        createDirectory(child);
+  function initialize(entries) {
+    files = new Map();
+    directories = new Map();
+    encoded = new Map();
+    pathSize = 0;
+    createDirectory('/');
+    for (const entry of entries) {
+      if (!Array.isArray(entry) || entry.length < 1 || entry.length > 2)
+        throw new TypeError('Expected a virtual path and optional file text');
+      const raw = dataAt(entry,0), data = captureFileData(dataAt(entry,1));
+      if (typeof data === 'string' && data.length > limit) throw new RangeError('Virtual file too large');
+      const path = resolve(raw);
+      const isDirectory = pathText(raw).endsWith('/');
+      if (isDirectory && data !== undefined) throw new TypeError('Virtual directories cannot contain file text or metadata');
+      if (isDirectory && directories.has(path)) continue;
+      if (directories.has(path) || files.has(path)) throw new Error('Duplicate virtual path');
+      const parts = path.slice(1).split('/');
+      let parent = '/';
+      for (let i=0;i<parts.length-(isDirectory ? 0 : 1);i++) {
+        const child = parent === '/' ? '/' + parts[i] : parent + '/' + parts[i];
+        if (files.has(child)) throw new Error('Virtual file used as directory');
+        if (!directories.has(child)) {
+          directory(parent).directories.push(child);
+          createDirectory(child);
+        }
+        parent = child;
       }
-      parent = child;
+      if (isDirectory) continue;
+      reserve(path);
+      directory(parent).files.push(path);
+      files.set(path,data);
+      if (data instanceof Uint8Array) encoded.set(path,data);
     }
-    if (isDirectory) continue;
-    reserve(path);
-    directory(parent).files.push(path);
-    files.set(path,data);
-    if (data instanceof Uint8Array) encoded.set(path,data);
   }
+  // All entries have already been detached and validated by the mount.
+  // Build fresh indexes synchronously, keeping the old tree on any failure.
+  function reload(entries) {
+    const saved = {files,directories,encoded,pathSize};
+    try {
+      initialize(entries);
+      directory(cwd);
+      if (aliases) for (const target of aliases.values()) directory(target);
+    } catch (error) {
+      ({files,directories,encoded,pathSize} = saved);
+      throw error;
+    }
+    written.clear();
+    writtenBytes = 0;
+  }
+  initialize(entries);
   cwd = resolve(context.virtualWorkingDirectory ?? '/');
   directory(cwd);
   const mount = context.fileMount;
@@ -121,7 +143,7 @@ export function virtualFiles(entries,context = {}) {
   mount?.attach(()=>[
     ...Array.from(directories.keys(),key=>[key==='/' ? key : key+'/']),
     ...files
-  ],context.signal);
+  ],context.signal,reload);
   // Resolve only script paths. Host entries and alias targets are canonical
   // mounts and cannot recursively expand other aliases.
   if (context.virtualPathAliases) {
@@ -413,7 +435,7 @@ export function virtualFiles(entries,context = {}) {
     for (const name of ['ReadAllText','ReadAllBytes','ReadAllLines']) {
       context.registerCooperative(File,name,path=>{
         const full = resolve(path,true);
-        const initial = files.get(full);
+        const tree = files, initial = files.get(full);
         // Never materialize metadata-only files, resurrect deletes or replace
         // locally edited content with an older version from a provider.
         if (written.has(full) || !(typeof initial==='string' || initial instanceof Uint8Array))
@@ -426,7 +448,7 @@ export function virtualFiles(entries,context = {}) {
             throw new Thrown(makeException('IOException','The file provider could not read the file.'));
           }
           return resume(()=>{
-            if (data===undefined) return File[name](full);
+            if (data===undefined || tree!==files || written.has(full) || !files.has(full)) return File[name](full);
             if (!(data instanceof Uint8Array) || data.byteLength>limit)
               throw new Thrown(makeException('IOException','Invalid file provider response.'));
             if (name==='ReadAllBytes') return byteArray(data);

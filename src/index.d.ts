@@ -1,3 +1,9 @@
+export type {
+  Providers, ConsoleProvider, ConsoleKeyInfo, HttpProvider, HttpListenerProvider,
+  TcpProvider, TcpEndpoint, TcpPeer, WebSocketProvider, WebSocketEndpoint,
+  FileSystemProvider, FileEntry, FileChange
+} from './providers/types.js';
+
 declare const decimalBrand: unique symbol;
 export interface DecimalValue {
   readonly [decimalBrand]: true;
@@ -308,11 +314,15 @@ export interface ScriptEntry {
   invoke(name: string, ...args: unknown[]): unknown;
 }
 export interface ScriptInstance extends ScriptEntry {
+  /** Refresh the filesystem snapshot from the configured provider. */
+  refreshFiles(): Promise<number>;
   /** Persist pending provider edits and return the number of changes. */
   flush(): Promise<number>;
   dispose(): void;
 }
 export interface ScriptSession {
+  /** Refresh the filesystem snapshot shared by all entries in this session. */
+  refreshFiles(): Promise<number>;
   flush(): Promise<number>;
   create(className?: string, ...constructorArgs: unknown[]): ScriptEntry;
   createWithGlobals(entryGlobals: Record<string, unknown>, className?: string, ...constructorArgs: unknown[]): ScriptEntry;

@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { filePaths, prepareWrites } from './paths.js';
+export {NodeConsoleProvider} from './node-console.js';
 
 const fileLimit = 1024 * 1024;
 const totalLimit = 16 * fileLimit;

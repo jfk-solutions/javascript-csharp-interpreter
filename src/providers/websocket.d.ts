@@ -1,5 +1,5 @@
 import type {VirtualWebSocketPeer} from '../index.js';
-import type {WebSocketProvider} from './index.js';
+import type {WebSocketEndpoint, WebSocketProvider} from './types.js';
 
 export interface WebSocketProviderOptions {
   /** Exact ws: or wss: origins, including non-default ports. */
@@ -16,7 +16,7 @@ export interface WebSocketProviderOptions {
 /** Only permit trusted endpoints. Browser handshakes may include ambient cookies. */
 export class BrowserWebSocketProvider implements WebSocketProvider {
   constructor(options: WebSocketProviderOptions);
-  readonly connect: (request: Parameters<WebSocketProvider['connect']>[0]) => Promise<VirtualWebSocketPeer>;
+  readonly connect: (request: WebSocketEndpoint) => Promise<VirtualWebSocketPeer>;
 }
 
 /** Requires global WebSocket support or an explicit WHATWG-compatible constructor. */
