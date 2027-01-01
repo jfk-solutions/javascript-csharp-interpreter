@@ -2,6 +2,48 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CSharpInterpreter} from '../src/index.js';
 
+test('repeated positional calls preserve virtual receivers, static defaults and named arguments',t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Base {
+      public virtual int Score(int left, int right = 7) => left - right;
+    }
+    class Child : Base {
+      public override int Score(int a, int b = 9) => a * 10 + b;
+    }
+    class Work {
+      int Pick(Base target, int value) => target.Score(value, 3);
+      public int Run() {
+        Base parent = new Base(), child = new Child();
+        int total = 0;
+        for (int i = 0; i < 10; ++i) {
+          total += Pick(parent, i) + Pick(child, i);
+          total += child.Score(i) + child.Score(right: i, left: 1);
+        }
+        return total;
+      }
+    }
+  `,'Work');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),22 * 45 + 17 * 10);
+});
+
+test('single-signature dispatch checks conversions again after exact scalar calls',t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Work {
+      int Read(int n) => n;
+      public int Run() {
+        int total = Read(3);
+        total += Read('A');
+        total += Read(new Token());
+        return total + Read(4);
+      }
+    }
+    class Token { public static implicit operator int(Token t) => 11; }
+  `,'Work');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),83);
+});
+
 test('Delegate.Method.Name reads script method groups without invoking them',t=>{
   const app = new CSharpInterpreter().create(`
     using System;

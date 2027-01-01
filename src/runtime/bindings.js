@@ -644,7 +644,7 @@ export function bind(locals,selection,evaluate,define = declare) {
   const {method,values,supplied} = selection;
   for (let i=0;i<method.parameters.length;i++) {
     const {name,type,init,modifier,readonly} = method.parameters[i];
-    const provided = supplied.has(i);
+    const provided = selection.defaults === false || supplied.has(i);
     const info = !provided && selection.caller ? callerDefault(selection,i) : undefined;
     const value = provided ? values[i] : info ?? evaluate(init,locals,type);
     if (isReference(value)) {

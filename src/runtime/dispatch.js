@@ -2,6 +2,26 @@ import {bind,candidate,cell,choose} from './bindings.js';
 import {canonical} from './generics.js';
 import {scriptAssignable} from './assignability.js';
 
+const hintsTag = Symbol.for('csharp.hints');
+const scalarKinds = new Map([
+  ['string','string'],['char','string'],['bool','boolean'],
+  ...['int','uint','long','ulong','short','ushort','sbyte','byte','float','double'].map(t=>[t,'number'])
+]);
+
+// A sole applicable signature needs no ranking or argument permutation.
+// Recheck every argument on every call, including calls through delegates.
+function positionalScalars(method,args,names) {
+  if (method.parameters.length!==args.length || method.generic?.length) return;
+  const hints = args[hintsTag], sourceTypes = [];
+  for (let i=0;i<args.length;i++) {
+    const param = method.parameters[i], hint = hints?.[i];
+    if (names?.[i] || param.modifier || param.readonly || hint?.type!==param.type || hint?.modifier) return;
+    if (scalarKinds.get(param.type)!==typeof args[i]) return;
+    sourceTypes.push(param.type);
+  }
+  return {method,values:args,sourceTypes,defaults:false};
+}
+
 function signature(member) {
   const type = name=>canonical(name).replace(/[\p{L}_][\p{L}\p{N}_]*/gu,part=>{
     const index = member.generic?.indexOf(part) ?? -1;
@@ -95,17 +115,21 @@ export function dispatchTable(p,lookupType) {
   }
   function selectMethod(info,levels,args,names,types,virtual=true) {
     for (const {owner,methods} of levels) {
-      const options = [];
+      let selected;
+      const options = methods.length>1 ? [] : undefined;
       for (const template of methods) {
         const method = p.resolveMethod(template,args,names,types,owner);
-        const match = method && candidate(method,args,names,p.isType,p.scriptType,owner);
+        if (!method) continue;
+        const match = (!options ? positionalScalars(method,args,names) : undefined)
+          ?? candidate(method,args,names,p.isType,p.scriptType,owner);
         if (match) {
           match.template = template;
-          options.push(match);
+          if (options) options.push(match);
+          else selected = match;
         }
       }
-      if (!options.length) continue;
-      const selected = choose(options,methods[0].name);
+      if (options?.length) selected = choose(options,methods[0].name);
+      if (!selected) continue;
       const target = virtual ? implementation(info,owner,selected.template,'methods') : {owner,member:selected.template};
       if (target.member.modifiers?.includes('abstract') || !target.member.body &&
           (target.owner.kind==='interface' || owner.kind==='interface' || selected.template.modifiers?.includes('abstract')))
@@ -115,7 +139,7 @@ export function dispatchTable(p,lookupType) {
         const contract = selected.method;
         const actual = p.resolveMethod(target.member,args,undefined,contract.closedTypes ?? types,target.owner);
         if (!actual) throw new TypeError('Invalid override '+contract.name);
-        selected.method = {...actual,parameters:actual.parameters.map((param,i)=>
+        selected.method = !selected.defaults ? actual : {...actual,parameters:actual.parameters.map((param,i)=>
           ({...param,init:contract.parameters[i].init}))};
         selected.returnType = contract.result;
       }
