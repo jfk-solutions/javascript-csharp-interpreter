@@ -1,7 +1,7 @@
 import {simple,typePath,typeArguments,canonicalToken} from './types.js';
 import {promotion} from './integral.js';
 import {isReference} from './references.js';
-import {isTuple,tupleFields,tupleSlot} from './tuples.js';
+import {isTuple,tupleField,tupleFields,tupleSlot} from './tuples.js';
 import {isDecimal} from '../decimal.js';
 import {anonymousType,anonymousField} from './anonymous-types.js';
 
@@ -287,6 +287,7 @@ function expressionType(node,params,tick,scope,isType) {
     case 'member': {
       const owner = read(node.target);
       if (owner?.startsWith('#anon<')) return anonymousField(owner,node.name);
+      if (owner?.startsWith('(')) return tupleField(owner,node.name)?.type;
       const field = isType?.lambdaMember?.(node,owner,scope,isType);
       if (field) return field;
       if (owner && node.name === 'Key' && simple(owner) === 'IGrouping') return typeArguments(owner)[0];

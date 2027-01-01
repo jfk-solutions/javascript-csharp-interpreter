@@ -43,6 +43,53 @@ test('the other branch supplies the natural conditional type before assignment',
   assert.equal(app.invoke('Run',true),'0/Child/base');
 });
 
+test('default and target-typed new use the typed arm before resolving overloads',t=>{
+  const app = new CSharpInterpreter().create(`
+    class Base {}
+    class Child : Base {}
+    class App {
+      int calls;
+      Base Other() { calls++; return new Child(); }
+      string P(Base x) => x == null ? "null" : "base";
+      string P(Child x) => "child";
+      string P(int n) => "int";
+      string P(int? n) => "nullable";
+      string Run(bool left) {
+        calls = 0;
+        return P(left ? default : Other()) + "/" + P(left ? new() : Other()) + "/" +
+          P(left ? 1 : default) + "/" + P(left ? default : (int?)2) + "/" + calls;
+      }
+    }`,'App');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Run',true),'null/base/int/nullable/0');
+  assert.equal(app.invoke('Run',false),'base/base/int/nullable/2');
+});
+
+test('both arms must convert to the chosen nullable parameter even if only one executes',t=>{
+  const app = new CSharpInterpreter().create(`
+    class App {
+      string P(int n) => "int";
+      string P(int? n) => "int?";
+      string P(uint n) => "uint";
+      string P(long n) => "long";
+      string P(long? n) => "long?";
+      string P(double n) => "double";
+      string P(object n) => "object";
+      string Run(bool left) =>
+        P(left ? null : 1) + "/" + P(left ? (int?)null : 2L) + "/" +
+        P(left ? (int?)1 : 2U) + "/" + P(left ? (int?)2 : 2.0);
+      string Box(bool left) {
+        object item = left ? (int?)2 : 2.0;
+        return item.GetType().Name;
+      }
+    }`,'App');
+  t.after(()=>app.dispose());
+  for (const left of [true,false])
+    assert.equal(app.invoke('Run',left),'int?/long?/long?/object');
+  assert.equal(app.invoke('Box',true),'Int32');
+  assert.equal(app.invoke('Box',false),'Double');
+});
+
 test('awaited conditions and arms keep numeric types without starting skipped tasks',async t=>{
   const app = await new CSharpInterpreter().createAsync(`
     using System.Threading.Tasks;

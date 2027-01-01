@@ -2,6 +2,7 @@ import {candidate,choose,valueType} from './bindings.js';
 import {collectionElementTypes} from './generics.js';
 import {simple,typeArguments} from './types.js';
 import {referenceArgument} from './references.js';
+import {numericArmFits,numericConditional} from './conditional-numeric.js';
 
 const hints = Symbol.for('csharp.hints');
 const placeholder = Symbol('argument type');
@@ -162,7 +163,7 @@ export function staticCandidate(p,template,owner,node,locals) {
 export function argumentTargets(p) {
   function plan(fn,nodes,locals,types,delegateType,levels) {
     const trees = !!p.expressionTree;
-    if (!nodes.some(node=>needsTarget(node,trees))) return;
+    if (!nodes.some(node=>node.kind==='conditional' || needsTarget(node,trees))) return;
     if (typeof fn==='string') {
       const owner = p.lookupType(fn,locals.owner);
       if (!owner) return;
@@ -172,7 +173,18 @@ export function argumentTargets(p) {
     const names = nodes.map(node=>node.argName);
     const later = [];
     return (index,values)=>{
-      if (!needsTarget(nodes[index],trees)) return;
+      const node = nodes[index];
+      let arms;
+      if (node.kind==='conditional') {
+        const left = p.staticHint(node.yes,locals), right = p.staticHint(node.no,locals);
+        // A default literal or implicit new() can be typed before choosing
+        // the method. Otherwise each overload would supply its own exact fit.
+        const implicit = n=>!n.name && (n.kind==='default' || n.kind==='new' && !n.anonymous);
+        if (implicit(node.yes) && right?.type) return right.type;
+        if (implicit(node.no) && left?.type) return left.type;
+        if (numericConditional(left,right)===null) arms = [left,right];
+      }
+      if (!arms && !needsTarget(node,trees)) return;
       const args = values.slice(0,index), metadata = index ? values[hints].slice(0,index) : [];
       Object.defineProperty(args,hints,{value:metadata});
       // The async evaluator holds reference locations separately until the
@@ -193,7 +205,14 @@ export function argumentTargets(p) {
         const options = [];
         for (const template of methods) {
           const match = resolve(p,template,owner,args,names,types,index);
-          if (match) options.push(match);
+          if (!match) continue;
+          if (arms) {
+            if (!arms.every(arm=>numericArmFits(arm,match.target))) continue;
+            // The planner fills holes with the formal type. Boxing is less
+            // specific than a shared nullable numeric conversion.
+            if (['object','dynamic'].includes(simple(match.target))) match.conversions[index].rank = 3;
+          }
+          options.push(match);
         }
         if (!options.length) continue;
         const first = options[0];

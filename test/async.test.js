@@ -2,6 +2,57 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('skipped task factories and configured awaits contribute types without reading their arguments',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Threading.Tasks;
+    class App {
+      int calls;
+      async Task<bool> Select(bool flag) { calls += 10; await Task.Yield(); return flag; }
+      double Data { get { calls++; return 3.0; } }
+      string Pick(int n) => "int";
+      string Pick(double n) => "double";
+      string Pick(long n) => "long";
+      double Sync(bool left) => (left ? 1 : Data) / 2;
+      public async Task<string> Run(bool left) {
+        calls = 0;
+        var a = await Select(left) ? 1 : await Task.FromResult(Data).ConfigureAwait(false);
+        var b = left ? await System.Threading.Tasks.Task.FromResult<long>(7) : 1;
+        var c = left ? 1 : await ValueTask.FromResult(Data).AsTask();
+        var d = left ? 1 : await Task.FromResult(Data).WaitAsync(TimeSpan.FromSeconds(1));
+        object box = left ? 1 : await Task.FromResult(Data);
+        return $"{Pick(a)}/{a / 2}/{Pick(b)}/{Pick(c)}/{Pick(d)}/{box.GetType().Name}/{calls}/{Sync(left)}";
+      }
+      public async Task<double> Skip() {
+        return (await Select(true) ? 1 : await Task.FromException<double>(new Exception("skip"))) / 2;
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run',true),'double/0.5/long/double/double/Double/10/0.5');
+  assert.equal(await instance.invoke('Run',false),'double/1.5/long/double/double/Double/14/1.5');
+  assert.equal(await instance.invoke('Skip'),0.5);
+});
+
+test('skipped tuple members infer the same type with or without an awaited element',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Threading.Tasks;
+    class App {
+      int calls;
+      double Sample() { calls++; return 3.0; }
+      public double Sync(bool flag) => (flag ? (Sample(), 2).Item1 : 1) / 2;
+      public async Task<double> Run(bool flag) =>
+        (flag ? (await Task.FromResult(Sample()), 2).Item1 : 1) / 2;
+      public int Count() => calls;
+    }`,'App');
+  t.after(()=>instance.dispose());
+  for (const flag of [false,true]) {
+    const expected = flag ? 1.5 : 0.5;
+    assert.equal(instance.invoke('Sync',flag),expected);
+    assert.equal(await instance.invoke('Run',flag),expected);
+    assert.equal(instance.invoke('Count'),flag ? 2 : 0);
+  }
+});
+
 test('switch jumps across awaited declarations share locals and bypass the destination guard',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Threading.Tasks;

@@ -12,12 +12,29 @@ for (const [type,methods] of Object.entries({
 
 export function stringResult(name) { return strings.get(name); }
 
+function taskFactory(target) {
+  if (target.name!=='Task' && target.name!=='ValueTask') return false;
+  if (target.kind==='name') return true;
+  const tasks = target.target;
+  return tasks?.kind==='member' && tasks.name==='Tasks' &&
+    tasks.target.kind==='member' && tasks.target.name==='Threading' &&
+    tasks.target.target.kind==='name' && tasks.target.target.name==='System';
+}
+
 // Infer from declarations only. Never fetch the value of a dotted path.
-export function lambdaClr({callee,args},read,receiverType) {
+export function lambdaClr({callee,args,types},read,receiverType) {
   if (callee.kind !== 'member') return;
   const {name,target} = callee;
   if (receiverType) {
     const type = simple(receiverType);
+    // Mirror the result hints exposed by the task adapter. In particular,
+    // a skipped await still contributes T to a conditional expression.
+    if ((type==='Task' || type==='ValueTask') &&
+        /^(?:System\.Threading\.Tasks\.)?(?:Value)?Task(?:<.+>)?$/.test(receiverType)) {
+      if (name==='ConfigureAwait' && args.length===1) return receiverType;
+      if (type==='Task' && name==='WaitAsync' && args.length>=1 && args.length<=2) return receiverType;
+      if (type==='ValueTask' && name==='AsTask' && !args.length) return receiverType.replace('ValueTask','Task');
+    }
     if (type === 'string' && stringResult(name)) return stringResult(name);
     const item = type === 'IGrouping' ? typeArguments(receiverType)[1]
       : type === 'string' ? 'char' : receiverType.endsWith('[]') ? receiverType.slice(0,-2)
@@ -48,6 +65,10 @@ export function lambdaClr({callee,args},read,receiverType) {
         return 'IEnumerable<'+item+'>';
     }
     return;
+  }
+  if (args.length===1 && ['FromResult','FromException','FromCanceled'].includes(name) && taskFactory(target)) {
+    const item = types?.[0] ?? (name==='FromResult' && read(args[0]));
+    if (item) return target.name+'<'+item+'>';
   }
   if (target.kind !== 'name' && !(target.kind === 'member' &&
       target.target.kind === 'name' && target.target.name === 'System')) return;
