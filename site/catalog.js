@@ -382,6 +382,17 @@ export const catalog = [
     ],
   },
   {
+    name:'System.Reflection.Emit',
+    description:'Build typed instruction streams and execute them in an interpreter with bounded steps. Each delegate call has its own stack and locals.',
+    types:[
+      type('DynamicMethod','Name ReturnType GetILGenerator CreateDelegate','Use Func or Action with matching parameters. The first successful binding seals the method.'),
+      type('ILGenerator','Emit DefineLabel MarkLabel DeclareLocal'),
+      type('LocalBuilder','LocalIndex LocalType IsPinned'),
+      type('OpCode','Name'),
+      type('OpCodes','Nop Ret Dup Pop Neg Not Ldnull Ldc_R8 Ldc_I4 Ldc_I4_S Ldc_I4_M1 Ldc_I4_0 Ldc_I4_1 Ldc_I4_2 Ldc_I4_3 Ldc_I4_4 Ldc_I4_5 Ldc_I4_6 Ldc_I4_7 Ldc_I4_8 Ldarg Ldarg_S Ldarg_0 Ldarg_1 Ldarg_2 Ldarg_3 Ldloc Ldloc_S Ldloc_0 Ldloc_1 Ldloc_2 Ldloc_3 Stloc Stloc_S Stloc_0 Stloc_1 Stloc_2 Stloc_3 Add Sub Mul Div Rem And Or Xor Shl Shr Add_Ovf Sub_Ovf Mul_Ovf Ceq Clt Cgt Br Brtrue Brfalse Beq Bne_Un Blt Bgt Ble Bge Br_S Brtrue_S Brfalse_S Beq_S Bne_Un_S Blt_S Bgt_S Ble_S Bge_S Call Callvirt')
+    ]
+  },
+  {
     name:'System.Reflection',
     builtin:true,
     description:'Inspect metadata from script declarations. Assembly loading and host member discovery are unavailable.',

@@ -287,6 +287,34 @@ An empty source still carries type information. For example, `(from n in Enumera
 
 Use `items.Take(1..^1)` to omit the first and last items or `items.ElementAt(^1)` to read the last item. `items.TryGetNonEnumeratedCount(out var count)` checks for a known length without running the query. A filtered sequence usually needs enumeration to count its matches.
 
+## Build a dynamic method
+
+Use `createAsync` with `System.Reflection.Emit`. An IL generator records instructions. The first successful `CreateDelegate` validates the stack, branches, return type and delegate signature, then seals the method. Calls run in a JavaScript CIL interpreter with fresh locals, a fresh stack and the enclosing session's step and depth limits.
+
+```cs
+using System;
+using System.Reflection.Emit;
+
+// Build a reusable function from four stack instructions.
+var method = new DynamicMethod("Add", typeof(int),
+    new[] { typeof(int), typeof(int) });
+var il = method.GetILGenerator();
+il.Emit(OpCodes.Ldarg_0);
+il.Emit(OpCodes.Ldarg_1);
+il.Emit(OpCodes.Add);
+il.Emit(OpCodes.Ret);
+
+var add = (Func<int,int,int>)method.CreateDelegate(
+    typeof(Func<int,int,int>));
+
+Console.WriteLine($"10 + 20 = {add(10, 20)}");
+Console.WriteLine($"-7 + 12 = {add(-7, 12)}");
+```
+
+The [CIL examples](test/parity/EmittedMethods.cs) cover integer arithmetic, checked overflow, comparisons, locals, loops, `call` and `callvirt`. Signatures support `int`, `double`, script reference types and `void` returns. Use matching `Func` or `Action` delegates. Method operands must be session-owned descriptors for supported public script methods or the approved double signatures of `Math.Sqrt` and `Math.Pow`. Script calls share static state with ordinary C# calls.
+
+The limits per method are 8,192 instructions, 4,096 labels, 256 locals and 256 evaluation stack slots. Assembly loading, type generation, by-reference operands, unsafe instructions and exception regions are unavailable.
+
 ## Inspect and run a typed lambda
 
 Use `createAsync` with `using System.Linq.Expressions;` to load expression tree support. You can inspect the nodes before executing the delegate.
@@ -961,7 +989,7 @@ The writable overlay accepts up to 1 MiB per file and 16 MiB across active write
 Marshaled layouts assume default packing of 8 bytes and ANSI characters. Explicit offsets may overlap for size and offset calculations. Script fields still store independent values, so writing one field does not reinterpret bits in another. Native memory operations are unavailable.
 
 - Signed and unsigned 64-bit integer operations use exact integer arithmetic. Values inside the JavaScript safe integer range use `number`. Wider integers use `bigint`, including in host callbacks and literal syntax nodes. Supply a `bigint` for wide inputs because rounding that has already occurred in a JavaScript number cannot be undone. Native `JSON.stringify` requires a replacer for `bigint`. The interpreter's JSON module can write these values directly. Binary floating-point arithmetic uses JavaScript numbers.
-- The declared receiver type selects hidden methods and virtual calls follow overrides. Type checks, generic binding and overload resolution remain incomplete. `GetMethods` and `GetMethod` expose script metadata for inspection. Reflection cannot invoke methods or inspect arbitrary host objects.
+- The declared receiver type selects hidden methods and virtual calls follow overrides. Type checks, generic binding and overload resolution remain incomplete. `GetMethods` and `GetMethod` expose script metadata for inspection. Selected public signatures are available to expression trees and CIL. Arbitrary host inspection and `MethodInfo.Invoke` are unavailable.
 - Managed `stackalloc` supports explicit `Span<T>` and `ReadOnlySpan<T>` targets with primitive elements. Lifetime analysis is incomplete. Unsafe pointer operations are rejected at execution.
 - LINQ transformations and iterator methods defer work until enumeration. Sorting and grouping buffer input. Each enumeration of a script iterator gets its own parameters, including async iterators. Captured variables and the receiver remain shared. `Task.Run` schedules cooperative work on the JavaScript event loop. There is no native thread pool.
 - Regex supports named captures and replacement strings such as `${name}`. Lookarounds, balancing groups and pattern backreferences are unavailable.

@@ -22,7 +22,7 @@ const BindingFlags = Object.freeze({
   Default:0, IgnoreCase:1, DeclaredOnly:2, Instance:4, Static:8, Public:16, NonPublic:32, FlattenHierarchy:64
 });
 const systemNames = new Set([...Object.keys(TypeCode),...aliases.values(),...exceptionNames,
-  'Type','TypeCode','Enum','Array','ValueType','TimeSpan','Guid','Math','Console']);
+  'Type','TypeCode','Enum','Array','ValueType','TimeSpan','Guid','Math','Console','Action']);
 const read = value => ({get:()=>value});
 
 const longMin = -(1n << 63n);
@@ -134,7 +134,7 @@ export function metadata(context = {}) {
   });
   const assemblies = assemblyMetadata(context,codes);
   const {Assembly} = assemblies;
-  const Reflection = Object.freeze({BindingFlags,MethodBase,Assembly});
+  const Reflection = Object.freeze({BindingFlags,MethodBase,Assembly,...(context.emitNamespace && {Emit:context.emitNamespace})});
 
   function invalid(message) {
     throw new Thrown({Name:'ArgumentException',Message:message});
@@ -446,7 +446,7 @@ export function metadata(context = {}) {
         if (args.length) invalid('Expected no arguments to GetConstructors');
         return methods.constructors(cls);
       },
-      GetMethod:(...args)=>methods.single(cls,...args),
+      GetMethod:(...args)=>fullname==='System.Math' && !cls ? methods.mathMethod(descriptor,...args) : methods.single(cls,...args),
       GetMethods:flags=>methods.all(cls,flags),
       GetField:(name,flags)=>single(cls,false,name,flags),
       GetFields:flags=>members(cls,false,flags),
@@ -538,6 +538,7 @@ export function metadata(context = {}) {
   }
 
   return {globals:{Type,TypeCode,Enum,Reflection,BindingFlags,MethodBase,Assembly},member,describe,registerTypes,registerEnum,formatEnum,
+    methodBinding:methods.methodBinding,assignable,
     isScriptMember:value=>scriptMembers.has(value),
     constructorInfo:methods.constructorInfo,
     descriptorType:value=>declarations.get(value) ?? sourceNames.get(value)};

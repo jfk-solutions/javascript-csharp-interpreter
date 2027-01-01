@@ -13,6 +13,7 @@ const loaders = new Map([
   ['System.Security.Authentication', async () => (await import('./authentication.js')).authentication],
   ['System.Net.Security', async () => (await import('./authentication.js')).networkSecurity],
   ['System.Security.Cryptography.X509Certificates', async () => (await import('./certificates.js')).certificates],
+  ['System.Reflection.Emit', async () => (await import('./emit.js')).emit],
   ['System.IO.Compression', async () => (await import('./compression/zip.js')).compression],
   ['System.IO', async () => (await import('./io-errors.js')).ioErrors],
   ['System.Net.NetworkInformation', async () => (await import('./network-information.js')).networkInformation],
@@ -73,9 +74,12 @@ export function library(context, extra) {
   const modules = [], converters = [], indexers = [], members = [];
   const namespacePaths = new Map();
   const collectionTargets = new Set();
+  if (extra?.some(([name])=>name==='System.Reflection.Emit')) context.emitNamespace = Object.create(null);
   const reflection = metadata(context);
   context.descriptorType = reflection.descriptorType;
   context.constructorInfo = reflection.constructorInfo;
+  context.methodBinding = reflection.methodBinding;
+  context.assignable = reflection.assignable;
   context.isScriptMember = reflection.isScriptMember;
   context.describe = reflection.describe;
   context.registerEnum = reflection.registerEnum;

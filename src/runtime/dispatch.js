@@ -89,7 +89,7 @@ export function dispatchTable(p,lookupType) {
     }
     return {owner,member};
   }
-  function selectMethod(info,levels,args,names,types) {
+  function selectMethod(info,levels,args,names,types,virtual=true) {
     for (const {owner,methods} of levels) {
       const options = [];
       for (const template of methods) {
@@ -102,7 +102,7 @@ export function dispatchTable(p,lookupType) {
       }
       if (!options.length) continue;
       const selected = choose(options,methods[0].name);
-      const target = implementation(info,owner,selected.template,'methods');
+      const target = virtual ? implementation(info,owner,selected.template,'methods') : {owner,member:selected.template};
       selected.owner = target.owner;
       if (target.member!==selected.template) {
         const contract = selected.method;

@@ -167,8 +167,14 @@ export function expressionCalls(api) {
       node=>{ info(node); return node; });
   }
   function Call(source,name,typeArguments,...rest) {
+    const binding = runtime.methodBinding?.(source);
+    if (binding) return bind({...binding,staticObject:runtime.staticObject,invokeBound:runtime.invokeBound},
+      null,argumentsOf(Array.prototype.slice.call(arguments,1)));
     if (methods.has(source))
       return bind(methods.get(source),null,argumentsOf(Array.prototype.slice.call(arguments,1)));
+    const instanceBinding = runtime.methodBinding?.(name);
+    if (instanceBinding) return bind({...instanceBinding,staticObject:runtime.staticObject,invokeBound:runtime.invokeBound},
+      source,argumentsOf(Array.prototype.slice.call(arguments,2)));
     if (methods.has(name))
       return bind(methods.get(name),source,argumentsOf(Array.prototype.slice.call(arguments,2)));
     if (typeof name !== 'string' || !name || blocked.has(name)) throw error('Expected a method name');

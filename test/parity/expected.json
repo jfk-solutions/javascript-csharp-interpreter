@@ -1,4 +1,19 @@
 {
+  "EmittedMethods": {
+    "Add": "30",
+    "CheckedAdd": "throws OverflowException",
+    "Compare": "1",
+    "Direct": "1",
+    "Divide": "-5",
+    "DivideZero": "throws DivideByZeroException",
+    "Loop": "55/6/0",
+    "Product": "2147483645",
+    "Root": "12",
+    "State": "29",
+    "TreeRoot": "9",
+    "Virtual": "2",
+    "Wrap": "-2147483648"
+  },
   "UnionCases": {
     "ArrayCases": "int:1/long:2/ok/empty",
     "ArrayRelations": "True",

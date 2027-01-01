@@ -1,8 +1,10 @@
+import { math } from './system/math.js';
 import { Thrown } from '../runtime/errors.js';
 
 export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flags,invalid}) {
   const kind = new WeakMap(), references = new WeakMap(), cache = new WeakMap();
   const constructors = new WeakMap(), constructorData = new WeakMap();
+  const bindings = new WeakMap(), builtins = new Map();
   function snapshot(items,type) {
     const result = items.map(item=>{ tick(); return item; });
     Object.defineProperty(result,Symbol.for('csharp.arrayType'),{value:type+'[]'});
@@ -73,6 +75,9 @@ export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flag
       GetParameters:()=>snapshot(parameters,'System.Reflection.ParameterInfo')
     });
     kind.set(info,isConstructor ? 'System.Reflection.ConstructorInfo' : 'System.Reflection.MethodInfo');
+    if (!isConstructor && visibility.IsPublic && !info.ContainsGenericParameters && !method.refReturn &&
+        !method.parameters.some(p=>['ref','out','in'].includes(p.modifier)) && method.body)
+      bindings.set(info,{Method:info,owner:cls,method,types:[],parameters:parameters.map(p=>p.ParameterType)});
     const entry = {info,parameters,generic};
     entries.set(method,entry);
     return entry;
@@ -180,7 +185,25 @@ export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flag
       throw new Thrown({Name:'AmbiguousMatchException',Message:'Multiple methods match the requested signature'});
     return matches[0] ?? null;
   }
+  function mathMethod(owner,name,types) {
+    const arity = name==='Sqrt' ? 1 : name==='Pow' ? 2 : 0;
+    if (!arity) return null;
+    const result = describe('double');
+    if (types!==undefined && (!Array.isArray(types) || types.length!==arity ||
+        parameterTypes(types).some(t=>t!==result))) return null;
+    if (builtins.has(name)) return builtins.get(name);
+    const parameters = Array(arity).fill(result);
+    const entries = parameters.map((ParameterType,Position)=>Object.freeze({ParameterType,Position}));
+    const Method = Object.freeze({Name:name,DeclaringType:owner,ReflectedType:owner,IsStatic:true,
+      IsPublic:true,IsVirtual:false,ReturnType:result,ContainsGenericParameters:false,IsGenericMethod:false,
+      GetParameters:()=>snapshot(entries,'System.Reflection.ParameterInfo'),GetGenericArguments:()=>[]});
+    kind.set(Method,'System.Reflection.MethodInfo');
+    bindings.set(Method,{Method,parameters,types:[],native:()=>math[name]});
+    builtins.set(name,Method);
+    return Method;
+  }
   return {kind,snapshot,byRef,single,all:(cls,mask)=>snapshot(collect(cls,mask),'System.Reflection.MethodInfo'),
+    mathMethod,methodBinding:info=>bindings.get(info),
     findConstructor,constructorInfo:info=>constructorData.get(info),
     constructors:cls=>snapshot(publicConstructors(cls),'System.Reflection.ConstructorInfo')};
 }

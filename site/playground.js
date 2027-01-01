@@ -625,6 +625,39 @@ Console.WriteLine($"Echo       {Encoding.UTF8.GetString(buffer.Array, 0, echo.Co
 await socket.ReceiveAsync(buffer, token);
 await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", token);
 Console.WriteLine($"{socket.State} · {socket.CloseStatusDescription}");`
+  },
+  {
+    title: 'CIL · build and run a dynamic method',
+    file: 'Emit.cs',
+    source: `using System;
+using System.Reflection.Emit;
+
+// Build a reusable function from four stack instructions.
+var method = new DynamicMethod("Add", typeof(int),
+    new[] { typeof(int), typeof(int) });
+var il = method.GetILGenerator();
+il.Emit(OpCodes.Ldarg_0);
+il.Emit(OpCodes.Ldarg_1);
+il.Emit(OpCodes.Add);
+il.Emit(OpCodes.Ret);
+
+var add = (Func<int,int,int>)method.CreateDelegate(
+    typeof(Func<int,int,int>));
+
+Console.WriteLine($"10 + 20 = {add(10, 20)}");
+Console.WriteLine($"-7 + 12 = {add(-7, 12)}");
+
+// Call a CLR method from a second instruction stream.
+var root = new DynamicMethod("Root", typeof(double),
+    new[] { typeof(double) });
+var gen = root.GetILGenerator();
+gen.Emit(OpCodes.Ldarg_0);
+gen.Emit(OpCodes.Call, typeof(Math).GetMethod("Sqrt",
+    new[] { typeof(double) })!);
+gen.Emit(OpCodes.Ret);
+var sqrt = (Func<double,double>)root.CreateDelegate(
+    typeof(Func<double,double>));
+Console.WriteLine($"sqrt(144) = {sqrt(144)}");`
   }
 ];
 

@@ -240,12 +240,13 @@ export function createSession(unit,options,extra,perEntry=true) {
     } : undefined,
     tag:(value,...types)=>runtimeTypes.set(value,types),
     expressionContext:()=>p,
-    invokeBound(receiver,owner,method,args,types) {
+    invokeBound(receiver,owner,method,args,types,virtual=true) {
       const info = objects.get(receiver);
       if (!info || !!info.static !== !!method.static) throw new TypeError('Invalid bound method receiver');
-      // The tree has selected an overload already. Only resolve its virtual slot.
+      // Expression trees and CIL select the overload ahead of time. A CIL
+      // call can explicitly target the base implementation of a virtual slot.
       return withEntry(info.entry ?? currentEntry,()=>run(()=>{
-        const selected = dispatch.selectMethod(info,[{owner,methods:[method]}],args,[],types);
+        const selected = dispatch.selectMethod(info,[{owner,methods:[method]}],args,[],types,virtual);
         return execute(receiver,selected,{});
       }));
     },
