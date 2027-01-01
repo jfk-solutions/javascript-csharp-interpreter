@@ -40,6 +40,12 @@
         <div class="pane console">
           <div class="tools"><span class="file"><i data-icon="terminal"></i> Output</span><span id="status">Loading editor…</span></div>
           <pre id="output" aria-live="polite"></pre>
+          <form id="console-input" hidden autocomplete="off">
+            <label for="console-line" aria-label="Console input">›</label>
+            <input id="console-line" type="text" aria-label="Console input" maxlength="32768" placeholder="Enter a line" spellcheck="false">
+            <button type="submit">Send</button>
+            <button type="button" id="console-eof" title="End input" aria-label="End input">EOF</button>
+          </form>
         </div>
       </div>
       <div class="under"><span><i data-icon="lock"></i> Runs locally in a Web Worker</span><span>5 s timeout · 100,000 steps</span></div>

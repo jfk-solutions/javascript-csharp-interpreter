@@ -751,6 +751,21 @@ byte[] fromStream = algorithm.ComputeHash(stream);
 Console.WriteLine(Convert.ToHexString(digest));
 Console.WriteLine($"Bytes read    {stream.Position}");
 Console.WriteLine($"Same digest   {Convert.ToHexString(fromStream) == Convert.ToHexString(digest)}");`
+  },
+  {
+    title: 'Interactive console',
+    file: 'Greeting.cs',
+    source: `using System;
+
+Console.Write("What is your name? ");
+string? name = Console.ReadLine();
+
+if (name == null)
+    Console.WriteLine("End of input. Goodbye!");
+else if (name == "")
+    Console.WriteLine("Hello, guest!");
+else
+    Console.WriteLine($"Hello, {name}!");`
   }
 ];
 
@@ -811,6 +826,7 @@ export async function initPlayground() {
   const selector = byId('example'), editorHost = byId('editor');
   const output = byId('output'), status = byId('status'), filename = byId('filename');
   const runButton = byId('run'), stopButton = byId('stop');
+  const input = byId('console-input'), line = byId('console-line'), eof = byId('console-eof');
   const reset = byId('reset'), copy = byId('copy');
   const files = byId('source-files');
   const drafts = examples.map(sample => ({
@@ -818,6 +834,7 @@ export async function initPlayground() {
     selected:0
   }));
   let current = 0, active, worker, timeout, feedback;
+  let replyPort, previousFocus, deadline, remaining;
 
   function state(kind,label) {
     status.dataset.state = kind;
@@ -865,11 +882,22 @@ export async function initPlayground() {
   function text(file) {
     return file.model?.getValue() ?? file.source;
   }
+  function closeInput() {
+    if (!replyPort) return;
+    const restore = input.contains(document.activeElement);
+    replyPort.close();
+    replyPort = undefined;
+    input.hidden = true;
+    line.value = '';
+    if (restore) previousFocus?.focus({preventScroll:true});
+    previousFocus = undefined;
+  }
   function finish(kind,label) {
     clearTimeout(timeout);
     worker?.terminate();
     worker = undefined;
     state(kind,label);
+    closeInput();
   }
   function report(message,offset,path,location) {
     const index = drafts[current].files.findIndex(file=>file.path === path);
@@ -893,6 +921,23 @@ export async function initPlayground() {
     output.append((output.textContent ? '\n' : '') + message);
     finish('error','Error');
   }
+  const timeoutMessage = 'Execution stopped after 5 seconds.';
+  function resume(milliseconds) {
+    deadline = performance.now() + milliseconds;
+    timeout = setTimeout(()=>report(timeoutMessage),milliseconds);
+  }
+  function answer(value) {
+    if (!replyPort) return;
+    replyPort.postMessage(value);
+    closeInput();
+    state('running','Running…');
+    resume(remaining);
+  }
+  input.addEventListener('submit',event=>{
+    event.preventDefault();
+    answer(line.value);
+  });
+  eof.addEventListener('click',()=>answer(null));
   function run() {
     if (worker) return;
     clearMarkers();
@@ -901,11 +946,25 @@ export async function initPlayground() {
     try {
       const job = new Worker(new URL('./runner.worker.js',import.meta.url),{type:'module'});
       worker = job;
-      job.onmessage = ({data}) => {
-        if (worker !== job) return;
+      job.onmessage = ({data,ports}) => {
+        if (worker !== job) {
+          ports[0]?.close();
+          return;
+        }
         if (data.kind === 'output') {
           output.append(data.text);
           output.scrollTop = output.scrollHeight;
+        } else if (data.kind === 'input') {
+          clearTimeout(timeout);
+          replyPort = ports[0];
+          // Only the time spent waiting for a person is outside the budget.
+          remaining = deadline - performance.now();
+          if (remaining <= 0) return report(timeoutMessage);
+          previousFocus = document.activeElement;
+          input.hidden = false;
+          state('running','Waiting for input…');
+          output.scrollTop = output.scrollHeight;
+          line.focus();
         } else if (data.kind === 'done') {
           if (!output.textContent) output.textContent = 'No console output.';
           finish('success','Completed in ' + data.ms + ' ms');
@@ -914,7 +973,7 @@ export async function initPlayground() {
       job.onerror = event => {
         if (worker === job) report(event.message || 'The execution worker failed to load.');
       };
-      timeout = setTimeout(()=>report('Execution stopped after 5 seconds.'),5000);
+      resume(5000);
       const sources = drafts[current].files;
       job.postMessage(sources.length === 1 ? text(sources[0]) :
         sources.map(file=>({path:file.path,source:text(file)})));

@@ -34,7 +34,7 @@ function entryPoint(source) {
 
 self.onmessage = async ({data:source}) => {
   const start = performance.now();
-  let instance, buffer = '', count = 0, timer;
+  let instance, buffer = '', count = 0, timer, inputTime = 0;
   function flush() {
     clearTimeout(timer);
     timer = undefined;
@@ -48,9 +48,33 @@ self.onmessage = async ({data:source}) => {
     if (buffer.length >= 1024) flush();
     else timer ??= setTimeout(flush,30);
   }
+  async function readLine(signal) {
+    // Send the prompt before waiting. A dedicated reply port keeps input
+    // separate from the worker's source-code message.
+    signal.throwIfAborted();
+    flush();
+    const {port1,port2} = new MessageChannel();
+    const waiting = performance.now();
+    let abort;
+    try {
+      const line = await new Promise((resolve,reject)=>{
+        abort = ()=>reject(signal.reason);
+        signal.addEventListener('abort',abort,{once:true});
+        port1.onmessage = event=>resolve(event.data);
+        self.postMessage({kind:'input'},[port2]);
+      });
+      write((line ?? '')+'\n');
+      return line;
+    } finally {
+      inputTime += performance.now()-waiting;
+      signal.removeEventListener('abort',abort);
+      port1.close();
+    }
+  }
   try {
     const {className,name,args} = entryPoint(source);
-    const engine = new CSharpInterpreter({write, diagnostics:true, cooperativeSleep:true, globals:{args:[]},
+    const engine = new CSharpInterpreter({providers:{console:{write,readLine}},
+      diagnostics:true, cooperativeSleep:true, globals:{args:[]},
       // Each run gets an empty, disposable in-memory tree. No browser storage.
       virtualFiles:[],virtualWritable:true,
       virtualHttpListener(endpoint) {
@@ -62,7 +86,7 @@ self.onmessage = async ({data:source}) => {
     if (['string','number','boolean'].includes(typeof result))
       write((count ? '\n' : '') + 'Returned ' + String(result) + '\n');
     flush();
-    self.postMessage({kind:'done',ms:Math.max(1,Math.round(performance.now()-start))});
+    self.postMessage({kind:'done',ms:Math.max(1,Math.round(performance.now()-start-inputTime))});
   } catch (error) {
     flush();
     const message = (error instanceof Error ? error.message : 'Execution failed').slice(0,1024);
