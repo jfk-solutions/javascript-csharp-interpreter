@@ -19,7 +19,7 @@
       <div class="intro">
         <div class="label"><span class="live"></span> JavaScript interpreter</div>
         <h1>Run C# in<br>your browser<span>.</span></h1>
-        <p>Execute modern C# directly in JavaScript. No .NET installation, build step or server required.</p>
+        <p>Execute modern C# directly in JavaScript. No .NET installation, build step or server required. <a href="#engine">How it works ↓</a></p>
         <div class="buttons"><a class="primary" href="#playground"><i data-icon="play"></i> Try playground</a><a class="secondary" href="https://github.com/jfk-solutions/javascript-csharp-interpreter#readme"><i data-icon="book"></i> Read docs</a></div>
       </div>
       <div class="art"><canvas aria-hidden="true"></canvas><button id="motion" aria-label="Pause animation" title="Pause animation"><i data-icon="pause"></i></button></div>
@@ -44,8 +44,31 @@
       </div>
       <div class="under"><span><i data-icon="lock"></i> Runs locally in a Web Worker</span><span>5 s timeout · 100,000 steps</span></div>
     </section>
+    <section class="wrap block" id="engine">
+      <div class="label">01 / Under the hood</div>
+      <h2>How C# runs here<span>.</span></h2>
+      <p>JavaScript parses your C# into a syntax tree and executes it directly. The playground runs that interpreter in a Web Worker so you can stop a script while it runs.</p>
+      <div class="engine">
+        <article>
+          <h3>C# source</h3>
+          <p>The interpreter resolves names, picks overloads and calls methods. A LINQ query with <code>let</code> and <code>where</code> uses our JavaScript implementation of the .NET libraries.</p>
+          <a href="#playground" data-sample="Restock.cs">Try a LINQ query ↑</a>
+        </article>
+        <article>
+          <h3>Expression trees</h3>
+          <p>Assign a lambda to <code>Expression&lt;TDelegate&gt;</code> to inspect or rewrite its structure. <code>Compile()</code> returns a delegate that evaluates the tree when you call it.</p>
+          <a href="#playground" data-sample="Formula.cs">Inspect a formula ↑</a>
+        </article>
+        <article>
+          <h3>Dynamic methods</h3>
+          <p>You can also emit Common Intermediate Language (CIL) instructions. <code>CreateDelegate()</code> checks the stack and branches. A JavaScript interpreter then runs the instructions on each call.</p>
+          <a href="#playground" data-sample="Emit.cs">Build an adder in CIL ↑</a>
+        </article>
+      </div>
+      <p class="note">Only selected <a href="#runtime">.NET APIs and CIL instructions</a> are available. The engine can’t load .NET DLLs, JIT-compile native code or dereference raw pointers. File and network access depends on what the host provides.</p>
+    </section>
     <section class="wrap block" id="coverage">
-      <div class="label">01 / Coverage</div>
+      <div class="label">02 / Coverage</div>
       <h2>What the tests cover<span>.</span></h2>
       <p>Each build tests parsing, execution and JavaScript integration. We compare arithmetic, conversions, generic constraints, struct copies and extension members with results from the same C# code compiled under .NET 11.</p>
       <div class="charts">
@@ -63,14 +86,14 @@
       <p class="note">Counts reflect the built-in tests. They do not measure the percentage of C# or .NET supported. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/tree/main/test">Browse tests ↗</a> · <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/tree/main/test/parity">Compare .NET results ↗</a></p>
     </section>
     <section class="wrap block" id="runtime">
-      <div class="label">02 / CLR support</div>
+      <div class="label">03 / CLR support</div>
       <h2>Explore the runtime<span>.</span></h2>
       <p>The interpreter implements a subset of .NET in JavaScript. Core types ship with the engine. With <code>createAsync()</code>, a <code>using</code> directive can load an optional namespace.</p>
       <div class="search"><i data-icon="search"></i><input id="filter" type="search" aria-label="Search the runtime" placeholder="Search namespaces, types or members…"><span id="count" aria-live="polite"></span></div>
       <div id="catalog"></div>
     </section>
     <section class="wrap block" id="embed">
-      <div class="label">03 / Integration</div>
+      <div class="label">04 / Integration</div>
       <h2>Bring your own objects<span>.</span></h2>
       <p>Expose a meter through <code>globals</code> and register a factory in <code>classes</code>. C# can then read the meter, construct a scale and write the result back to JavaScript.</p>
       <div class="snippet"><div class="tools"><span class="file"><b>JS</b> host.mjs</span><button id="copy-host"><i data-icon="copy"></i><span>Copy</span></button></div>

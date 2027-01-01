@@ -1,3 +1,5 @@
+import {opcodes} from '../src/cil/instructions.js';
+
 // Each member name covers the implemented overloads of that member.
 const type = (name, members, note = '') => ({name, members:members ? members.split(' ') : [], note});
 
@@ -389,7 +391,7 @@ export const catalog = [
       type('ILGenerator','Emit DefineLabel MarkLabel DeclareLocal'),
       type('LocalBuilder','LocalIndex LocalType IsPinned'),
       type('OpCode','Name'),
-      type('OpCodes','Nop Ret Dup Pop Neg Not Ldnull Ldc_R8 Ldc_I4 Ldc_I4_S Ldc_I4_M1 Ldc_I4_0 Ldc_I4_1 Ldc_I4_2 Ldc_I4_3 Ldc_I4_4 Ldc_I4_5 Ldc_I4_6 Ldc_I4_7 Ldc_I4_8 Ldarg Ldarg_S Ldarg_0 Ldarg_1 Ldarg_2 Ldarg_3 Ldloc Ldloc_S Ldloc_0 Ldloc_1 Ldloc_2 Ldloc_3 Stloc Stloc_S Stloc_0 Stloc_1 Stloc_2 Stloc_3 Add Sub Mul Div Rem And Or Xor Shl Shr Add_Ovf Sub_Ovf Mul_Ovf Ceq Clt Cgt Br Brtrue Brfalse Beq Bne_Un Blt Bgt Ble Bge Br_S Brtrue_S Brfalse_S Beq_S Bne_Un_S Blt_S Bgt_S Ble_S Bge_S Call Callvirt')
+      type('OpCodes',opcodes.join(' '))
     ]
   },
   {
@@ -480,7 +482,8 @@ export const catalog = [
     name:'System.Net.NetworkInformation',
     description:'Inspect a snapshot supplied by the host through networkInterfaces. The interpreter cannot discover devices.',
     types:[
-      type('Ping','Send Dispose','Synchronous replies from virtualPing. No DNS or network access.'),
+      type('Ping','Send SendPingAsync Dispose','Replies come from virtualPing. No DNS or network access.'),
+      type('PingOptions','Ttl DontFragment','Recorded preferences only. No network hops or packet fragmentation.'),
       type('PingReply','Status Address RoundtripTime Buffer Options'),
       type('IPStatus','Success TimedOut DestinationNetworkUnreachable DestinationHostUnreachable DestinationProtocolUnreachable DestinationProhibited DestinationPortUnreachable NoResources BadOption HardwareError PacketTooBig BadRoute TtlExpired TtlReassemblyTimeExceeded ParameterProblem SourceQuench BadDestination DestinationUnreachable TimeExceeded BadHeader UnrecognizedNextHeader IcmpError DestinationScopeMismatch Unknown'),
       type('IPGlobalProperties','GetIPGlobalProperties GetActiveTcpListeners','Returns virtualTcpListeners supplied by the host.'),

@@ -909,6 +909,14 @@ export async function initPlayground() {
     if (!output.textContent) output.textContent = 'Execution stopped.';
   });
   selector.addEventListener('change',()=>show(Number(selector.value)));
+  for (const link of document.querySelectorAll('#engine [data-sample]')) {
+    const index = examples.findIndex(sample => sample.file === link.dataset.sample);
+    link.addEventListener('click', event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      selector.value = String(index);
+      show(index);
+    });
+  }
   reset.addEventListener('click',() => {
     finish('ready','Ready');
     editor.setModel(null);
