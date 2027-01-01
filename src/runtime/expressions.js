@@ -14,6 +14,8 @@ import {fit64} from '../integer.js';
 import {liftedOperators,requireValue} from './lifted.js';
 import {managedSpan,spanAccess,stackElement,inlineSpan} from './spans.js';
 import {decimal,isDecimal,decimalParts,makeDecimal} from '../decimal.js';
+import {conditionalTargets} from './conditional-targets.js';
+import {delegateSignature} from './generics.js';
 
 import {fromEnd,range,makeIndex,makeRange,startIndex} from './range.js';
 const skipped = Symbol('null chain');
@@ -64,6 +66,18 @@ function offset(key,length) {
 
 export function expressions(p) {
   let managedLayout;
+  let nameofTargets;
+  function shadowsNameof(call,locals) {
+    // A local masks the contextual operator. A member must be invocable.
+    // Inspect declarations only: the operator must never evaluate its operand
+    // or execute a property getter simply to find out whether it is a delegate.
+    nameofTargets ??= conditionalTargets(p,(slot,owner,local)=>{
+      if (local) return true;
+      const type = p.expand(slot.type,owner);
+      return type === 'dynamic' || delegateSignature(type,p.lookupType,owner);
+    });
+    return nameofTargets(call,locals);
+  }
   const evaluate = p.diagnostics ? located(evaluateNode) : evaluateNode;
   const {tick,reference,scope,construct,convert,isType,declare,member,format,defaultValue} = p;
   const rowTypes = new WeakMap();
@@ -73,8 +87,18 @@ export function expressions(p) {
 
   function stored(node,locals,expectedType,hint = {}) {
     const value = evaluate(node,locals,expectedType,hint);
+    return storedValue(value,expectedType,hint);
+  }
+
+  function storedValue(value,expectedType,hint) {
     const apply = p.userConversion?.(value,expectedType,'implicit',false,hint.type);
-    return apply ? apply() : p.copyValue(value,hint.type);
+    if (!apply) return p.copyValue(value,hint.type);
+    const result = apply();
+    hint.type = expectedType;
+    delete hint.boxedType;
+    delete hint.receiverRef;
+    delete hint.constant;
+    return result;
   }
 
   // Nullable values cross the host boundary as T or null. Use the declared
@@ -360,12 +384,15 @@ export function expressions(p) {
       if (item.kind === 'unary' && item.op === '..') {
         const hint = {};
         const src = evaluate(item.arg,locals,undefined,hint);
+        // Convert each source element before advancing the iterator. This
+        // keeps user conversion side effects in order, even after an await.
         const inline = p.inlineAccess(src);
         if (inline) {
           for (let i=0;i<inline.length;i++) {
             tick();
             const slot = inline.at(i);
-            yield [p.copyValue(slot.get(),inline.element),{type:inline.element,boxedType:slot.boxedType}];
+            const entry = {type:inline.element,boxedType:slot.boxedType};
+            yield [storedValue(slot.get(),elementType,entry),entry];
           }
           continue;
         }
@@ -373,8 +400,9 @@ export function expressions(p) {
         const cursor = {};
         for (const value of p.iterable(src,cursor)) {
           tick();
-          yield [src instanceof Map ? {Key:value[0],Value:value[1]} : p.copyValue(value,type),
-            {type,boxedType:cursor.boxedType}];
+          const entry = {type,boxedType:cursor.boxedType};
+          const item = src instanceof Map ? {Key:value[0],Value:value[1]} : value;
+          yield [storedValue(item,elementType,entry),entry];
         }
       } else {
         const hint = {};
@@ -418,6 +446,8 @@ export function expressions(p) {
     // expression helpers, but still pass through diagnostics and tick().
     switch (node.kind) {
       case 'literal':
+        if (node.nameofCall && shadowsNameof(node.nameofCall,locals))
+          return evaluateOperation(node.nameofCall,locals,expectedType,context);
         context.constant = node.constant ?? true;
         if (node.lambda) context.lambda = node.lambda;
         context.boxedType = node.boxedType;

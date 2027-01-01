@@ -14,7 +14,9 @@ export function erasable(method) {
 // Conditional calls disappear before evaluating even the receiver. Resolve
 // method groups from declarations and local cell metadata only. In particular,
 // never obtain a bound method via member(), reference() or staticObject().
-export function conditionalTargets(p) {
+// A caller resolving a contextual invocation may also accept a delegate
+// field or local. Omission checks continue to see method groups only.
+export function conditionalTargets(p,includeValue) {
   const optional = new WeakMap();
   function partials(type,name) {
     if (!type.partial) return;
@@ -47,8 +49,12 @@ export function conditionalTargets(p) {
     for (let depth=0;type;type=base(type)) {
       if (++depth>64) throw new RangeError('Conditional method inheritance limit');
       p.tick();
-      if (type.fields.some(f=>f.name===name && !f.explicitInterface &&
-          (mode===undefined || !!f.static===mode))) return groups.length ? groups : null;
+      const field = type.fields.find(f=>f.name===name && !f.explicitInterface &&
+          (mode===undefined || !!f.static===mode));
+      if (field) {
+        if (!groups.length && includeValue?.(field,field.lexical ?? type)) groups.push({owner:type,field});
+        return groups.length ? groups : null;
+      }
       const instance = mode===true ? undefined : p.methodsFor(type,name,false);
       const statics = mode===false ? undefined : p.methodsFor(type,name,true);
       const omitted = partials(type,name)?.filter(m=>mode===undefined || !!m.static===mode);
@@ -80,7 +86,8 @@ export function conditionalTargets(p) {
     const owner = locals.owner ?? declaring;
     if (callee.kind==='name') {
       const slot = local(locals,name);
-      if (slot) return slot.localMethod ? [{owner,methods:[slot.localMethod]}] : undefined;
+      if (slot?.localMethod) return [{owner,methods:[slot.localMethod]}];
+      if (slot) return includeValue?.(slot,owner,true) ? [{owner,slot}] : undefined;
       for (let type=declaring;type;type=type.enclosing) {
         const groups = levels(type,name,type===declaring ? undefined : true);
         if (!groups) return;

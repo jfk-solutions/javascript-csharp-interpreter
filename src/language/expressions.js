@@ -461,8 +461,10 @@ export function expressions(p) {
       return {kind:t, name};
     }
     if (t === 'nameof' && peek(1) === '(') {
+      const start = p.callerLocation && mark();
       next();
       expect('(');
+      const operand = mark();
       const unbound = attempt(() => {
         const name = type({unbound:true});
         if (!take(')')) return null;
@@ -474,10 +476,21 @@ export function expressions(p) {
         }
         return name.slice(start,end);
       });
-      if (unbound) return literal(unbound);
-      const values = list(')',argument);
-      if (values.length === 1 && values[0].name) return literal(values[0].name);
-      return {kind:'call',callee:{kind:'name',name:t},args:values};
+      // The public AST and attribute readers use the compile-time name.
+      // Runtime binding can instead find a callable named nameof. Preserve
+      // the argument syntax when it is also a valid invocation operand.
+      if (unbound && !p.retainTupleNames) return literal(unbound);
+      const end = unbound && mark();
+      if (unbound) reset(operand);
+      const values = unbound ? attempt(() => list(')',argument)) : list(')',argument);
+      if (!values) {
+        reset(end);
+        return literal(unbound);
+      }
+      const call = callSite({kind:'call',callee:{kind:'name',name:t},args:values},start);
+      const name = unbound || values[0]?.name;
+      if (values.length !== 1 || !name || values[0].argName || values[0].modifier) return call;
+      return p.retainTupleNames ? {...literal(name),nameofCall:call} : literal(name);
     }
     if (take('unsafe') || take('checked') || take('unchecked')) {
       expect('(');

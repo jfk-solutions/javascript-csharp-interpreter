@@ -5,7 +5,7 @@ import { basename } from 'node:path';
 // Run the self-contained suites for the chart. Publish only aggregate counts.
 const groups = {
   'Language syntax': ['lexer','parser','declarations','syntax','compilation','file-types','project'],
-  'Script execution': ['expressions','expression-render','objects','record-format','dispatch','statements','overloads','binding','partial-methods','parity','emit'],
+  'Script execution': ['expressions','expression-render','nameof','objects','record-format','dispatch','statements','overloads','binding','partial-methods','parity','emit'],
   'Core runtime': ['system','dates','encoding','json','math','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address','processes'],
   'Collections & LINQ': ['arrays','collections','collections-decimal','collections-runtime','collections-namespaces','query','query-runtime'],
   'Async & host APIs': ['api','async','async-exceptions','async-iterator','certificates','http','http-listener','locations','interpreter','host','host-types','references','timers','network-information','session','sockets'],
