@@ -1,0 +1,20 @@
+The C# interpreter runs source code against a selection of .NET APIs implemented in JavaScript. A script can parse successfully and still call an unavailable method. Check the [searchable runtime catalog](../../#runtime) for the type, member and known limitations before porting a dependency.
+
+## Choose how to load a script
+
+`create()` and `createSession()` include core `System` types and basic reflection. This covers strings, numeric conversions, decimal arithmetic, dates, arrays, exceptions and console output.
+
+Use `createAsync()` or `createSessionAsync()` for additional namespaces, even when the script method runs synchronously. These entry points inspect the project's `using` directives and fully qualified references, then import the matching modules before the session starts.
+
+For example, a script that builds a `List<int>` and calls `.Where(...)` needs both `System.Collections.Generic` and `System.Linq`. Each reference selects the most specific registered namespace. Importing `System` alone leaves both modules unloaded. See [execution and sessions](../execution/) for the host lifecycle.
+
+## Coverage by area
+
+- **Collections and queries.** The `System.Collections` family includes generic, immutable, concurrent and specialized collections. Many `System.Linq` transformations defer work until enumeration. Sorting and grouping buffer input.
+- **Text and data.** `System.Text` and `System.Globalization` cover encodings, formatting and selected cultures. JSON and XML serializers handle supported script types. Regular expressions support named captures, with no lookarounds or pattern backreferences.
+- **Scheduling and diagnostics.** Tasks, cancellation and timers run cooperatively on the JavaScript event loop. `System.Diagnostics` includes timing, tracing and metrics. Concurrent collections do not imply parallel execution.
+- **Reflection and interop.** Reflection describes script declarations and selected library signatures. Expression trees and dynamic methods run through interpreters. Marshaling uses session-local virtual memory, with no native pointer access.
+
+## Host access
+
+`System.IO` supports in-memory streams. File paths and ZIP archives use a virtual file tree. Network clients, process operations and certificate data depend on explicit host configuration. A `using` directive alone grants no access to the machine. See [providers](../providers/) to configure access for a deployment.

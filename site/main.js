@@ -6,6 +6,7 @@ import { sculpture } from './sculpture.js';
 import { initPlayground } from './playground.js';
 import { catalog } from './catalog.js';
 import { integration } from './integration.js';
+import { renderSizes } from './sizes.js';
 
 const $ = id=>document.getElementById(id);
 const paths = {
@@ -61,6 +62,7 @@ function render() {
   const items = [];
   let count=0;
   for (const ns of catalog) {
+    if (namespace && query===namespace.toLowerCase() && ns.name!==namespace) continue;
     const types=ns.types.filter(type=>matches(ns.name)||matches(type.name)||type.members.some(matches));
     if (!types.length) continue;
     count+=types.length;
@@ -90,4 +92,8 @@ function render() {
   $('catalog').replaceChildren(...(items.length?items:[element('p','No results. Try String, Where or DateTime.')]));
 }
 $('filter').oninput=render;
+const requested=new URLSearchParams(location.search).get('namespace');
+const namespace=catalog.find(ns=>ns.name===requested)?.name;
+if (namespace) $('filter').value=namespace;
+renderSizes($('sizes'),__SIZES__);
 render();

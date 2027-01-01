@@ -2,7 +2,9 @@
 
 Run C# scripts in a browser, a Web Worker or Node.js. The interpreter parses source and evaluates the syntax tree in JavaScript. It needs no .NET installation and has no runtime dependencies. The host supplies application objects and decides which methods to call.
 
-[Project homepage](https://jfk-solutions.github.io/javascript-csharp-interpreter/) · [TypeScript declarations](src/index.d.ts) · [Examples and tests](test)
+[Project homepage](https://jfk-solutions.github.io/javascript-csharp-interpreter/) · [Developer guides](https://jfk-solutions.github.io/javascript-csharp-interpreter/docs/getting-started/) · [Bundle sizes](https://jfk-solutions.github.io/javascript-csharp-interpreter/#size) · [TypeScript declarations](src/index.d.ts) · [Examples and tests](test)
+
+The site build uses Node.js 24 to render the Markdown guides, measure minified and compressed production modules, and check links. Edit the guide sources in `site/guides/` or the shared pages in `docs/`. Run `npm run site:build` for the whole site or `npm run site:sizes` for the size report alone.
 
 ## Managed DLLs in JavaScript
 

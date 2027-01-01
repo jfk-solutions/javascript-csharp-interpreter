@@ -11,7 +11,7 @@
 <body id="top">
   <header><div class="wrap bar">
     <a class="brand" href="#top"><img src="./mark.svg" width="30" height="30" alt="">C# Interpreter</a>
-    <nav><a href="#playground">Playground</a><a href="#coverage">Coverage</a><a href="#runtime">Runtime</a><a href="#embed">Integration</a></nav>
+    <nav><a href="#playground">Playground</a><a href="#coverage">Coverage</a><a href="#size">Size</a><a href="#runtime">Runtime</a><a href="#embed">Integration</a><a href="./docs/getting-started/">Docs</a></nav>
     <a class="github" href="https://github.com/jfk-solutions/javascript-csharp-interpreter"><i data-icon="github"></i> GitHub <i data-icon="external"></i></a>
   </div></header>
   <main>
@@ -20,7 +20,7 @@
         <div class="label"><span class="live"></span> JavaScript interpreter</div>
         <h1>Run C# in<br>your browser<span>.</span></h1>
         <p>Execute modern C# directly in JavaScript. No .NET installation, build step or server required. <a href="#engine">How it works ↓</a></p>
-        <div class="buttons"><a class="primary" href="#playground"><i data-icon="play"></i> Try playground</a><a class="secondary" href="https://github.com/jfk-solutions/javascript-csharp-interpreter#readme"><i data-icon="book"></i> Read docs</a></div>
+        <div class="buttons"><a class="primary" href="#playground"><i data-icon="play"></i> Try playground</a><a class="secondary" href="./docs/getting-started/"><i data-icon="book"></i> Read docs</a></div>
       </div>
       <div class="art"><canvas aria-hidden="true"></canvas><button id="motion" aria-label="Pause animation" title="Pause animation"><i data-icon="pause"></i></button></div>
     </div>
@@ -85,15 +85,22 @@
       </div>
       <p class="note">Counts reflect the built-in tests. They do not measure the percentage of C# or .NET supported. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/tree/main/test">Browse tests ↗</a> · <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/tree/main/test/parity">Compare .NET results ↗</a></p>
     </section>
+    <section class="wrap block" id="size">
+      <div class="label">03 / Bundle size</div>
+      <h2>What does the browser download<span>?</span></h2>
+      <p>Compare the minified JavaScript and three compression formats. These measurements cover the library, excluding the playground, editor and fonts.</p>
+      <div id="sizes"></div>
+      <p class="note"><a href="./docs/performance/">How we measure bundle size →</a></p>
+    </section>
     <section class="wrap block" id="runtime">
-      <div class="label">03 / CLR support</div>
+      <div class="label">04 / CLR support</div>
       <h2>Explore the runtime<span>.</span></h2>
-      <p>The interpreter implements a subset of .NET in JavaScript. Core types ship with the engine. With <code>createAsync()</code>, a <code>using</code> directive can load an optional namespace.</p>
+      <p>The interpreter implements a subset of .NET in JavaScript. Core types ship with the engine. With <code>createAsync()</code>, a <code>using</code> directive can load an optional namespace. <a class="doc-link" href="./docs/clr/">CLR support guide →</a></p>
       <div class="search"><i data-icon="search"></i><input id="filter" type="search" aria-label="Search the runtime" placeholder="Search namespaces, types or members…"><span id="count" aria-live="polite"></span></div>
       <div id="catalog"></div>
     </section>
     <section class="wrap block" id="embed">
-      <div class="label">04 / Integration</div>
+      <div class="label">05 / Integration</div>
       <h2>Bring your own objects<span>.</span></h2>
       <div class="integration-switch" role="group" aria-label="Integration example">
         <button aria-pressed="true" aria-controls="objects-intro host"><i data-icon="code"></i>Host objects</button>
@@ -101,8 +108,8 @@
         <button aria-pressed="false" aria-controls="managed-intro host"><i data-icon="book"></i>Managed DLL</button>
       </div>
       <p id="objects-intro">Expose a meter through <code>globals</code> and register a factory in <code>classes</code>. C# can then read the meter, construct a scale and write the result back to JavaScript.</p>
-      <p id="provider-intro" hidden>C# writes a reading to <code>/meter.txt</code>. JavaScript calls <code>flush()</code> to save changes in memory. Run twice with the same value to see the second write skipped. Reloading clears the file. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/blob/main/docs/providers.md">Provider guide ↗</a></p>
-      <p id="managed-intro" hidden>Call <code>Calculator.Add(int, int)</code> from a compiled C# library. This page loads the bundled DLL and interprets its CIL in your browser. The Node.js example reads the same bytes from the repository. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/blob/main/docs/managed.md">Managed DLL guide ↗</a></p>
+      <p id="provider-intro" hidden>C# writes a reading to <code>/meter.txt</code>. JavaScript calls <code>flush()</code> to save changes in memory. Run twice with the same value to see the second write skipped. Reloading clears the file. <a href="./docs/providers/">Provider guide →</a></p>
+      <p id="managed-intro" hidden>Call <code>Calculator.Add(int, int)</code> from a compiled C# library. This page loads the bundled DLL and interprets its CIL in your browser. The Node.js example reads the same bytes from the repository. <a href="./docs/managed/">Managed DLL guide →</a></p>
       <div class="snippet"><div class="tools"><span class="file"><b>JS</b> host.mjs</span><button id="copy-host"><i data-icon="copy"></i><span>Copy</span></button></div>
         <pre id="host"></pre>
         <div class="demo"><label><span id="meter-label">Meter.Value</span> <input type="number" value="12" min="-10000" max="10000" id="meter"></label><button class="primary" id="execute"><i data-icon="play"></i> Run example</button><output id="result" for="meter" aria-live="polite"></output></div>
