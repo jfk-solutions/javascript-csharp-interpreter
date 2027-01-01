@@ -5,9 +5,18 @@ import {scalarType,widening} from './generics.js';
 import {arithmeticResult,promotion} from './integral.js';
 import {Thrown} from './errors.js';
 import {stringResult} from '../clr/lambda-clr.js';
+import {scriptAssignable} from './assignability.js';
 
 const integers = new Set(['int','uint','long','ulong','short','ushort','sbyte','byte','nint','nuint']);
 const comparisons = new Set(['==','!=','<','>','<=','>=']);
+
+function fitsConstant(type,value,target) {
+  if (typeof value!=='number' && typeof value!=='bigint') return false;
+  if (type==='long') return target==='ulong' && value>=0;
+  if (type!=='int') return false;
+  if (target==='ulong' || target==='uint') return value>=0;
+  return ['byte','sbyte','short','ushort'].includes(target) && convert(value,target)===value;
+}
 
 function resultType(node,left,right) {
   const a = simple(left), b = simple(right);
@@ -92,6 +101,49 @@ export function liftedOperators(p,nullableType) {
     return value;
   }
 
+  // A conditional's natural type precedes conversion to the surrounding
+  // target. Even target-typed new() and default can acquire their type from
+  // the other arm. Inspect only metadata for that arm, never its value.
+  function conditional(node,yes,locals,expected) {
+    const arm = yes ? node.yes : node.no;
+    const other = yes ? node.no : node.yes;
+    const hint = p.staticHint(other,locals);
+    const right = hint?.type;
+    const infer = !arm.name && (arm.kind==='default' || arm.kind==='new' && !arm.anonymous);
+    const target = infer && right ? right : expected;
+    function finish(value,context) {
+      const left = context.type;
+      if (!right || right===left || arm.op==='ref') return value;
+      const r = nullableType(right);
+      if (!left) {
+        if (arm.kind==='literal' && value===null && (r || !nullableType(right+'?')))
+          context.type = right;
+        return value;
+      }
+      const l = nullableType(left);
+      const a = simple(l ?? left), b = simple(r ?? right);
+      if (b==='object' || b==='dynamic') {
+        context.type = right;
+        context.boxedType ??= l ?? left;
+      } else if (widening.has(a) && widening.has(b)) {
+        // Prefer a type-level conversion (byte : 1 -> int). Only consider
+        // constants when neither type converts to the other (byte? : 1).
+        if (l && !r && hint.constant && fitsConstant(b,hint.value,a)) return value;
+        const constant = context.constant && (r || !widening.get(b).has(a)) && fitsConstant(a,value,b);
+        if (widening.get(a).has(b) || constant) {
+          context.type = l && !r ? right+'?' : right;
+          return convert(a==='char' && typeof value==='string' ? value.charCodeAt(0) : value,b);
+        }
+        if (!l && r && (a===b || widening.get(b).has(a))) context.type = left+'?';
+      } else if (r===left || scriptAssignable(p.lookupType(left,locals.owner),
+          p.lookupType(right,locals.owner),p.lookupType)) {
+        context.type = right;
+      }
+      return value;
+    }
+    return {arm,target,finish};
+  }
+
   // Both branches of ?? have one static result type. Inspect skipped syntax
   // without evaluating it, even when the operand is an awaited call.
   function coalesce(node,locals,left,context,value,fromLeft,right) {
@@ -170,5 +222,5 @@ export function liftedOperators(p,nullableType) {
     if (['short','ushort','sbyte','byte'].includes(alias)) return 'int?';
     return inner+'?';
   }
-  return {binary,unaryType,accessType,finishAccess,coalesce};
+  return {binary,unaryType,accessType,finishAccess,coalesce,conditional};
 }

@@ -295,8 +295,11 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
         reduced.right = yield* snapshot(node.right);
         break;
       }
-      case 'conditional':
-        return yield* expression((yield* condition(node.test,frame)) ? node.yes : node.no,frame,type,context);
+      case 'conditional': {
+        const yes = yield* condition(node.test,frame);
+        const {arm,target,finish} = p.conditional(node,yes,frame,type);
+        return finish(yield* expression(arm,frame,target,context),context);
+      }
       case 'range':
         if (node.left) reduced.left = yield* snapshot(node.left);
         if (node.right) reduced.right = yield* snapshot(node.right);

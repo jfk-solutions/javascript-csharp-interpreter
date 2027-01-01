@@ -1,7 +1,7 @@
 import { collections, list } from './collections.js';
 import { typedEnumerables, deferred, isArray, isSequence, itemAt, iterate, read } from './sequence.js';
 import { stringComparerKey } from './system/strings.js';
-import { Thrown } from '../runtime/errors.js';
+import { Thrown, makeException } from '../runtime/errors.js';
 import { compact, fit64 } from '../integer.js';
 import { decimal, decimalOp, isDecimal } from '../decimal.js';
 import { equality } from './linq-equality.js';
@@ -20,6 +20,7 @@ import { isTuple, tupleFields, tupleSlot } from '../runtime/tuples.js';
 const identity = item => item;
 const elementResults = new Set(['First','FirstOrDefault','Last','LastOrDefault',
   'Single','SingleOrDefault','ElementAt','ElementAtOrDefault']);
+const withFallback = new Set(['FirstOrDefault','LastOrDefault','SingleOrDefault','DefaultIfEmpty']);
 const aggregates = new Set(['Sum','Average','Min','Max']);
 // A miss must not construct an operator table, even on a string or array.
 // Share the names between static Enumerable calls and extension lookup.
@@ -39,6 +40,13 @@ const listElementType = Symbol.for('csharp.elementType');
 const resultType = Symbol.for('csharp.result');
 const error = (Name, Message) => new Thrown({ Name, Message });
 const normalized = value => typeof value === 'bigint' ? compact(value) : value;
+
+// Deferred operators validate delegates immediately, even for empty sources.
+function requireCallback(value,name) {
+  if (value == null)
+    throw new Thrown(makeException('ArgumentNullException','Missing '+name,null,name));
+  if (typeof value !== 'function') throw new TypeError('Expected '+name+' callback');
+}
 
 // Script lambdas may describe a known result without evaluating their body.
 // In particular an identity projection must keep the original integer width.
@@ -409,7 +417,8 @@ export function linq(runtime) {
     }
     const call = {types:context.types,receiverType:context.receiverType};
     const ref = builtin ?? read(operator(value,call,key));
-    if (!builtin && (elementResults.has(key) || aggregates.has(key))) trackResult(ref.get(),call);
+    if (!builtin && (elementResults.has(key) || aggregates.has(key) || key==='DefaultIfEmpty'))
+      trackResult(ref.get(),call,key);
     ref.result = hints => {
       call.innerType = hints[0]?.type;
       if (key === 'Contains' || key === 'Append' || key === 'Prepend') call.argument = hints[0];
@@ -466,8 +475,7 @@ export function linq(runtime) {
     }
 
     function grouping(eager,selector,args) {
-      if (selector == null) throw error('ArgumentNullException','Missing key selector');
-      if (typeof selector !== 'function') throw new TypeError('Expected key selector');
+      requireCallback(selector,'keySelector');
       // Only a comparer can be null. A typed null Func still selects the
       // projection overload and must fail before the source is enumerated.
       if (args.length && args.at(-1) == null && (simple(context.lastType) === 'Func' ||
@@ -528,6 +536,7 @@ export function linq(runtime) {
     }
 
     function order(selector, descending, comparer, previous) {
+      requireCallback(selector,'keySelector');
       const compare = orderingComparer(comparer);
       const input = {};
       const clause = { source: previous?.source ?? items, input,
@@ -538,7 +547,7 @@ export function linq(runtime) {
     }
 
     function transform(callback, filter, outputType = filter ? element : undefined) {
-      if (callback == null) throw error('ArgumentNullException','Missing sequence callback');
+      requireCallback(callback,filter ? 'predicate' : 'selector');
       const preserve = filter || Object.getOwnPropertyDescriptor(callback,resultType)?.value === 'identity';
       const result = typed(query(function* (box) {
         const input = preserve ? box : {};
@@ -584,7 +593,8 @@ export function linq(runtime) {
     }
 
     function matching(predicate,box) {
-      if (!predicate) return items(box);
+      if (predicate===undefined) return items(box);
+      requireCallback(predicate,'predicate');
       box ??= {};
       const test = typedLambda(predicate,{declared:element,box});
       return filtered(test,box);
@@ -624,12 +634,12 @@ export function linq(runtime) {
     function aggregate(operation, selector = identity) {
       const extrema = operation === 'Min' || operation === 'Max';
       let compare;
-      if (extrema && selector != null && typeof selector !== 'function') {
+      if (extrema && typeof selector !== 'function' &&
+          (selector != null || simple(context.innerType)==='IComparer')) {
         compare = orderingComparer(selector);
         selector = identity;
       }
-      if (selector == null) throw error('ArgumentNullException','Missing numeric selector');
-      if (typeof selector !== 'function') throw new TypeError('Expected numeric selector');
+      requireCallback(selector,'selector');
       const output = projectionOutput(selector,element);
       const resultType = aggregateType(operation,output);
       if (context.result && output) context.result.type = resultType;
@@ -686,10 +696,9 @@ export function linq(runtime) {
     function join(inner, outerKey, innerKey, project, mode, comparer) {
       if (inner == null) throw error('ArgumentNullException','Missing inner sequence');
       if (!isSequence(inner)) throw new TypeError('Expected inner sequence');
-      for (const selector of [outerKey,innerKey,project]) {
-        if (selector == null) throw error('ArgumentNullException','Missing join selector');
-        if (typeof selector !== 'function') throw new TypeError('Expected join selector');
-      }
+      requireCallback(outerKey,'outerKeySelector');
+      requireCallback(innerKey,'innerKeySelector');
+      requireCallback(project,'resultSelector');
       const comparison = equality(comparer,runtime);
       const innerType = context.types?.[1] ?? elementOf(inner,context.innerType);
       const grouped = mode === 'group', reversed = mode === 'right';
@@ -753,6 +762,7 @@ export function linq(runtime) {
         return false;
       };
       case 'All': return (predicate) => {
+        requireCallback(predicate,'predicate');
         const box = {};
         const test = typedLambda(predicate,{declared:element,box});
         for (const item of items(box)) if (!test(item)) return false;
@@ -792,6 +802,7 @@ export function linq(runtime) {
       case 'ElementAtOrDefault': return index => elementAt(index,false);
       case 'DefaultIfEmpty': return fallback => {
         const snapshot = fallback === undefined ? undefined : copyValue(fallback,element);
+        const fallbackType = context.fallbackType;
         return sizes.derive(typed(query(function* (box) {
           let empty = true;
           for (const item of items(box)) {
@@ -799,7 +810,7 @@ export function linq(runtime) {
             yield item;
           }
           if (empty) {
-            box.type = element ?? box.declared;
+            box.type = fallbackType ?? element ?? box.declared;
             yield snapshot === undefined ? fallbackValue(box) : copyValue(snapshot,element);
           }
         }),element),value,n=>Math.max(1,n));
@@ -814,6 +825,8 @@ export function linq(runtime) {
         return transform(selector,false,context.types?.[1] ?? projectionOutput(selector,element,indexType));
       };
       case 'SelectMany': return (selector, project) => {
+        requireCallback(selector,project===undefined ? 'selector' : 'collectionSelector');
+        if (project!==undefined) requireCallback(project,'resultSelector');
         const childType = context.types?.[1] ?? sequenceElement(null,selectorType(selector,element,'int'));
         const output = project ? context.types?.[2] ?? selectorType(project,element,childType) : childType;
         return typed(query(function* (box) {
@@ -884,10 +897,12 @@ export function linq(runtime) {
         const pairs = typeof selector !== 'function';
         const fields = tupleFields(sourceType);
         const pairSource = fields?.length === 2 || /KeyValuePair</.test(sourceType) || value instanceof Map;
-        if (pairs && (arguments.length > 1 || selector === null && !pairSource))
-          throw error('ArgumentNullException','Missing dictionary key selector');
+        if (pairs && (arguments.length > 1 || selector === null && (!pairSource || simple(context.innerType)==='Func')))
+          requireCallback(selector,'keySelector');
         if (pairs) comparer = selector;
         else if (typeof project !== 'function') {
+          if (arguments.length>2 || simple(context.seedType)==='Func')
+            requireCallback(project,'elementSelector');
           comparer = project;
           project = identity;
         }
@@ -1002,12 +1017,30 @@ export function linq(runtime) {
     Repeat: (value,count) => repeat(value,count)
   };
   // Qualified calls and using static share the extension implementations.
-  function trackResult(fn,context) {
+  function trackResult(fn,context,key,offset=0) {
     return withCallContext(fn,(result,hints,...args)=>{
-      const previous = context.result;
+      const previous = context.result, previousFallback = context.fallbackType;
+      if (withFallback.has(key) && (!offset || args[0]!=null)) {
+        const count = args.length-offset;
+        const predicate = key!=='DefaultIfEmpty' && (count===2 || count===1 &&
+          (typeof args[offset]==='function' || /^(?:System\.)?Func</.test(hints[offset]?.type)));
+        if (predicate) requireCallback(args[offset],'predicate');
+        const index = offset+(predicate ? 1 : 0);
+        const hint = hints[index];
+        const element = offset ? context.types?.[0] ?? elementOf(args[0],context.receiverType) : context.element;
+        if (hint && ['object','dynamic'].includes(simple(element))) {
+          // Box struct defaults at the call site. A previously boxed value
+          // retains identity, including on repeated DefaultIfEmpty passes.
+          args[index] = copyValue(args[index],hint.type);
+          const actual = hint.boxedType ?? hint.type;
+          if (key==='DefaultIfEmpty') context.fallbackType = actual;
+          // A matching element overwrites this with its own box in find/single.
+          else result.boxedType = actual;
+        }
+      }
       context.result = result;
       try { return fn(...args); }
-      finally { context.result = previous; }
+      finally { context.result = previous; context.fallbackType = previousFallback; }
     });
   }
   function staticMethod(key,context) {
@@ -1016,7 +1049,7 @@ export function linq(runtime) {
       if (!isSequence(source)) throw new TypeError('Expected a sequence');
       return operator(source,context,key)(...args);
     };
-    return elementResults.has(key) || aggregates.has(key) ? trackResult(fn,context) : fn;
+    return elementResults.has(key) || aggregates.has(key) || key==='DefaultIfEmpty' ? trackResult(fn,context,key,1) : fn;
   }
   for (const key of extensions) Enumerable[key] = staticMethod(key,{});
   return { globals: { Enumerable: Object.freeze(Enumerable) }, member, index, deconstruct:generic.deconstruct };

@@ -1,4 +1,42 @@
 {
+  "ConditionalResults": {
+    "BaseArm": "parent",
+    "BoxedDouble": "Double",
+    "ByteArm": "int",
+    "DecimalDivision": "1.5",
+    "DefaultNullable": "True",
+    "DefaultObject": "False",
+    "DefaultWide": "0",
+    "FloatingDivision": "0.5",
+    "InferredNullable": "True",
+    "NullableArm": "nullable",
+    "UnsignedArm": "uint",
+    "WideGetter": "long"
+  },
+  "BoxedDefaults": {
+    "FirstMissing": "Int64",
+    "FirstPresent": "Int32",
+    "InjectedDefault": "Double",
+    "LastMissing": "Char",
+    "LastPresent": "Int32",
+    "RetainedElement": "Int32",
+    "SingleFiltered": "UInt32",
+    "SinglePresent": "Int32"
+  },
+  "NullCallbacks": {
+    "All": "throws ArgumentNullException",
+    "Any": "throws ArgumentNullException",
+    "Count": "throws ArgumentNullException",
+    "First": "throws ArgumentNullException",
+    "Last": "throws ArgumentNullException",
+    "LongCount": "throws ArgumentNullException",
+    "OrderBy": "throws ArgumentNullException",
+    "Select": "throws ArgumentNullException",
+    "SelectMany": "throws ArgumentNullException",
+    "Single": "throws ArgumentNullException",
+    "ThenBy": "throws ArgumentNullException",
+    "Where": "throws ArgumentNullException"
+  },
   "VirtualMarshal": {
     "BoxedInt32": "78563412/305419896",
     "ConstantBuffer": "6/6/00000000007B",

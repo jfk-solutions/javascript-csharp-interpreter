@@ -8,6 +8,9 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- Compile only the synthetic fixtures listed here. -->
+    <Compile Include="../../test/parity/ConditionalResults.cs" Link="ConditionalResults.cs" />
+    <Compile Include="../../test/parity/BoxedDefaults.cs" Link="BoxedDefaults.cs" />
+    <Compile Include="../../test/parity/NullCallbacks.cs" Link="NullCallbacks.cs" />
     <Compile Include="../../test/parity/ManagedSizes.cs" Link="ManagedSizes.cs" />
     <Compile Include="../../test/parity/VirtualMarshal.cs" Link="VirtualMarshal.cs" />
     <Compile Include="../../test/parity/EmittedMethods.cs" Link="EmittedMethods.cs" />

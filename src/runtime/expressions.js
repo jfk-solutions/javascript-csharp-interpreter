@@ -722,14 +722,8 @@ export function expressions(p) {
         return makeRange(node.left && run(node.left),node.right && run(node.right));
       case 'conditional': {
         const yes = p.condition(run(node.test),locals);
-        const result = evaluate(yes ? node.yes : node.no,locals,expectedType,context);
-        // The unselected arm can widen the result. Inspect only syntactic
-        // type information here, without reading a property or invoking code.
-        const other = yes ? node.no : node.yes;
-        const type = other.kind === 'cast' ? other.name : other.numericType;
-        if (integralType.test(context.type) && /^(?:u?long|(?:System\.)?U?Int64)$/.test(type))
-          context.type = simple(type);
-        return result;
+        const {arm,target,finish} = lifted.conditional(node,yes,locals,expectedType);
+        return finish(evaluate(arm,locals,target,context),context);
       }
       case 'assign': {
         if (node.left.kind === 'tuple') {
@@ -916,7 +910,7 @@ export function expressions(p) {
           if (arithmetic.has(node.op)) {
             context.type='int';
             context.constant=left.constant && right.constant;
-          }
+          } else context.type='bool';
           return arithmeticResult(node.op,a,b,format,'int',locals);
         }
         if (mayLift(left.type) || mayLift(right.type)) {
@@ -947,5 +941,6 @@ export function expressions(p) {
   }
 
   return {evaluate,match,indexReference,initialize,receiver,elements,argumentsList,collectionArgument,assignValue,formatHole,
-    skipped,finishAccess:lifted.finishAccess,accessType:lifted.accessType,coalesce:lifted.coalesce};
+    skipped,finishAccess:lifted.finishAccess,accessType:lifted.accessType,coalesce:lifted.coalesce,
+    conditional:lifted.conditional};
 }

@@ -13,6 +13,7 @@ CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 var output = new JsonObject();
 const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
 object[] fixtures = [
+    new ConditionalResults(), new BoxedDefaults(), new NullCallbacks(),
     new VirtualMarshal(),
     new EmittedMethods(),
     new BufferOperations(),
@@ -42,7 +43,7 @@ foreach (object fixture in fixtures)
                 methods.Add(method.Name, Convert.ToString(value, CultureInfo.InvariantCulture));
         }
         catch (TargetInvocationException e) when (e.InnerException is OverflowException or DivideByZeroException
-            or InvalidCastException or NullReferenceException)
+            or InvalidCastException or NullReferenceException or ArgumentNullException)
         {
             methods.Add(method.Name, "throws " + e.InnerException.GetType().Name);
         }
