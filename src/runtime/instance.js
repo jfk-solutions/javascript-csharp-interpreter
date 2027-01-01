@@ -18,6 +18,7 @@ import { simple, defaultValue as primitiveDefault, convert, primitiveMatch, type
 import { blocked, own, read, scope, withInitScope, cell, aliasCell, declare, hostReference, select, bind } from './bindings.js';
 
 import {Thrown,makeException} from './errors.js';
+import { delegateMethod } from './delegates.js';
 import {scriptConversions} from './conversions.js';
 import {collectionAssignable,scriptAssignable} from './assignability.js';
 import {satisfiesConstraints} from './constraints.js';
@@ -39,6 +40,28 @@ import {conditions} from './conditions.js';
 import {dispatchTable} from './dispatch.js';
 import {moduleInitializers,validateInitializers} from '../language/module-initializers.js';
 import {validateSemantics} from '../semantics/validate.js';
+
+// Share the accessors across reads, but resolve the box on every access so
+// aliases see changes made by other references or by the host.
+class BoxedArrayCell {
+  #target;
+  #key;
+  constructor(target,key,ref,type) {
+    Object.assign(this,ref);
+    this.#target = target;
+    this.#key = key;
+    this.type = type;
+    this.set = ref.set && ((value,sourceType)=>{
+      ref.set(value,sourceType);
+      markBox(target,key,sourceType);
+    });
+  }
+  get boxedType() { return boxedAt(this.#target,this.#key); }
+  set boxedType(type) {
+    // Ignore any copied metadata until this reference has been bound.
+    if (this.#target) markBox(this.#target,this.#key,type);
+  }
+}
 
 export function createSession(unit,options,extra,perEntry=true) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
@@ -713,13 +736,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       if (ref && context.index && Array.isArray(target)) {
         const type = ref.type ?? itemType(target[Symbol.for('csharp.arrayType')] ?? context.receiverType);
         if (['object','dynamic'].includes(simple(type)) || boxedAt(target,key)) {
-          return {...ref,type,
-            get boxedType() { return boxedAt(target,key); },
-            set boxedType(type) { markBox(target,key,type); },
-            set:ref.set && ((value,sourceType)=>{
-              ref.set(value,sourceType);
-              markBox(target,key,sourceType);
-            })};
+          return new BoxedArrayCell(target,key,ref,type);
         }
       }
       if (ref) return ref;
@@ -727,6 +744,10 @@ export function createSession(unit,options,extra,perEntry=true) {
         const symbol = clr.classSymbol(target,key,context.types);
         if (symbol) return read(symbol);
       }
+    }
+    if (typeof target === 'function' && key === 'Method') {
+      const ref = delegateMethod(target,isType.methodGroups);
+      if (ref) return ref;
     }
     if (typeof target === 'function' && key === 'Invoke') return read(target);
     const extraMember = extension.member(target,key,context,info?.static ? fullName(info.chain[0]) : clr.staticName(target));

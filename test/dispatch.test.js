@@ -2,6 +2,58 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CSharpInterpreter} from '../src/index.js';
 
+test('Delegate.Method.Name reads script method groups without invoking them',t=>{
+  const app = new CSharpInterpreter().create(`
+    using System;
+    delegate void Notify(int value);
+    class Sample {
+      static void Start(int value) => throw new Exception();
+      void Finish(int value) => throw new Exception();
+      void Finish(string value) => throw new Exception();
+      string Describe(Notify handler) => handler.Method.Name;
+      public string Run() {
+        Notify handler = Start;
+        var first = Describe(handler);
+        handler += Finish;
+        var last = handler.Method.Name;
+        handler -= Finish;
+        Action<string> typed = Finish;
+        return first + ":" + last + ":" + handler.Method.Name + ":" + typed.Method.Name;
+      }
+    }
+  `,'Sample');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Run'),'Start:Finish:Start:Finish');
+});
+
+test('delegate metadata is read-only and ignores host functions, closures and foreign method groups',t=>{
+  let touched = false;
+  function external() { touched=true; }
+  for (const key of ['Method','name','Name']) {
+    Object.defineProperty(external,key,{get(){ touched=true; throw new Error('host accessor'); }});
+  }
+  const source = `
+    using System;
+    class Sample {
+      void Handler() {}
+      public Action Export() => Handler;
+      public string Describe(Action f) => f.Method.Name;
+      public string Closure() { Action f = () => {}; return f.Method.Name; }
+      public void Rename() { Action f = Handler; f.Method.Name = "changed"; }
+      public string Local() { Action f = Handler; return f.Method.Name; }
+    }
+  `;
+  const engine = new CSharpInterpreter();
+  const app = engine.create(source,'Sample'), other = engine.create(source,'Sample');
+  t.after(()=>{ app.dispose(); other.dispose(); });
+  assert.throws(()=>app.invoke('Describe',external),/Unavailable member: Method/);
+  assert.throws(()=>app.invoke('Describe',other.invoke('Export')),/Unavailable member: Method/);
+  assert.throws(()=>app.invoke('Closure'),/Unavailable member: Method/);
+  assert.throws(()=>app.invoke('Rename'),/Read-only member/);
+  assert.equal(app.invoke('Local'),'Handler');
+  assert.equal(touched,false);
+});
+
 test('using respects inherited, overridden and reimplemented IDisposable slots',t=>{
   const instance = new CSharpInterpreter().create(`
     using System;

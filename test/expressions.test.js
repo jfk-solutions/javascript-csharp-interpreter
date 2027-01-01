@@ -4,6 +4,56 @@ import { CSharpInterpreter } from '../src/index.js';
 import { createSession } from '../src/runtime/instance.js';
 import { compositeKinds } from '../src/runtime/composites.js';
 
+test('typed collection spreads convert each element before reading the next one',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    using System.Threading.Tasks;
+    class Token {
+      public static string Log = "";
+      public int Value;
+      public static implicit operator Token(int n) { Log += n; return new Token { Value = n }; }
+    }
+    [System.Runtime.CompilerServices.InlineArray(2)]
+    struct Pair { int field; }
+    class App {
+      static int[] Source() { Token.Log += "s"; return [2,3]; }
+      IEnumerable<int> Stream() {
+        Token.Log += "a";
+        yield return 2;
+        Token.Log += "b";
+        yield return 3;
+      }
+      public string Run() {
+        Token.Log = "";
+        List<Token> tokens = [1,..Source(),4];
+        return Token.Log + "/" + tokens[1].Value + "/" + tokens[2].Value;
+      }
+      public async Task<string> Later() {
+        Token.Log = "";
+        Token[] tokens = [1,..await Task.FromResult(Source()),4];
+        return Token.Log + "/" + tokens[1].Value + "/" + tokens[2].Value;
+      }
+      public string Inline() {
+        Token.Log = "";
+        Pair pair = default;
+        pair[0] = 2; pair[1] = 3;
+        Token[] tokens = [1,..pair,4];
+        return Token.Log;
+      }
+      public string Lazy() {
+        Token.Log = "";
+        List<Token> tokens = [1,..Stream(),4];
+        return Token.Log;
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'1s234/2/3');
+  assert.equal(await instance.invoke('Later'),'1s234/2/3');
+  assert.equal(instance.invoke('Inline'),'1234');
+  assert.equal(instance.invoke('Lazy'),'1a2b34');
+});
+
 test('typed collection conversions run in source order across await and named arguments',async()=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System.Collections.Generic;
@@ -1294,6 +1344,18 @@ test('boxed string and character constants stay distinct in patterns',()=>{
     object c = 'a';
     object s = "a";
     return c is 'a' && c is not "a" && s is "a" && s is not 'a';
+  `),true);
+});
+
+test('object array aliases see current box types after writes with equal numeric values',()=>{
+  assert.equal(run(`
+    object[] data = [1L, 1U];
+    ref object slot = ref data[0];
+    if (slot is not long) return false;
+    data[0] = 1;
+    if (slot is not int) return false;
+    slot = 1L;
+    return data[0] is long && data[1] is uint;
   `),true);
 });
 
