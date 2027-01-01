@@ -76,6 +76,22 @@ test('lambda plans cache pure expressions and charge only visited predicate bran
   assert.equal(plan('Transform(x)'),undefined);
 });
 
+test('indexed plans share code across closures without reading or retaining the original bindings',()=>{
+  const lookup = sourceBytecode(()=>{});
+  const node = parse('class C { object Run() => (x,i) => i>threshold ? x+offset : x; }')
+    .classes[0].methods[0].body.expr;
+  const unreadable = {get(){ assert.fail('compilation evaluated a capture'); }};
+  const outer = {bindings:new Map([['threshold',unreadable]])};
+  const frame = {parent:outer,bindings:new Map([['offset',unreadable]])};
+  for (let i=1;i<24;i++) assert.equal(lookup.lambda(node,frame),undefined);
+  const plan = lookup.lambda(node,frame);
+  assert.deepEqual(plan.run.fields,[{name:'threshold',depth:2},{name:'offset',depth:1}]);
+  const cells = (limit,offset)=>[{get:()=>limit},{get:()=>offset}];
+  assert.equal(plan.run([7,3],cells(2,10)),17);
+  assert.equal(plan.run([7,3],cells(3,10)),7);
+  assert.equal(plan.run([7,3],cells(2,20)),27);
+});
+
 const source = `
   public class Arithmetic {
     public int Gcd(int a, int b) {

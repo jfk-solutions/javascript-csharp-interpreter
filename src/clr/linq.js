@@ -100,7 +100,7 @@ function sequenceElement(value,declared) {
   // "group ... into g from item in g" flattens IGrouping<TKey,TElement>.
   // Infer from the declared element even when no grouping is produced.
   if (simple(type) === 'IGrouping') return typeArguments(type)[1];
-  return /^(?:[\w.]+\.)?(?:List|LinkedList|ImmutableArray|IEnumerable|IList|HashSet|IReadOnlyList|Stack|Queue|ConcurrentQueue|BlockingCollection)<(.+)>$/.exec(type)?.[1];
+  return /^(?:[\w.]+\.)?(?:List|LinkedList|ImmutableArray|IEnumerable|ICollection|IReadOnlyCollection|IList|HashSet|IReadOnlyList|Stack|Queue|ConcurrentQueue|BlockingCollection)<(.+)>$/.exec(type)?.[1];
 }
 
 function compareScalar(x,y) {

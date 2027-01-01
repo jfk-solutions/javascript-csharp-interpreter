@@ -36,13 +36,13 @@ export function sourceBytecode(charge,fieldFor,bindHelper) {
     if (!state) return;
     if (state.run) return state.run;
     if (++state.calls<warmup) return;
-    state.run = compileIntMethod(method,charge,owner,fieldFor,bindHelper);
+    state.run = compileIntMethod(method,charge,{owner,fieldFor,bindHelper});
     if (!state.run) cache.set(method,null);
     return state.run;
   }
   // A deferred query may rebind the same syntax to different input types.
   // Callers check each invocation. Plans retain no delegate or captured cells.
-  lookup.lambda = node=>{
+  lookup.lambda = (node,locals)=>{
     let state = cache.get(node);
     if (state === undefined) {
       state = {calls:0};
@@ -57,14 +57,15 @@ export function sourceBytecode(charge,fieldFor,bindHelper) {
     const predicate = expr.kind==='binary' && (jumpFalse.has(expr.op) || expr.op==='&&' || expr.op==='||') ||
       expr.kind==='unary' && expr.op==='!' || expr.kind==='literal' && typeof expr.value==='boolean';
     const result = predicate ? 'bool' : 'int';
-    const run = compileIntMethod({body:node.body,parameters:[{name:node.params[0]}],result},charge);
+    const parameters = node.params.map(name=>({name}));
+    const run = compileIntMethod({body:node.body,parameters,result},charge,{closure:locals});
     if (run) return state.run = {run,result};
     cache.set(node,null);
   };
   return lookup;
 }
 
-function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
+function compileIntMethod(method,charge,{owner,fieldFor,bindHelper,closure}={}) {
   const slots = new Map(), locals = [], code = [], costs = [];
   const fields = new Map();
   const helpers = new Map();
@@ -87,9 +88,24 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
     if (node.kind!=='name' || node.global || node.receiver || node.aliasRoot || node.typeArgs?.length) skip();
     const local = slots.get(node.name);
     if (local) return local;
-    if (!owner || method.static || !fieldFor) skip();
     const existing = fields.get(node.name);
     if (existing) return existing;
+    // Expression lambdas can only read these hidden arguments. Record the
+    // name and lexical distance for type probes, never a particular frame.
+    if (closure) {
+      if (fields.size>=16) skip();
+      let frame=closure, depth=1;
+      while (frame && !frame.bindings.has(node.name)) {
+        if (++depth>64) skip();
+        frame=frame.parent;
+      }
+      if (!frame) skip();
+      const field = {name:node.name,depth};
+      const slot = {field,load:'Ldarg',index:method.parameters.length+fields.size};
+      fields.set(node.name,slot);
+      return slot;
+    }
+    if (!owner || method.static || !fieldFor) skip();
     const field = fieldFor(owner,node.name,false);
     if (!field || field.type!=='int' || field.event || field.refReturn || field.bufferSize ||
         field.readonly || field.initOnly || field.parameters || field.get || field.set ||
@@ -173,6 +189,11 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
     const frames = [];
     for (let i=0;i<=level;i++) frames.push({parent:frames[i-1],bindings:new Map()});
     for (const [name,slot] of slots) frames[slot.level].bindings.set(name,{type:'int'});
+    if (closure) for (const [name,{field}] of fields) {
+      let frame=frames[0];
+      for (let i=0;i<field.depth;i++) frame=frame.parent ??= {bindings:new Map()};
+      frame.bindings.set(name,{type:'int'});
+    }
     function probe(expr,entry) {
       let ticks = 0;
       if (!inferExpressionType(expr,frames[level],()=>ticks++)) skip();
@@ -314,8 +335,7 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
       return 'int';
     });
     if (!statement(method.body)) return;
-    // Hidden argument slots are direct cells on the current receiver. Cache
-    // only their declarations, never a receiver or its current contents.
+    // Hidden slots are direct receiver fields or lexical captures.
     for (const _ of fields) parameters.push('int');
     // Verification is bounded by the source node cap and the small stack cap.
     // Charge source nodes at their first executed instruction, in evaluation

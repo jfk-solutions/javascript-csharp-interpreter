@@ -5,6 +5,7 @@ import { simple, typeArguments } from './types.js';
 import { inferenceOwner } from './static-hints.js';
 
 const signatures = new WeakMap();
+const argumentHints = Symbol.for('csharp.hints');
 
 export function lambdaLocals(fn) {
   return signatures.get(fn)?.locals;
@@ -112,27 +113,63 @@ export function lambda(node,locals,expectedType,context,p) {
   return p.expressionTree({node,locals,delegateType,delegate,p,owner:metadata.lambdaOwner,type:expectedType});
 }
 
+function exactInt(value) {
+  return typeof value==='number' && Object.is(value,value|0);
+}
+
+function directIntegers(args,names,call,expectedType) {
+  if (!call || call.requestReference || call.delegateType!==expectedType ||
+      names?.some(Boolean)) return false;
+  const hints = args[argumentHints];
+  if (!hints) return false;
+  for (let i=0;i<args.length;i++)
+    if (hints[i]?.type!=='int' || hints[i].modifier) return false;
+  return true;
+}
+
+// Re-resolve the nearest binding on each call. A different enumeration can
+// close over the same syntax with different cells, types or shadowing.
+function bindCaptures(fields,locals,cells) {
+  for (let i=0;i<fields.length;i++) {
+    const {name,depth} = fields[i];
+    let frame=locals;
+    for (let j=1;j<depth;j++) {
+      if (!frame || frame.bindings.has(name)) return false;
+      frame=frame.parent;
+    }
+    const cell=frame?.bindings.get(name);
+    if (!cell?.direct || cell.type!=='int' || (!cell.set && !cell.constant) || !exactInt(cell.get())) return false;
+    cells[i]=cell;
+  }
+  return true;
+}
+
 function buildDelegate(node,locals,expectedType,context,p) {
   context.lambda = node;
   context.lambdaOwner = inferenceOwner(locals,p);
   const original = signature(node,expectedType,p,locals.owner);
   // A declared delegate can use the same integer plan as an inferred
   // projection only when neither its parameter nor its return needs conversion.
-  const parameter = original.parameters[0];
-  const exactDelegate = original.declared && parameter?.type==='int' && !parameter.modifier &&
-    !parameter.init && !original.refReturn && (original.result==='int' || original.result==='bool');
+  const arity = node.params.length;
+  const exactDelegate = original.declared && original.parameters.length===arity &&
+    original.parameters.every(param=>param.type==='int' && !param.modifier && !param.init) &&
+    !original.refReturn && (original.result==='int' || original.result==='bool');
   const planFor = (exactDelegate || !original.declared && !original.result) && !locals.checked && !node.async &&
-    node.params.length===1 && !node.modifiers?.[0] && !node.defaults?.[0] &&
-    (!node.types?.[0] || node.types[0]==='int') && node.body.kind==='return' &&
+    (arity===1 || arity===2) && !node.modifiers?.some(Boolean) && !node.defaults?.some(Boolean) &&
+    !node.types?.some(type=>type && type!=='int') && node.body.kind==='return' &&
     node.body.expr && !node.body.async && !node.body.cooperative && !node.body.iterator && p.lambdaPlan;
-  let lastType, lastOwner, lastContract, plan;
+  let lastType, lastOwner, lastContract, plan, cells;
   const body = p.bindEntry((args,types,names,call) => {
-    if (planFor && types && (types[0]?.declared ?? types[0])==='int' &&
-        args.length===1 && typeof args[0]==='number' && Object.is(args[0],args[0]|0)) {
-      plan ??= planFor(node);
-      if (plan && (!exactDelegate || original.result===plan.result)) {
-        const value = p.run(()=>plan.run(args));
-        const output = types[0]?.output;
+    if (planFor && args.length===arity && exactInt(args[0]) && (arity===1 || exactInt(args[1])) &&
+        (types ? (types[0]?.declared ?? types[0])==='int' &&
+          (arity===1 || (types[1]?.declared ?? types[1])==='int')
+          : exactDelegate && directIntegers(args,names,call,expectedType))) {
+      plan ??= planFor(node,locals);
+      if (plan && (!exactDelegate || original.result===plan.result) &&
+          (!plan.run.fields || bindCaptures(plan.run.fields,locals,cells ??= []))) {
+        const value = p.run(()=>plan.run(args,cells));
+        if (call) call.type = plan.result;
+        const output = types?.[0]?.output;
         if (output) output.declared = output.type = plan.result;
         return value;
       }
