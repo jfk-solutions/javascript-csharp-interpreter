@@ -13,6 +13,7 @@ const pages = [
   ['host','Host objects','Integration'],
   ['projects','Projects and sessions','Integration'],
   ['providers','Files and networking','Integration'],
+  ['custom-providers','Build your own providers','Integration'],
   ['managed','Managed DLLs','Integration'],
   ['limits','Limits and diagnostics','Operations'],
   ['performance','Performance','Operations']
@@ -21,10 +22,11 @@ const escape = s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>
 const plain = html=>html.replace(/<[^>]*>/g,'').trim();
 
 function render([slug,title,group]) {
-  const shared = ['providers','managed'].includes(slug);
+  const shared = ['providers','custom-providers','managed'].includes(slug);
   const input = (shared ? 'docs/' : 'site/guides/')+slug+'.md';
   let text = readFileSync(input,'utf8').replace(/^# [^\n]*\n/,'').trim();
-  if (shared) text=text.replaceAll('](../',']('+repository+'/blob/main/');
+  if (shared) text=text.replaceAll('](../',']('+repository+'/blob/main/')
+    .replace(/\]\((custom-providers|providers)\.md(?=[#)])/g,'](../$1/');
   if (slug==='clr') {
     text+='\n\n## Namespace inventory\n\nThese counts come from the [runtime catalog](../../#runtime). Each entry represents a type with selected members. Counts do not indicate full compatibility.\n\n| Namespace | Types |\n|---|---:|\n';
     for (const ns of catalog.filter(n=>!n.unavailable).sort((a,b)=>a.name.localeCompare(b.name,'en')))

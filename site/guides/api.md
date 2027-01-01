@@ -89,7 +89,7 @@ Two exported helpers adapt host functions.
 
 ## Select providers or virtual fixtures
 
-`providers` accepts optional `filesystem`, `console`, `http`, `httpListener`, `tcp` and `websocket` adapters. Use the [providers guide](../providers/) for contracts and deployment examples. The package exports provider helpers under `/providers` and Node-specific adapters under `/providers/node`.
+`providers` accepts optional `filesystem`, `console`, `http`, `httpListener`, `tcp` and `websocket` adapters. Use the [providers guide](../providers/) to choose an adapter or [build your own providers](../custom-providers/) with a plain JavaScript object. The package exports provider helpers under `/providers` and Node-specific adapters under `/providers/node`.
 
 - `virtualFiles` accepts iterable entries of the form `[path, data?]`. A trailing slash declares a directory. Data can be text, a `Uint8Array` or a size-only `{ byteLength }` record. Omit data for a name-only entry. The engine captures the tree at construction.
 - `virtualWritable` enables session-local changes to that tree. It defaults to `false`. Choose either this virtual tree or `providers.filesystem`. Use `virtualWorkingDirectory`, `virtualPathAliases` and `virtualDrives` to configure path resolution and drive metadata.

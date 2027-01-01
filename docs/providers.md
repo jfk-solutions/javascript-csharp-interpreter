@@ -4,6 +4,8 @@ Providers let a host choose which files, network destinations and output streams
 
 Import shared providers from `@jfk-solutions/javascript-csharp-interpreter/providers`. Import Node.js adapters from `@jfk-solutions/javascript-csharp-interpreter/providers/node` in Node.js entry points only.
 
+To supply your own backend, see [Build your own providers](custom-providers.md). The examples implement all six services with plain JavaScript objects and run without external resources.
+
 ## Run a script and publish its changes
 
 This example keeps the files in memory. Running it requires no host files or network connections.

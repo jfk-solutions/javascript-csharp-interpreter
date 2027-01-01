@@ -74,7 +74,7 @@ collect();
 for (const file of files) if (/\.html?$/i.test(file)) pages.set(file,scan(file));
 const guides = [...pages.keys()].filter(file=>/^docs\/[^/]+\/index\.html$/.test(file));
 if (!pages.has('index.html')) problems.push('Missing homepage index.html');
-if (guides.length<10) problems.push('Expected at least 10 built guides, found '+guides.length);
+if (guides.length<11) problems.push('Expected at least 11 built guides, found '+guides.length);
 for (const [file,{links}] of pages) for (const link of links) check(file,link);
 if (problems.length) throw new Error('Site checks failed\n'+problems.join('\n'));
 console.log('Verified '+checked+' local references in '+pages.size+' HTML pages including '+guides.length+' guides.');

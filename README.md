@@ -16,6 +16,8 @@ The host can mount a browser directory, Node.js files, IndexedDB, HTTP assets an
 
 [Provider guide and integration examples](docs/providers.md) cover file permissions, custom middleware, HTTP, WebSockets, TCP and console output. No provider is installed automatically.
 
+[Build your own providers](docs/custom-providers.md) shows how to implement a `FileSystemProvider` with live reads and controlled writes, capture console output and connect custom HTTP, listener, TCP and WebSocket services.
+
 ## Install and test
 
 Use Node.js 22 or newer for development. Run `npm ci` and `npm test` in this checkout. From a sibling application, run `npm install ../javascript-csharp-interpreter` to use the local ESM package.
