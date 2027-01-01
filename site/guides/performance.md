@@ -2,6 +2,8 @@ Measure the time to the first result separately from the cost of the next call. 
 
 ## Choose what to load
 
+Use `@jfk-solutions/javascript-csharp-interpreter/runtime` to run scripts without shipping the project analysis tools. It has the same constructor, sessions, multi-file execution and host bindings as the main entry. Use the main package if you call `analyzeProject()`. Choose one entry for the application.
+
 For syntax inspection, import `parse` from `@jfk-solutions/javascript-csharp-interpreter/parser`. An editor can load the interpreter when the user chooses **Run**.
 
 ```js
@@ -12,7 +14,7 @@ export function listTypes(source) {
 }
 
 export async function run(source) {
-  const { CSharpInterpreter } = await import('@jfk-solutions/javascript-csharp-interpreter');
+  const { CSharpInterpreter } = await import('@jfk-solutions/javascript-csharp-interpreter/runtime');
   const app = await new CSharpInterpreter().createAsync(source, 'Report');
   try {
     return await app.invoke('Run');
@@ -28,7 +30,7 @@ Enable ES module code splitting for both the page and its workers. Deploy every 
 
 ## Read the download sizes
 
-The [homepage size report](../../#size) measures minified ES2022 browser modules. The first table shows what each entry point downloads from an empty cache. Expand **Optional modules** to see how much each module adds after the interpreter has loaded. For instance, the managed DLL loader shares code with the interpreter. Its incremental size is smaller than its standalone size.
+The [homepage size report](../../#size) measures a minified ES2022 build with several entry points. The first table counts each entry's static dependencies from an empty cache. A bundler targeting only one entry can combine files differently and compress them more efficiently. Expand **Optional modules** to see how much each module adds after the interpreter has loaded. For instance, the managed DLL loader shares code with the interpreter. Cooperative call analysis loads only for sessions that need it.
 
 The virtual file storage row covers the shared file tree, which can also load for XML and ZIP operations. The file provider session row covers the bridge that tracks edits for `flush()`. Some namespaces share a module. Adding all rows would count shared files more than once. The full browser build counts each file once.
 
@@ -82,9 +84,18 @@ Run the benchmark from the repository root on an idle machine with the same Node
 ```sh
 npm run benchmark
 npm run benchmark -- --compare ../baseline --rounds 21
+npm run benchmark -- --generic --rounds 21
 npm run --silent benchmark -- --json > benchmark.json
 ```
 
 The harness warms up each workload, checks the result of each batch and alternates the order of comparable revisions. Compare median microseconds per operation for the same workload. Batch sizes vary. A speedup above one means the current checkout completed the workload faster. Inspect the raw samples in the JSON report when the difference is small.
 
 Use the parsing and creation cases for startup changes, the session entry case for repeated construction and the invocation cases for execution changes. These local measurements exclude browser downloads. Confirm improvements in the target application with representative scripts and data.
+
+## Compare source and bytecode
+
+C# source runs through a syntax tree evaluator. Simple integer loops can bind directly to local variables. On Node.js 24, `--generic` disables this optimization in the benchmark process so you can measure the same source with the general evaluator.
+
+The [managed assembly loader](../managed/) and `DynamicMethod` share a stack VM for Common Intermediate Language (CIL) bytecode. The verifier checks operands and stack types before the VM selects fast instructions for common operations. Every executed instruction consumes a step. Ordinary source does not automatically compile to CIL.
+
+Compare `source-sum-100` and `managed-sum-100` for repeated sums of 1 through 100. Source calls go through `invoke`; the VM uses an already bound method. The `managed-load-bind` case includes reading the assembly from memory, binding, one small call and disposal. A faster loop may still cost more for one-off use.

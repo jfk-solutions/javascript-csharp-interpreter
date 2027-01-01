@@ -1039,6 +1039,10 @@ Marshaled layouts assume default packing of 8 bytes and ANSI characters. Explici
 
 `source-sum-100` and `managed-sum-100` sum the same integers from 1 to 100. Both reuse an initialized entry point. The managed measurement calls a bound function directly. The source measurement includes method lookup via `invoke`. The separate `managed-load-bind` workload reads an assembly already in memory, binds the method, calls it once with 1 and disposes the assembly.
 
+Source execution uses the syntax tree evaluator. Run `npm run benchmark -- --generic --rounds 41` on Node.js 24 to disable the integer loop optimization in the benchmark process. Managed methods and `DynamicMethod` delegates use the verified CIL stack VM. It selects dense dispatch IDs and specializes unchecked Int32 addition, subtraction and multiplication after verification.
+
+For browser apps that run scripts without calling `analyzeProject()`, import `CSharpInterpreter` from `@jfk-solutions/javascript-csharp-interpreter/runtime`. This entry retains multi-file sessions, optional CLR loading and providers. The main package also includes project analysis.
+
 Run `npm run benchmark` for local medians. To compare against a second checkout, run `npm run benchmark -- --compare ../baseline --rounds 21`. The harness uses the same inputs for both versions, alternates their order each round and verifies checksums. Add `--json` to get the individual timings. Run benchmarks on an idle machine when possible.
 
 The measurements separate parsing, standalone creation and disposal, session entry construction, repeated invocations, arithmetic, script and host calls, LINQ and boxed array access. Session entry creation reuses a loaded project and preserves its static state. Timings exclude initial module downloads. Node.js results can differ from a browser worker.
