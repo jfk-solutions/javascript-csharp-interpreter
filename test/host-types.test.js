@@ -368,6 +368,55 @@ test('explicit and implicit conversions are scoped to a registered wrapper',()=>
   assert.deepEqual(modes,['explicit','implicit','implicit','implicit']);
 });
 
+test('typed CLR string arguments ask registered wrappers for string conversions even for integer scalars',t=>{
+  const box = {Value:4088}, calls = [];
+  const app = new CSharpInterpreter({
+    globals:{box},
+    hostScalarTypes:new WeakMap([[box,'int']]),
+    hostConversions:new WeakMap([[box,(type,mode)=>{
+      calls.push([type,mode]);
+      if (type==='string') return box.Value===null ? null : String(box.Value);
+    }]])
+  }).create(`
+    using System;
+    class Probe {
+      int Port() {
+        if (string.IsNullOrEmpty(box)) return -1;
+        if (int.TryParse(box,out int port)) return port;
+        return port;
+      }
+      bool Aliases() => !System.String.IsNullOrEmpty(box) && Int32.TryParse(box,out var n) && n==4088;
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Port'),4088);
+  assert.equal(app.invoke('Aliases'),true);
+  box.Value='invalid';
+  assert.equal(app.invoke('Port'),0);
+  box.Value='';
+  assert.equal(app.invoke('Port'),-1);
+  box.Value=null;
+  assert.equal(app.invoke('Port'),-1);
+  assert.deepEqual(calls,Array(8).fill(['string','implicit']));
+});
+
+test('CLR string parameters never unwrap unregistered or declined host objects',t=>{
+  const plain = {get Value(){assert.fail('read Value');},toString(){assert.fail('called toString');}};
+  const declined = Object.create(plain), malformed = {};
+  const app = new CSharpInterpreter({
+    globals:{plain,declined,malformed},
+    hostConversions:new WeakMap([[declined,()=>undefined],[malformed,()=>plain]])
+  }).create(`
+    class Probe {
+      bool Check() => !string.IsNullOrEmpty(plain) && !int.TryParse(plain,out var a)
+        && !string.IsNullOrEmpty(declined) && !int.TryParse(declined,out var b) && a==0 && b==0;
+      bool Bad() => string.IsNullOrEmpty(malformed);
+      bool ParseBad() => int.TryParse(malformed,out var result);
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Check'),true);
+  for (const name of ['Bad','ParseBad']) assert.throws(()=>app.invoke(name),/string host argument/);
+});
+
 test('host method writes a zero-row matrix through a typed out parameter',()=>{
   const Store={Read(out) {
     assert.ok(isReference(out));

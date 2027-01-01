@@ -167,6 +167,19 @@ export function system(runtime = {}) {
     }
   });
   const string = strings(tick);
+  // These CLR parameters require a string even when the wrapper's preferred
+  // scalar type is numeric. Consult only this session's explicit converters.
+  function stringArgument(value) {
+    if (value==null || typeof value!=='object' && typeof value!=='function') return value;
+    const convert = runtime.isType?.hostConversions?.get(value);
+    if (!convert) return value;
+    const result = convert('string','implicit');
+    if (result===undefined) return value;
+    if (result!==null && typeof result!=='string') throw new TypeError('Expected a string host argument');
+    return result;
+  }
+  const tryParseInt = (input,...args)=>numbers.int.TryParse(stringArgument(input),...args);
+  const isNullOrEmpty = input=>string.IsNullOrEmpty(stringArgument(input));
   function referenceEquals(a,b) {
     return a===b && (a==null || ['object','string','function'].includes(typeof a));
   }
@@ -192,6 +205,8 @@ export function system(runtime = {}) {
       return memory.convert(value,type);
     },
     member(value, key, context) {
+      if (value===numbers.int && key==='TryParse') return {result:'bool',get:()=>tryParseInt};
+      if (value===string && key==='IsNullOrEmpty') return {result:'bool',get:()=>isNullOrEmpty};
       if (value === Environment && ['TickCount64','TickCount','ProcessorCount'].includes(key))
         return {type:key === 'TickCount64' ? 'long' : 'int', get:()=>Environment[key]};
       return terminal.member(value,key) ?? memory.member(value,key,context) ?? member(value,key,tick,context?.receiverType,Environment.NewLine);
