@@ -1,3 +1,4 @@
+import { Thrown,makeException } from '../runtime/errors.js';
 import { TimeSpan } from './system/dates.js';
 import { format, typedComposite } from './system/strings.js';
 import { withArgumentTypes } from '../runtime/host.js';
@@ -115,5 +116,21 @@ export function diagnostics(context = {}) {
     TraceError:trace(error,'Error')
   });
   const processes = virtualProcessTypes(context);
-  return { globals: { Stopwatch, Debug, Trace, ...processes.globals }, classes: { Stopwatch: create, ...processes.classes } };
+  const FileVersionInfo = Object.freeze({
+    GetVersionInfo(path) {
+      if (path == null) throw new Thrown(makeException('ArgumentNullException','Missing file name',null,'fileName'));
+      const info = context.scriptAssembly;
+      if (!info || path !== info.location)
+        throw new Thrown(makeException('FileNotFoundException','No version metadata for this virtual file.'));
+      const literal = pattern=>context.assemblyAttributes?.find(a=>a.target === 'assembly' &&
+        pattern.test(a.name) && a.args[0]?.kind === 'literal' && typeof a.args[0].value === 'string')?.args[0].value;
+      const FileVersion = info.fileVersion ?? literal(/^(System\.Reflection\.)?AssemblyFileVersion(Attribute)?$/)
+        ?? literal(/^(System\.Reflection\.)?AssemblyVersion(Attribute)?$/) ?? null;
+      const ProductVersion = info.productVersion ?? literal(/^(System\.Reflection\.)?AssemblyInformationalVersion(Attribute)?$/) ?? FileVersion;
+      const value = Object.freeze({FileName:path,FileVersion,ProductVersion});
+      tag?.(value,'FileVersionInfo','System.Diagnostics.FileVersionInfo');
+      return value;
+    }
+  });
+  return { globals: { Stopwatch, Debug, Trace, FileVersionInfo, ...processes.globals }, classes: { Stopwatch: create, ...processes.classes } };
 }

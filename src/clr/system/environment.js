@@ -119,6 +119,28 @@ export function captureEnvironment(options = {}) {
   return Object.freeze(result);
 }
 
+// An unresolved closing percent can also open a subsequent reference.
+// Inserted values are literal and are never expanded a second time.
+function expandVariables(text,read) {
+  if (text == null) throw new Thrown(makeException('ArgumentNullException','Missing text',null,'name'));
+  if (typeof text !== 'string') throw new TypeError('Expected a string');
+  if (!read) return text;
+  let start = text.indexOf('%'), copied = 0, result = '';
+  while (start >= 0) {
+    const end = text.indexOf('%',start + 1);
+    if (end < 0) break;
+    const value = read(text.slice(start + 1,end));
+    if (value === null) { start = end; continue; }
+    if (result.length + start - copied + value.length > 1048576)
+      throw new RangeError('Environment expansion limit');
+    result += text.slice(copied,start) + value;
+    copied = end + 1;
+    start = text.indexOf('%',copied);
+  }
+  if (result.length + text.length - copied > 1048576) throw new RangeError('Environment expansion limit');
+  return result + text.slice(copied);
+}
+
 export function environmentMembers({ machineName, platform, newLine, processorCount, tickCount64, readVariable, readFolder }) {
   const osVersion = platform === undefined ? undefined : Object.freeze({ Platform: PlatformID[platform] });
   return Object.freeze({
@@ -126,6 +148,7 @@ export function environmentMembers({ machineName, platform, newLine, processorCo
     SpecialFolder, SpecialFolderOption,
     ...(readFolder && {GetFolderPath:readFolder}),
     ...(readVariable && {GetEnvironmentVariable:readVariable}),
+    ExpandEnvironmentVariables:name=>expandVariables(name,readVariable),
     ProcessorCount: processorCount,
     get TickCount64() { return tickCount64(); },
     get TickCount() {

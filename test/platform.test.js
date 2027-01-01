@@ -30,6 +30,26 @@ test('virtual special folders are snapshots with aliases and no create capabilit
     assert.throws(()=>new CSharpInterpreter({environment:{specialFolders:invalid}}),/Invalid entry/);
 });
 
+test('percent references expand once within the captured virtual environment',()=>{
+  const source = `using System; class App {
+    string Expand(string text) => Environment.ExpandEnvironmentVariables(text);
+  }`;
+  const variables = {Root:'/data',Other:'%Root%',Empty:'',Dollar:'$&',Long:'x'.repeat(600000)};
+  const app = new CSharpInterpreter({environment:{platform:'Win32NT',variables}}).create(source);
+  variables.Root = 'changed';
+  try {
+    assert.equal(app.invoke('Expand','%root%/Fonts'),'/data/Fonts');
+    assert.equal(app.invoke('Expand','%Root%%Other%%Empty%%Dollar%'),'/data%Root%$&');
+    assert.equal(app.invoke('Expand','%unknown%Root%/%%'),'%unknown/data/%%');
+    assert.equal(app.invoke('Expand','%PATH% %USERPROFILE%'),'%PATH% %USERPROFILE%');
+    assert.throws(()=>app.invoke('Expand',null),/Missing text/);
+    assert.throws(()=>app.invoke('Expand','%Long%%Long%'),/expansion limit/);
+  } finally { app.dispose(); }
+  const empty = new CSharpInterpreter().create(source);
+  try { assert.equal(empty.invoke('Expand','%PATH%'),'%PATH%'); }
+  finally { empty.dispose(); }
+});
+
 test('virtual process variables are opt-in snapshots and never inherit machine values',()=>{
   const source = `using System; class App {
     string Read(string key) => Environment.GetEnvironmentVariable(key);

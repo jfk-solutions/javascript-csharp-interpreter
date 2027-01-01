@@ -583,7 +583,11 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Runtime.InteropServices` | `Marshal.SizeOf` and `Marshal.OffsetOf` for sequential and explicit structs, including literal `Pack`, `Size` and `FieldOffset`. Virtual `RuntimeInformation`, `OSPlatform` and `Architecture` |
 | `System.ComponentModel`, `System.Drawing` | Property change arguments, invalid enum exceptions and selected named colors |
 
-`Assembly.GetExecutingAssembly()` and `Assembly.GetAssembly(typeof(Example))` describe virtual assemblies. The script version comes from a literal `[assembly: AssemblyVersion("2.7.12.0")]` or defaults to `0.0.0.0`. The location is always an empty string. Scripts cannot load assemblies or discover host paths.
+`Assembly.GetExecutingAssembly()` and `Assembly.GetAssembly(typeof(Example))` describe virtual assemblies. The script version comes from a literal `[assembly: AssemblyVersion("2.7.12.0")]` or defaults to `0.0.0.0`. The location defaults to an empty string. Scripts cannot load assemblies or discover host paths.
+
+Set `scriptAssembly: { location: '/app/Example.dll', fileVersion: '1.2.0.0', productVersion: '1.2-beta' }` to give the script a virtual identity. With `createAsync`, `System.Diagnostics.FileVersionInfo.GetVersionInfo(assembly.Location)` accepts only this exact location and never opens a file. Omitted versions use literal `AssemblyFileVersion` and `AssemblyInformationalVersion` attributes. File version falls back to the literal assembly version, product version to the file version. Missing values are null.
+
+`Environment.ExpandEnvironmentVariables` substitutes `%NAME%` once from the same virtual snapshot as `GetEnvironmentVariable`. Unknown references stay intact, including when the host supplies no variables. Expansion is limited to 1,048,576 characters.
 
 ### Waiting without blocking the browser
 

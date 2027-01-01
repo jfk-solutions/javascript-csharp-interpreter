@@ -253,6 +253,8 @@ export interface InterpreterOptions {
   diagnostics?: boolean;
   /** No HTTP requests are made without an explicit host callback. */
   httpTransport?: (request: HttpTransportRequest) => HttpTransportResponse | Promise<HttpTransportResponse>;
+  /** Virtual identity only. Location never grants access to a file. */
+  scriptAssembly?: { readonly location: string; readonly fileVersion?: string; readonly productVersion?: string };
   /** Virtual System.Environment values. Undefined machine and platform properties throw when accessed. */
   environment?: {
     osPlatform?: string;

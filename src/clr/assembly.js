@@ -9,7 +9,7 @@ export function assemblyMetadata(context,knownTypes) {
   function assembly(Name,parts) {
     let identity;
     const result = Object.freeze({
-      Location:'',
+      Location:Name === 'Script' ? context.scriptAssembly?.location ?? '' : '',
       GetName() {
         if (!identity) {
           identity = Object.freeze({Name,Version:createVersion(...parts)});

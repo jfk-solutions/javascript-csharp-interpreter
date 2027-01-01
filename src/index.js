@@ -63,7 +63,7 @@ function captureAliases(aliases,files) {
 export class CSharpInterpreter {
   constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
     hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
-    diagnostics = false, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives, virtualProcesses, virtualTcp,
+    diagnostics = false, scriptAssembly, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives, virtualProcesses, virtualTcp,
     virtualWorkingDirectory, virtualPathAliases, virtualWritable = false, virtualHttpListener, virtualCertificate } = {}) {
     if (typeof virtualWritable !== 'boolean' || virtualWritable && virtualFiles === undefined)
       throw new TypeError('Expected boolean virtualWritable and virtualFiles when enabled');
@@ -113,6 +113,18 @@ export class CSharpInterpreter {
       throw new TypeError('Expected boolean cooperativeSleep without a synchronous sleep adapter');
     this.cooperativeSleep = cooperativeSleep;
     this.environment = captureEnvironment(environment);
+    if (scriptAssembly !== undefined) {
+      if (!scriptAssembly || typeof scriptAssembly !== 'object') throw new TypeError('Expected scriptAssembly options');
+      const metadata = {};
+      for (const key of ['location','fileVersion','productVersion']) {
+        const entry = Object.getOwnPropertyDescriptor(scriptAssembly,key);
+        if (!entry && key !== 'location') continue;
+        if (typeof entry?.value !== 'string' || !entry.value || entry.value.length > 4096 || entry.value.includes('\0'))
+          throw new TypeError('Invalid scriptAssembly.'+key);
+        metadata[key] = entry.value;
+      }
+      this.scriptAssembly = Object.freeze(metadata);
+    }
     this.symbols = [...symbols];
     this.globals = globals;
     this.classes = classes;

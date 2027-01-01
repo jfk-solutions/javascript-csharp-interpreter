@@ -40,6 +40,40 @@ test('assembly metadata is local to one script and reads literal versions withou
   assert.equal(run('return System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString();'),'0.0.0.0');
 });
 
+test('file version metadata is local to the configured virtual assembly identity',async()=>{
+  const source = `
+    using System.Reflection;
+    [assembly: AssemblyVersion("2.7.12")]
+    [assembly: AssemblyFileVersion("4.1.1.0")]
+    [assembly: AssemblyInformationalVersion("4.1-preview")]
+    class Fixture {
+      string Read() {
+        var a = Assembly.GetAssembly(typeof(Fixture));
+        var info = System.Diagnostics.FileVersionInfo.GetVersionInfo(a.Location);
+        return $"{info.FileName} {info.FileVersion} {info.ProductVersion} {a.GetName().Version}";
+      }
+      bool Missing(string path) {
+        try { System.Diagnostics.FileVersionInfo.GetVersionInfo(path); return false; }
+        catch (System.IO.FileNotFoundException) { return true; }
+      }
+    }`;
+  const scriptAssembly = {location:'/virtual/Example.dll'};
+  const engine = new CSharpInterpreter({scriptAssembly});
+  scriptAssembly.location = 'changed';
+  const app = await engine.createAsync(source,'Fixture');
+  try {
+    assert.equal(app.invoke('Read'),'/virtual/Example.dll 4.1.1.0 4.1-preview 2.7.12.0');
+    assert.equal(app.invoke('Missing','/virtual/Other.dll'),true);
+  } finally { app.dispose(); }
+  const other = await new CSharpInterpreter({scriptAssembly:{location:'other',fileVersion:'2',productVersion:'custom'}}).createAsync(source,'Fixture');
+  try { assert.equal(other.invoke('Read'),'other 2 custom 2.7.12.0'); }
+  finally { other.dispose(); }
+  const empty = await new CSharpInterpreter().createAsync(source,'Fixture');
+  try { assert.equal(empty.invoke('Missing','/virtual/Example.dll'),true); }
+  finally { empty.dispose(); }
+  assert.throws(()=>new CSharpInterpreter({scriptAssembly:{get location(){throw Error('getter');}}}),/Invalid scriptAssembly/);
+});
+
 function run(body,types = '',options) {
   const instance = new CSharpInterpreter(options).create(`
     using System;
