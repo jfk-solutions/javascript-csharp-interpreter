@@ -41,13 +41,25 @@ export function disposal(p) {
     }
   }
 
-  return value=>{
+  return (value,enumerator=false)=>{
     const type = p.scriptType(value);
+    // A ref struct enumerator can use the Dispose pattern even without
+    // IDisposable. Prefer its accessible pattern to an explicit mapping.
+    if (enumerator && type?.modifiers.includes('ref') && type.methods.some(method=>
+        method.name==='Dispose' && !method.static && !method.explicitInterface &&
+        method.result==='void' && !method.generic?.length &&
+        (method.modifiers.includes('public') || method.modifiers.includes('internal')) &&
+        method.parameters.every(param=>param.init || param.modifier==='params'))) {
+      return p.member(value,'Dispose',{call:true}).get()();
+    }
     if (type && !owners.has(type)) owners.set(type,implicitOwner(type));
     const declaring = owners.get(type);
     if (!declaring && p.disposeExplicit(value)) return;
+    // Ordinary script enumerators need the actual interface contract.
+    // Host enumerators expose cleanup explicitly as an optional own member.
+    if (enumerator && type && !declaring) return;
     // Keep virtual dispatch active for overrides. CLR and host resources
     // without a script declaration still use the ordinary member boundary.
-    p.member(value,'Dispose',{call:true,declaring}).get()();
+    p.member(value,'Dispose',{call:true,declaring,optional:enumerator})?.get()();
   };
 }

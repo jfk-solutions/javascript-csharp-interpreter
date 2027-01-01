@@ -766,11 +766,25 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
           }
           break;
         }
-        for (const inner of p.iterationScopes(node,source,frame,hint)) {
-          const result = yield* execute(node.body,inner);
-          if (result?.label && result.label !== node.label) return result;
-          if (result?.flow === 'break') break;
-          if (result && result.flow !== 'continue') return result;
+        // A synchronous enumerator still has synchronous cleanup when its
+        // body awaits. Search filters before Dispose can replace the error.
+        const iterations = p.iterationScopes(node,source,frame,hint);
+        let fatal = false;
+        try {
+          for (let step=iterations.next();!step.done;step=iterations.next()) {
+            const result = yield* execute(node.body,step.value);
+            if (result?.label && result.label !== node.label) return result;
+            if (result?.flow === 'break') break;
+            if (result && result.flow !== 'continue') return result;
+          }
+        } catch (error) {
+          fatal = hostFailure(error);
+          try { handlers.search(error); }
+          catch (failure) { fatal = true; throw failure; }
+          throw error;
+        } finally {
+          try { iterations.return(); }
+          catch (failure) { if (!fatal) throw failure; }
         }
         break;
       }

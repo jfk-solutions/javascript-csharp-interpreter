@@ -2,6 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('a synchronous enumerator can replace the exception from an awaited body after filter search',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Threading.Tasks;
+    class Sample {
+      string log = "";
+      bool Observe(Exception e){log += e.Message + "/"; return true;}
+      public async Task<string> Run(){
+        try { foreach(int i in new Cursor()) { await Task.Yield(); throw new Exception("body"); } }
+        catch(Exception e) when (Observe(e)) {return log+e.Message;}
+        return "none";
+      }
+    }
+    class Cursor : IDisposable {
+      public Cursor GetEnumerator() => this;
+      public bool MoveNext()=> true;
+      public int Current => 2;
+      void IDisposable.Dispose() => throw new Exception("dispose");
+    }`,'Sample');
+  try { assert.equal(await instance.invoke('Run'),'body/dispose/dispose'); }
+  finally { instance.dispose(); }
+});
+
 function create(body,globals={}) {
   return new CSharpInterpreter({globals}).createAsync(
     'using System; using System.Threading.Tasks; class C {' + body + '}');

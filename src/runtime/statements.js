@@ -247,6 +247,7 @@ export function statements(p) {
     // Use the member boundary for both script enumerators and List<T> views.
     // Never consult a host object's JS iteration protocol.
     const iterator = member(source,'GetEnumerator').get()();
+    let fatal;
     try {
       while (member(iterator,'MoveNext').get()()) {
         const current = member(iterator,'Current');
@@ -254,9 +255,12 @@ export function statements(p) {
         if (cursor) cursor.boxedType = current.boxedType ?? current.type;
         yield value;
       }
+    } catch (error) {
+      fatal = search(error);
+      throw error;
     } finally {
-      const cleanup = member(iterator,'Dispose',{optional:true});
-      if (cleanup) cleanup.get()();
+      try { if (iterator != null) disposeResource(iterator,true); }
+      finally { if (fatal) throw fatal; }
     }
   }
 
@@ -342,11 +346,23 @@ export function statements(p) {
     const hint = {receiverNode:node.source};
     const source = evaluate(node.source,locals,undefined,hint);
     const direct = simpleBody(node.body);
-    for (const iteration of iterationScopes(node,source,locals,hint)) {
-      const result = direct ? executeBody(node.body,iteration) : yield* execute(node.body,iteration);
-      if (result?.label && result.label !== node.label) return result;
-      if (result?.flow === 'break') break;
-      if (result && result.flow !== 'continue') return result;
+    // JS for-of preserves the body's exception when iterator.return throws.
+    // C# runs filters first and lets a failing Dispose replace that exception.
+    const iterations = iterationScopes(node,source,locals,hint);
+    let fatal;
+    try {
+      for (let step=iterations.next();!step.done;step=iterations.next()) {
+        const result = direct ? executeBody(node.body,step.value) : yield* execute(node.body,step.value);
+        if (result?.label && result.label !== node.label) return result;
+        if (result?.flow === 'break') break;
+        if (result && result.flow !== 'continue') return result;
+      }
+    } catch (error) {
+      fatal = search(error);
+      throw error;
+    } finally {
+      try { iterations.return(); }
+      finally { if (fatal) throw fatal; }
     }
   }
 

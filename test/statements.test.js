@@ -1833,6 +1833,114 @@ test('async goto restores locals across awaits and skips guards at the target', 
   assert.equal(await instance.invoke('Run'),13);
 });
 
+test('foreach uses IDisposable mappings and ignores unrelated Dispose methods on ordinary classes',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    public class Sample {
+      public string Run(){
+        var one = new Once();
+        foreach(var item in one) break;
+        var two = new Plain();
+        foreach(var item in two) break;
+        var three = new Hidden();
+        foreach(var item in three) break;
+        return one.Log + "/" + two.Log + "/" + three.Log;
+      }
+    }
+    public class Once : IDisposable {
+      public string Log = "";
+      public Once GetEnumerator() => this;
+      public bool MoveNext()=> true;
+      public int Current => 2;
+      public void Dispose() => Log += "public";
+      void IDisposable.Dispose() => Log += "explicit";
+    }
+    public sealed class Plain {
+      public string Log = "";
+      public Plain GetEnumerator() => this;
+      public bool MoveNext()=> true;
+      public int Current => 2;
+      public void Dispose() => Log += "plain";
+    }
+    public class Base : IDisposable {
+      public string Log = "";
+      public void Dispose() => Log += "base";
+    }
+    public class Hidden : Base {
+      public Hidden GetEnumerator() => this;
+      public bool MoveNext()=> true;
+      public int Current => 2;
+      public new void Dispose() => Log += "hidden";
+    }
+  `,'Sample');
+  assert.equal(instance.invoke('Run'),'explicit//base');
+});
+
+test('foreach still recognizes the disposal pattern of a ref struct',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    public class Sample {
+      public string Log = "";
+      public string Run(){
+        var cursor = new Counter(this);
+        foreach(var item in cursor) break;
+        return Log;
+      }
+    }
+    public ref struct Counter {
+      Sample owner;
+      public Counter(Sample owner) { this.owner = owner; }
+      public Counter GetEnumerator() => this;
+      public bool MoveNext()=> true;
+      public int Current => 2;
+      internal void Dispose(int count = 1) => owner.Log += "pattern";
+    }
+  `,'Sample');
+  assert.equal(instance.invoke('Run'),'pattern');
+});
+
+test('foreach filters see the body failure before a disposing enumerator replaces it',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    public class Sample {
+      string log = "";
+      bool Observe(Exception e){log += e.Message + "/"; return true;}
+      public string Run(){
+        try { foreach(int i in new Cursor()) { throw new Exception("body"); } }
+        catch(Exception e) when (Observe(e)) {return log+e.Message;}
+        return "none";
+      }
+    }
+    public class Cursor : IDisposable {
+      public Cursor GetEnumerator() => this;
+      public bool MoveNext()=> true;
+      public int Current => 2;
+      public void Dispose() => throw new Exception("dispose");
+    }
+  `,'Sample');
+  assert.equal(instance.invoke('Run'),'body/dispose/dispose');
+});
+
+test('a failing enumerator cleanup cannot turn a host error into a catchable script exception',()=>{
+  const failure = new Error('host callback failed');
+  const instance = new CSharpInterpreter({globals:{Fail(){ throw failure; }}}).create(`
+    using System;
+    class Sample {
+      public void Run() {
+        try { foreach(int i in new Cursor()) Fail(); }
+        catch (Exception) { }
+      }
+    }
+    class Cursor : IDisposable {
+      public Cursor GetEnumerator() => this;
+      public bool MoveNext()=> true;
+      public int Current => 2;
+      public void Dispose() => throw new Exception("dispose");
+    }
+  `,'Sample');
+  assert.throws(()=>instance.invoke('Run'),error=>error===failure);
+});
+
 test('foreach walks rectangular arrays in row-major order and disposes custom enumerators', () => {
   let index = 0, closed = false;
   const instance = script(`
