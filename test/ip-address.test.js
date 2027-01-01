@@ -2,6 +2,36 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('IP address and endpoint formatting follows the current value without coercing host objects', async t=>{
+  let touched = false;
+  const fake = {
+    get ToString() { touched = true; return ()=>'host'; },
+    toString() { touched = true; return 'host'; },
+    [Symbol.toPrimitive]() { touched = true; return 'host'; }
+  };
+  const app = await new CSharpInterpreter({globals:{fake}}).createAsync(`
+    using System.Net;
+    class AddressFormatting {
+      string Report(string input) {
+        var address = IPAddress.Parse(input);
+        var endpoint = new IPEndPoint(address, 80);
+        var first = "IP: " + address + " / " + endpoint;
+        endpoint.Port = 443;
+        return first + $" -> {address} / {endpoint}";
+      }
+      string FakeConcat() => "IP: " + fake;
+      string FakeInterpolation() => $"{fake}";
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Report','192.0.2.1'),
+    'IP: 192.0.2.1 / 192.0.2.1:80 -> 192.0.2.1 / 192.0.2.1:443');
+  assert.equal(app.invoke('Report','fe80:0:0:0:0:0:0:a%2'),
+    'IP: fe80::a%2 / [fe80::a%2]:80 -> fe80::a%2 / [fe80::a%2]:443');
+  assert.throws(()=>app.invoke('FakeConcat'),/Expected a scalar value/);
+  assert.throws(()=>app.invoke('FakeInterpolation'),/Expected a scalar value/);
+  assert.equal(touched,false);
+});
+
 test('endpoint and frame values keep transport disabled and enforce buffer limits', async () => {
   let touched = false;
   const fake = {toString(){ touched = true; return '127.0.0.1'; }};

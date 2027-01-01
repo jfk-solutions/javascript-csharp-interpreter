@@ -2,6 +2,7 @@ import { Thrown } from '../runtime/errors.js';
 import { isReference } from '../runtime/references.js';
 import { isArray, itemAt } from './sequence.js';
 import { HttpStatusCode, statusType } from './http-status.js';
+import { registerFormatter } from './system/strings.js';
 
 export const AddressFamily = Object.freeze({
   Unknown: -1, Unspecified: 0, InterNetwork: 2, InterNetworkV6: 23
@@ -143,6 +144,7 @@ export function ipAddress({ tag, registerEnum } = {}) {
       ToString: () => v6 ? formatIPv6(bytes, scope) : bytes.join('.')
     });
     addresses.set(value, { bytes, scope });
+    registerFormatter(value, value.ToString);
     tag?.(value, 'IPAddress', 'System.Net.IPAddress');
     return value;
   }
@@ -217,6 +219,7 @@ export function ipAddress({ tag, registerEnum } = {}) {
         '['+address.ToString()+']:'+port : address.ToString()+':'+port
     });
     endpoints.add(result);
+    registerFormatter(result, result.ToString);
     tag?.(result,'IPEndPoint','System.Net.IPEndPoint','EndPoint','System.Net.EndPoint');
     return result;
   }
