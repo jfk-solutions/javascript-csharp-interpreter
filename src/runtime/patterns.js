@@ -160,6 +160,8 @@ export function patterns(p,evaluate) {
 
   function matches(pattern,value,locals,sourceType,declaredType = sourceType,cache = {}) {
     tick();
+    const owner = locals.owner ?? p.scriptType(locals.receiver);
+    const targetType = pattern.name && !pattern.name.startsWith('global::') ? p.expand(pattern.name,owner) : pattern.name;
     // Type and constant patterns on a declared union inspect the payload.
     // Boxing first (object or IUnion) tests the wrapper, as do var and {}.
     const type = p.scriptType(value);
@@ -229,9 +231,9 @@ export function patterns(p,evaluate) {
         break;
       }
       case 'positional': {
-        if (value == null || pattern.name && !isType(value,pattern.name,sourceType)) return false;
+        if (value == null || targetType && !isType(value,targetType,sourceType,owner)) return false;
         const fields = cached(cache,'#tuple'+pattern.items.length,()=>deconstruct(
-          value,pattern.items,pattern.name ?? sourceType,locals.owner ?? p.scriptType(locals.receiver)));
+          value,pattern.items,targetType ?? sourceType,owner));
         if (!fields) return false;
         for (const [i,sub] of pattern.items.entries()) {
           if (sub.kind==='discard') continue;
@@ -251,9 +253,9 @@ export function patterns(p,evaluate) {
           const constant = namedString(expr,locals);
           if (constant!==undefined) return matchesText(value,sourceType,constant);
         }
-        if (value == null || pattern.name && !isType(value,pattern.name,sourceType)) return false;
+        if (value == null || targetType && !isType(value,targetType,sourceType,owner)) return false;
         for (const {key,pattern:sub} of pattern.properties ?? []) {
-          let current = value, currentType = pattern.name ?? sourceType, entry = cache;
+          let current = value, currentType = targetType ?? sourceType, entry = cache;
           const parts = key.split('.');
           for (const [i,part] of parts.entries()) {
             if (current == null) return false;
@@ -274,7 +276,7 @@ export function patterns(p,evaluate) {
     if (pattern.binding && pattern.binding !== '_') {
       // A var pattern on an object element still introduces an object
       // variable. Keep its dynamic type separately for is and GetType().
-      const target = pattern.name ?? declaredType ?? sourceType;
+      const target = targetType ?? declaredType ?? sourceType;
       if (['object','dynamic'].includes(simple(target))) {
         const cell = declare(locals,pattern.binding,value,target,false,undefined,declaredType);
         cell.boxedType = sourceType;

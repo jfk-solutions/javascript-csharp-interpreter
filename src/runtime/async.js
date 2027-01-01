@@ -330,11 +330,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         const rhs = yield* snapshot(node.right,ref.type);
         context.type = ref.type;
         if (node.op === '=' || node.op === '??=') {
-          value = rhs.value;
-          ref.set(value,rhs.numericType,rhs.boxedType);
-          if (boxes(ref.type))
-            context.boxedType = ref.boxedType = rhs.boxedType ?? rhs.numericType;
-          return value;
+          return p.assignValue(ref,rhs.value,{type:rhs.numericType,boxedType:rhs.boxedType},context);
         }
         value = evaluate({kind:'binary',op:node.op.slice(0,-1),
           left:literal(value,ref.type),right:rhs},frame);
@@ -442,9 +438,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
             }
             const ref = location();
             const rhs = yield* snapshot(item.right,ref.type);
-            if (!ref.set) throw new Error('Invalid assignment');
-            ref.set(rhs.value,rhs.numericType,rhs.boxedType);
-            if (boxes(ref.type)) ref.boxedType = rhs.boxedType ?? rhs.numericType;
+            p.assignValue(ref,rhs.value,{type:rhs.numericType,boxedType:rhs.boxedType});
           }
         }
         yield* populate(()=>value,node.init);

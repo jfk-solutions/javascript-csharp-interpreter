@@ -3,6 +3,33 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { arrayDimensions, createRectangularArray } from '../src/arrays.js';
 
+test('array and string indexing throw catchable bounds exceptions distinct from slices and lists',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Collections.Generic;
+    class Probe {
+      int Bounds() {
+        int failures = 0;
+        int[] values = {1,2};
+        int[,] matrix = new int[1,2];
+        var list = new List<int> {1,2};
+        var text = "ab";
+        try { values[2] = 3; } catch (IndexOutOfRangeException) { failures++; }
+        try { _ = values[^3]; } catch (IndexOutOfRangeException) { failures++; }
+        try { _ = matrix[1,0]; } catch (IndexOutOfRangeException) { failures++; }
+        try { _ = text[^0]; } catch (IndexOutOfRangeException) { failures++; }
+        try { _ = text[3..]; } catch (ArgumentOutOfRangeException) { failures++; }
+        try { _ = values[2..1]; } catch (ArgumentOutOfRangeException) { failures++; }
+        try { _ = list[2]; } catch (ArgumentOutOfRangeException e) {
+          if (e.ParamName == "index") failures++;
+        }
+        return failures;
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Bounds'),7);
+});
+
 test('Array.Empty preserves closed element types and typed defaults independently of length', () => {
   const script = new CSharpInterpreter().create(`
     using System;

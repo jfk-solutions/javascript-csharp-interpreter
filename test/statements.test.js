@@ -6,6 +6,60 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('catch filters use the declaring namespace aliases through await, finally and rethrow',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Threading.Tasks;
+    using Recovery = System.FormatException;
+    public class Sample {
+      public async Task<string> Run() {
+        string trace = "";
+        try { await Worker.Inner.Fail(); }
+        catch (Recovery) { trace += "wrong"; }
+        catch (Exception e) when (e is InvalidOperationException where && where.Message=="x") {trace += "outer"; }
+        finally { await Task.Yield(); trace += "!"; }
+        return Worker.Inner.Trace + trace;
+      }
+    }
+    namespace Worker {
+      using Recovery = System.InvalidOperationException;
+      public static class Inner {
+        public static string Trace = "";
+        public static async Task Fail() {
+          try {
+            try { await Task.Yield(); throw new InvalidOperationException("x"); }
+            catch (Recovery when) when (when.Message == "x") {
+              await Task.Yield(); Trace += "caught/"; throw;
+            }
+            finally { await Task.Yield(); Trace += "finally/"; }
+          }
+          catch (Exception e) when (e is Recovery { Message: "x" } where) {
+            await Task.Yield(); Trace += where.Message + "/"; throw;
+          }
+        }
+      }
+    }
+  `,'Sample');
+  assert.equal(await instance.invoke('Run'),'caught/finally/x/outer!');
+});
+
+test('an exception type alias binds a declaration pattern in a synchronous filter',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    using Recovery = System.InvalidOperationException;
+    class Sample {
+      public string Run() {
+        try { throw new InvalidOperationException("reason"); }
+        catch (Exception e) when (e is Recovery where && where.Message.Length > 0) {
+          return where.Message;
+        }
+        catch (Exception) { return "other"; }
+      }
+    }
+  `);
+  assert.equal(instance.invoke('Run'),'reason');
+});
+
 test('extension lookup selects the nearest applicable declarations before considering imported overloads',()=>{
   const source = `
     using GlobalExtensions;
@@ -1780,6 +1834,66 @@ test('labeled continue and break leave nested switches and loops', () => {
     }
   `);
   assert.equal(instance.invoke('Run'),2);
+});
+
+test('lock evaluates its target once and a null object raises ArgumentNullException before entry', () => {
+  const instance = script(`
+    int calls;
+    object Gate(bool missing) { calls++; return missing ? null : new object(); }
+    string Run(bool missing) {
+      calls = 0;
+      try {
+        lock (Gate(missing)) { calls += 10; }
+        return "entered/" + calls;
+      }
+      catch (System.ArgumentNullException error) { return error.ParamName + "/" + calls; }
+    }
+  `);
+  assert.equal(instance.invoke('Run',true),'obj/1');
+  assert.equal(instance.invoke('Run',false),'entered/11');
+});
+
+test('unsafe blocks allow managed control flow, references and ordinary operators', () => {
+  const instance = script(`
+    int Run(int seed) {
+      unsafe {
+        int[] values = { seed, 3 };
+        ref int first = ref values[0];
+        first = first * 2;
+        int sum = sizeof(int);
+        foreach (var value in values) sum += value;
+        unsafe { if ((sum & 1) != 0) return sum; }
+      }
+      return 0;
+    }
+    string Literal() { unsafe { return "int* -> &value"; } }
+    void Loop() { unsafe { while (true) {} } }
+  `,{maxSteps:300});
+  assert.equal(instance.invoke('Run',2),11);
+  assert.equal(instance.invoke('Run',7),21);
+  assert.equal(instance.invoke('Literal'),'int* -> &value');
+  assert.throws(()=>instance.invoke('Loop'),/step limit/i);
+});
+
+test('unsafe memory syntax is rejected before any statement in the block runs', () => {
+  const globals = {Touch:()=>assert.fail('unexpected side effect')};
+  for (const body of [
+    'int* p = null;',
+    'Address p = null;',
+    'delegate*<int, int> fn = null;',
+    'int[] a = new int[1]; fixed (int* p = a) { *p = 10; }',
+    'Span<int> values = stackalloc int[1];',
+    'return *Get();',
+    'return Get()->Value;',
+    'return Read(&n);',
+    'return Read((int*)Get());'
+  ]) {
+    const instance = new CSharpInterpreter({globals}).create(`
+      using unsafe Address = byte*;
+      class Sample { int Run(int n) { unsafe { Touch(); ${body} } return 0; } }
+    `);
+    assert.throws(()=>instance.invoke('Run',1),/unsafe/i,body);
+  }
 });
 
 test('unsafe and fixed syntax never grant pointer access', () => {

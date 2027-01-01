@@ -160,21 +160,20 @@ export function staticCandidate(p,template,owner,node,locals) {
 }
 
 export function argumentTargets(p) {
-  return function plan(fn,nodes,locals,types,delegateType) {
+  function plan(fn,nodes,locals,types,delegateType,levels) {
     const trees = !!p.expressionTree;
     if (!nodes.some(node=>needsTarget(node,trees))) return;
-    let levels;
     if (typeof fn==='string') {
       const owner = p.lookupType(fn,locals.owner);
       if (!owner) return;
       levels = [{owner,methods:owner.methods.filter(m=>!m.static && m.name===owner.name)}];
-    } else levels = p.argumentLevels?.(fn,delegateType,locals) ?? p.isType.methodGroups.get(fn);
+    } else levels ??= p.argumentLevels?.(fn,delegateType,locals) ?? p.isType.methodGroups.get(fn);
     if (!levels) return;
     const names = nodes.map(node=>node.argName);
     const later = [];
     return (index,values)=>{
       if (!needsTarget(nodes[index],trees)) return;
-      const args = values.slice(0,index), metadata = values[hints].slice(0,index);
+      const args = values.slice(0,index), metadata = index ? values[hints].slice(0,index) : [];
       Object.defineProperty(args,hints,{value:metadata});
       // The async evaluator holds reference locations separately until the
       // last await. Keep their passing mode without obtaining a real cell.
@@ -202,5 +201,28 @@ export function argumentTargets(p) {
         return choose(options,first.method.name).target;
       }
     };
+  }
+  // An indexer has no callable method group before the key is evaluated.
+  // Consult its declared contract for parameter names and target types;
+  // dispatch still selects the concrete accessor after evaluating the keys.
+  plan.indexer = (target,context,nodes,locals)=>{
+    const actual = p.scriptType(target);
+    if (!actual || !nodes.some(node=>needsTarget(node,!!p.expressionTree))) return;
+    const declared = context.receiverType && p.lookupType(context.receiverType,context.owner);
+    const owners = new Set([declared || actual]), levels = [];
+    for (const owner of owners) {
+      p.tick();
+      const methods = owner.fields.filter(field=>field.name==='this' && field.parameters &&
+        !field.static && !field.explicitInterface);
+      if (methods.length) levels.push({owner,methods});
+      const bases = owner.kind==='interface' ? owner.bases : owner.base ? [owner.base] : [];
+      for (const name of bases) {
+        const base = p.lookupType(name,owner.baseLexical ?? owner);
+        if (base && (owner.kind==='interface' || base.kind!=='interface')) owners.add(base);
+        if (owners.size>256) throw new RangeError('Indexer inheritance limit');
+      }
+    }
+    if (levels.length) return plan(undefined,nodes,locals,undefined,undefined,levels);
   };
+  return plan;
 }

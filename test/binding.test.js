@@ -421,6 +421,49 @@ test('constrained extension lookup initializes only the selected declaration',()
   assert.equal(script.invoke('Run'),'UInt32');
 });
 
+test('exception constraints use CLR base classes and script ancestry without constructing rejected types',t=>{
+  const script = new CSharpInterpreter().create(`
+    using System;
+    namespace Domain {
+      class Problem : System.ArgumentException {}
+      class Missing : Problem {}
+      class InvalidOperationException {}
+    }
+    class App {
+      bool ExceptionType<T>() where T : Exception => true;
+      bool Argument<T>() where T : System.ArgumentException => true;
+      bool Build<T>() where T : Exception, new() => new T() is Exception;
+      bool Run() => ExceptionType<System.InvalidOperationException>() &&
+        ExceptionType<System.IO.FileNotFoundException>() && ExceptionType<Exception>() &&
+        Argument<ArgumentNullException>() && Argument<Domain.Missing>() && Build<FormatException>();
+      bool Sibling() => Argument<FormatException>();
+      bool Wrong() => ExceptionType<int>();
+      bool Shadow() => ExceptionType<Domain.InvalidOperationException>();
+    }`,'App');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Run'),true);
+  for (const name of ['Sibling','Wrong','Shadow']) assert.throws(()=>script.invoke(name),/Unknown method/);
+});
+
+test('generic catch filters honor exception constraints across await and finally',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Threading.Tasks;
+    class App {
+      async Task<string> Probe<T>() where T:Exception {
+        try { await Task.Yield(); throw new InvalidOperationException("x"); }
+        catch(T error) when (error.Message=="x") { return "G"; }
+        catch(Exception) { return "g"; }
+        finally { await Task.Yield(); }
+      }
+      Task<string> Match() => Probe<InvalidOperationException>();
+      Task<string> Miss() => Probe<ArgumentException>();
+    }`,'App');
+  t.after(()=>script.dispose());
+  assert.equal(await script.invoke('Match'),'G');
+  assert.equal(await script.invoke('Miss'),'g');
+});
+
 test('constraints recognize common CLR interfaces, delegates, enums and nullable values',()=>{
   const script = new CSharpInterpreter().create(`
     enum Color { Green }

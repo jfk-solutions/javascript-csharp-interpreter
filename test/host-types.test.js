@@ -3,6 +3,65 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter, createReference, isReference, createRectangularArray, arrayDimensions,
   createDecimal, decimalText, isDecimal } from '../src/index.js';
 
+test('explicit reference casts check script inheritance, interfaces, closed types and lexical aliases',t=>{
+  const script = new CSharpInterpreter().create(`
+    using System;
+    using Chosen = Left.Child;
+    namespace Left {
+      public interface ITag {}
+      public class Parent {}
+      public class Child : Parent, ITag {}
+      public class Box<T> {}
+    }
+    namespace Right {
+      class Child : Left.Parent {}
+      class Probe {
+        Left.Parent Node => new Left.Child();
+        int Check() {
+          int checks = 0;
+          object value = Node;
+          if ((Chosen)value == value && (Left.ITag)value == value) checks++;
+          if ((Child)(object)null == null && (value as Child) == null) checks++;
+          try { _ = (Child)Node; } catch (InvalidCastException) { checks++; }
+          try { _ = (Left.ITag)(object)new Child(); } catch (InvalidCastException) { checks++; }
+          try { _ = (Left.Box<int>)(object)new Left.Box<string>(); }
+          catch (InvalidCastException) { checks++; }
+          return checks;
+        }
+      }
+    }`,'Right.Probe');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Check'),5);
+});
+
+test('explicit script casts honor lazy host identity grants and registered conversions',t=>{
+  const accepted = {}, wrapper = {}, rejected = {get Name(){assert.fail('read untrusted object');}};
+  const allowed = new WeakMap();
+  const script = new CSharpInterpreter({
+    globals:{accepted,wrapper,rejected},hostTypes:allowed,
+    hostConversions:new WeakMap([[wrapper,(type,mode)=>type==='Tag' && mode==='explicit' ? accepted : undefined]])
+  }).create(`
+    using System;
+    class Tag {}
+    class Input { public static explicit operator Tag(Input value) => new Tag(); }
+    class Probe {
+      object Accepted() => (Tag)accepted;
+      object Converted() => (Tag)wrapper;
+      bool UserDefined() => (Tag)new Input() is Tag;
+      bool Rejected() {
+        try { _ = (Tag)rejected; return false; }
+        catch (InvalidCastException) { return true; }
+      }
+    }`,'Probe');
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Rejected'),true);
+  assert.throws(()=>script.invoke('Accepted'),e=>e.value?.Name==='InvalidCastException');
+  allowed.set(accepted,['Tag']);
+  assert.equal(script.invoke('Accepted'),accepted);
+  assert.equal(script.invoke('Converted'),accepted);
+  assert.equal(script.invoke('UserDefined'),true);
+});
+
 test('boxed characters and one-character strings keep distinct is and as behavior',t=>{
   const instance = new CSharpInterpreter().create(`
     class Probe {

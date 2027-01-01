@@ -9,7 +9,7 @@ import {isTuple,makeTuple,tupleFields} from './tuples.js';
 import { Thrown, makeException } from './errors.js';
 import { scalar, bounded } from './operators.js';
 import {checked,narrow,arithmetic,arithmeticResult,promotion} from './integral.js';
-import {simple,scalarBoxType} from './types.js';
+import {simple,scalarBoxType,typeArguments} from './types.js';
 import {fit64} from '../integer.js';
 import {liftedOperators,requireValue} from './lifted.js';
 import {managedSpan,spanAccess,stackElement,inlineSpan} from './spans.js';
@@ -21,6 +21,7 @@ import {fromEnd,range,makeIndex,makeRange,startIndex} from './range.js';
 const skipped = Symbol('null chain');
 const dimensions = Symbol.for('csharp.dimensions');
 const arrayType = Symbol.for('csharp.arrayType');
+const dictionaryTypes = new Set(['Dictionary','SortedList','ConcurrentDictionary']);
 const integralType = /^(?:s?byte|u?short|u?int|u?long|n?u?int|(?:System\.)?U?Int(?:16|32|64))$/;
 function integerType(value,type,other) {
   if ((!type || type === 'dynamic' || type === 'var') && typeof other === 'bigint' && Number.isSafeInteger(value))
@@ -57,10 +58,12 @@ function mayLift(type) {
   return typeof type === 'string' && (type.endsWith('?') || type.endsWith('>'));
 }
 
-function offset(key,length) {
+function offset(key,length,index=false) {
   const pos = key?.[fromEnd] !== undefined ? length - key[fromEnd] : key;
-  if (!Number.isSafeInteger(pos) || pos < 0 || pos > length)
-    throw new RangeError('Invalid range index');
+  // Single-element indices are checked by the target's indexer. Range bounds
+  // have a distinct exception contract and may point one past the last item.
+  if (!index && (!Number.isSafeInteger(pos) || pos < 0 || pos > length))
+    throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid range index'));
   return pos;
 }
 
@@ -158,23 +161,33 @@ export function expressions(p) {
     if (span) {
       if (node.args.length!==1) throw new TypeError('Expected one span index');
       const key = evaluate(node.args[0],locals);
-      if (!key?.[range]) return span.at(key?.[fromEnd]!==undefined ? offset(key,span.length) : startIndex(key) ?? key);
+      if (!key?.[range]) return span.at(key?.[fromEnd]!==undefined ? offset(key,span.length,true) : startIndex(key) ?? key);
       const start = offset(key.left ?? 0,span.length);
       const end = offset(key.right ?? span.length,span.length);
       const view = inline ? spanAccess(inlineSpan(inline,!context.receiverRef)) : span;
       return {type:view.type,get:()=>view.slice(start,end-start)};
     }
+    const targets = p.argumentTargets.indexer(target,context,node.args,locals);
     if (node.args.length > 1 && !Array.isArray(target) && typeof target !== 'string') {
-      const indices = argumentsList(node.args,locals,node);
+      const indices = argumentsList(node.args,locals,node,undefined,undefined,targets);
       return member(target,indices[0],{...context,index:true,indices,indexNames:node.args.map(arg=>arg.argName)});
     }
     const type = Array.isArray(target) ? target[arrayType] : undefined;
+    // CLR dictionary and List indexers bypass script overload binding.
+    // Use their registered generic type, never infer it from a host property.
+    let keyType;
+    if (p.userConversion && node.args.length === 1) {
+      const owner = isType.hostTypes.get(target)?.[0];
+      if (target instanceof Map && dictionaryTypes.has(simple(owner))) keyType = typeArguments(owner)[0];
+      if (Array.isArray(target) && simple(owner) === 'List') keyType = 'int';
+    }
     let ref;
     for (const arg of node.args) {
       // Preserve the key's declared and boxed types without evaluating it twice.
       // Array and string indices are always offsets.
-      const hint = !Array.isArray(target) && typeof target !== 'string' ? {} : undefined;
-      const key = evaluate(arg,locals,undefined,hint);
+      const hint = keyType || !Array.isArray(target) && typeof target !== 'string' ? {} : undefined;
+      let key = evaluate(arg,locals,keyType ?? targets?.(0,[]),hint);
+      if (keyType) key = implicitArgument(keyType,key,hint);
       if (ref) target = ref.get();
       if (hint && arg.callerText !== undefined) hint.callerText = arg.callerText;
       const startBased = typeof key==='object' ? startIndex(key) : undefined;
@@ -208,7 +221,7 @@ export function expressions(p) {
         if (typeof target !== 'string' && !Array.isArray(target)) throw new TypeError('Expected array or string');
         const start = offset(key.left ?? 0,target.length);
         const end = offset(key.right ?? target.length,target.length);
-        if (end < start) throw new RangeError('Invalid range');
+        if (end < start) throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid range'));
         ref = {type,get:() => {
           if (typeof target === 'string') return target.slice(start,end);
           const items = [];
@@ -222,7 +235,7 @@ export function expressions(p) {
           return items;
         }};
       } else {
-        const pos = key?.[fromEnd] !== undefined ? offset(key,member(target,'Length').get()) : startBased ?? key;
+        const pos = key?.[fromEnd] !== undefined ? offset(key,member(target,'Length').get(),true) : startBased ?? key;
         ref = member(target,pos,{...context,index:true,indexHint:pos===key ? hint : {type:'int'},
           indexName:arg.argName});
         const row = rowTypes.get(target);
@@ -246,8 +259,12 @@ export function expressions(p) {
   function collectionArgument(parameters,i,node,value,hint) {
     if (node.modifier) return value;
     const type = (node.argName ? parameters.find(x=>x.name===node.argName) : parameters[i])?.type;
+    return implicitArgument(type,value,hint);
+  }
+
+  function implicitArgument(type,value,hint) {
     if (!type || type === hint.type) return value;
-    const convert = p.userConversion(value,type,'implicit',false,hint.type);
+    const convert = p.userConversion?.(value,type,'implicit',false,hint.type);
     if (!convert) return value;
     hint.type = type;
     delete hint.boxedType;
@@ -256,12 +273,25 @@ export function expressions(p) {
     return convert();
   }
 
-  function argumentsList(nodes,locals,node,fn,delegateType) {
+  // The value of an assignment is the converted value, including after an
+  // await. Initializers and ??= follow the same conversion as a plain write.
+  function assignValue(ref,value,hint,context) {
+    const result = implicitArgument(ref.type,value,hint);
+    write(ref,result,hint.type,hint.boxedType);
+    if (context) context.type = ref.type ?? hint.type;
+    if (['object','dynamic'].includes(simple(ref.type))) {
+      ref.boxedType = hint.boxedType ?? hint.type;
+      if (context) context.boxedType = hint.boxedType ?? hint.type;
+    }
+    return result;
+  }
+
+  function argumentsList(nodes,locals,node,fn,delegateType,indexTargets) {
     const hints = nodes.map(()=>({}));
     const values = [];
     Object.defineProperty(values,Symbol.for('csharp.hints'),{value:hints});
     const plan = fn && p.handlerArguments?.(fn,nodes,locals,node?.types);
-    const targets = fn && p.argumentTargets(fn,nodes,locals,node?.types,delegateType);
+    const targets = indexTargets ?? (fn && p.argumentTargets(fn,nodes,locals,node?.types,delegateType));
     const collection = p.collectionParameters?.get(fn)?.();
     for (let i=0;i<nodes.length;i++) {
       const target = plan?.(i,values);
@@ -365,8 +395,7 @@ export function expressions(p) {
             : member(value,left.name,{initializer:true});
           const hint = {};
           const item = evaluate(right,locals,ref.type,hint);
-          write(ref,item,hint.type,hint.boxedType);
-          if (['object','dynamic'].includes(simple(ref.type))) ref.boxedType = hint.boxedType ?? hint.type;
+          assignValue(ref,item,hint);
         }
       } else {
         const args = item.kind === 'array' && item.initializer ? item.items : [item];
@@ -636,7 +665,7 @@ export function expressions(p) {
         // "as" tests compatibility without invoking a conversion operator.
         // Explicit operators are selected by the operand's declared type,
         // including small long/ulong values stored as JavaScript numbers.
-        if (node.soft) return isType(value,node.name,source.boxedType ?? source.type) ? value : null;
+        if (node.soft) return isType(value,node.name,source.boxedType ?? source.type,locals.owner) ? value : null;
         // An explicit unbox must match the value type. Numeric conversions
         // apply only after unboxing, e.g. (int)(long)boxedLong.
         if (simple(source.type) === 'object') {
@@ -648,7 +677,7 @@ export function expressions(p) {
         }
         if (value==null && nullableType(source.type) && !nullableType(node.name) &&
             nullableType(node.name+'?')) requireValue(value);
-        return convert(checked(value,node.name,locals),node.name,'explicit',locals.checked,source.type);
+        return convert(checked(value,node.name,locals),node.name,'explicit',locals.checked,source.type,locals.owner);
       }
       case 'default':
         context.type = node.name || expectedType;
@@ -729,12 +758,7 @@ export function expressions(p) {
         if (node.op === '=') {
           const hint = {};
           const value = evaluate(node.right,locals,ref.type,hint);
-          const apply = p.userConversion?.(value,ref.type,'implicit',false,hint.type);
-          const result = write(ref,apply ? apply() : value,apply ? ref.type : hint.type,hint.boxedType);
-          context.type = ref.type ?? hint.type;
-          if (['object','dynamic'].includes(simple(ref.type)))
-            context.boxedType = ref.boxedType = hint.boxedType ?? hint.type;
-          return result;
+          return assignValue(ref,value,hint,context);
         }
         const old = ref.get();
         if (node.op === '??=') {
@@ -745,10 +769,7 @@ export function expressions(p) {
           }
           const source = {};
           const value = evaluate(node.right,locals,ref.type,source);
-          const result = write(ref,value,source.type,source.boxedType);
-          if (['object','dynamic'].includes(simple(ref.type)))
-            context.boxedType = ref.boxedType = source.boxedType ?? source.type;
-          return result;
+          return assignValue(ref,value,source,context);
         }
         const right = {};
         const rhs = evaluate(node.right,locals,ref.type,right);
@@ -910,6 +931,6 @@ export function expressions(p) {
     }
   }
 
-  return {evaluate,match,indexReference,initialize,receiver,elements,argumentsList,collectionArgument,formatHole,
+  return {evaluate,match,indexReference,initialize,receiver,elements,argumentsList,collectionArgument,assignValue,formatHole,
     skipped,finishAccess:lifted.finishAccess,accessType:lifted.accessType};
 }

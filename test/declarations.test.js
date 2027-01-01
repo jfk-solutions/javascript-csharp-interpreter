@@ -510,6 +510,101 @@ test('partial signatures match qualified and aliased type names, keeping both pa
   assert.deepEqual(read.constraints,[{parameter:'U',types:['System.IComparable<U>']}]);
 });
 
+test('partial property backing fields initialize in source order at the part with the initializer',()=>{
+  const source = `
+    partial class Example {
+      static int counter;
+      static int Next() => ++counter;
+      public partial int First { get; init; } = Next();
+      public partial int Last { get => field; set => field = value; }
+      public int Middle = Next();
+      public partial int First { get => field; init => field = value; }
+      public partial int Last { get; set; } = Next();
+      public partial string Name { get; } = "ok";
+      public partial string Name => field;
+      public partial int Fourth { get; set; }
+      public partial int Fourth { get => field; set => field = value; } = Next();
+      public int Computed => Next();
+      public string Run() => $"{First}:{Middle}:{Last}:{Name}:{Fourth}:{counter}:{Computed}";
+    }`;
+  const instance = new CSharpInterpreter().create(source,'Example');
+  try { assert.equal(instance.invoke('Run'),'1:2:3:ok:4:4:5'); }
+  finally { instance.dispose(); }
+});
+
+test('partial property initializers retain the aliases of the defining source file',()=>{
+  const instance = new CSharpInterpreter().create([
+    {path:'Accessor.cs',source:`
+      using Origin = Second;
+      class Second { public static int Value => 7; }
+      partial class Example {
+        public partial int Value { get => field + Origin.Value; set => field = value; }
+        public int Run() => Value;
+      }`},
+    {path:'Definition.cs',source:`
+      using Origin = First;
+      class First { public static int Value => 20; }
+      partial class Example {
+        public partial int Value { get; set; } = Origin.Value;
+      }`}
+  ],'Example');
+  try { assert.equal(instance.invoke('Run'),27); }
+  finally { instance.dispose(); }
+});
+
+test('partial constructors and indexers pair short and qualified ReadOnlySpan signatures',()=>{
+  const source = `
+    using System;
+    partial class Example {
+      public int Count;
+      public Example() {}
+      public partial Example(params ReadOnlySpan<int> values);
+      public partial Example(params System.ReadOnlySpan<int> items) { Count = items.Length; }
+      public partial int this[ReadOnlySpan<int> values] { get; }
+      public partial int this[System.ReadOnlySpan<int> actual] => actual.Length;
+      public int Run() {
+        return new Example(1,2,3,4).Count * 10 + this[values:[2,3]];
+      }
+    }`;
+  const instance = new CSharpInterpreter().create(source,'Example');
+  try { assert.equal(instance.invoke('Run'),42); }
+  finally { instance.dispose(); }
+});
+
+test('named indexer arguments use the interface contract and evaluate collections in source order',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    interface IKeys { int this[int index, ReadOnlySpan<int> values] { get; set; } }
+    class Example : IKeys {
+      int sequence, stored;
+      int Next() => ++sequence;
+      int IKeys.this[int offset, ReadOnlySpan<int> keys] {
+        get => stored + offset + keys.Length;
+        set => stored = keys[0]*1000 + keys[1]*100 + offset*10 + value;
+      }
+      public int Run() {
+        IKeys item = this;
+        item[values:[Next(),Next()],index:Next()] = Next();
+        return item[index:5,values:[0,1]];
+      }
+    }`,'Example');
+  try { assert.equal(instance.invoke('Run'),1241); }
+  finally { instance.dispose(); }
+});
+
+test('overloaded indexer collection targets are selected without running rejected accessors',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    class Example {
+      public int this[ReadOnlySpan<int> items] => items.Length;
+      public int this[ReadOnlySpan<string> items] => items.Length * 10;
+      public int this[int items] => throw new Exception();
+      public int Run() => this[items:["a","b"]] + this[items:[1,2,3]];
+    }`,'Example');
+  try { assert.equal(instance.invoke('Run'),23); }
+  finally { instance.dispose(); }
+});
+
 test('partial overloads distinguish user-defined short names and nullable value types', () => {
   const {classes:[,demo]} = parse(`
     #nullable enable

@@ -7,6 +7,7 @@ import { boxedAt, markBox } from './boxing.js';
 import { itemType } from './patterns.js';
 import { getInvocationList } from './operators.js';
 import { library } from '../clr/index.js';
+import { listStates } from '../clr/sequence.js';
 import { asyncBody } from './async.js';
 import { iteratorBody } from './iterator.js';
 import { expressions } from './expressions.js';
@@ -182,13 +183,13 @@ export function createSession(unit,options,extra,perEntry=true) {
     }
   }
   const enumNames = new Set(unit.classes.filter(c=>c.kind==='enum').map(c=>c.name));
-  function isType(value,name,sourceType) {
+  function isType(value,name,sourceType,owner) {
     const info = objects.get(value);
     if (info?.chain[0].kind === 'union' &&
         ['IUnion','System.Runtime.CompilerServices.IUnion','ValueType','System.ValueType'].includes(name))
       return true;
     if (info && simple(name) !== 'object') {
-      const desired = lookupType(name);
+      const desired = lookupType(name,owner);
       if (desired) return scriptAssignable(info.chain[0],desired,lookupType);
     }
     if (info) return simple(name) === 'object' || info.chain.some(c =>
@@ -308,7 +309,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (canonical(typeArguments(type)[0]) !== canonical(access.element)) throw new TypeError('Incompatible inline array element type');
     return inlineSpan(access,simple(type)==='ReadOnlySpan');
   }
-  function coerce(value,type,mode = 'implicit',checked=false,sourceType) {
+  function coerce(value,type,mode = 'implicit',checked=false,sourceType,owner) {
     const view = asSpan(value,type);
     if (view) return view;
     if (type && !['var','object','dynamic','System.Object'].includes(type)) {
@@ -320,6 +321,19 @@ export function createSession(unit,options,extra,perEntry=true) {
     }
     const apply = userConversion?.(value,type,mode,checked,sourceType);
     if (apply) return apply();
+    // For reference casts, a type annotation alone cannot turn a base object
+    // into a derived instance. Check script identity or an explicit host grant
+    // only after registered conversions have had a chance to produce a value.
+    if (mode==='explicit' && value!=null && type && !/\]\??$/.test(type)) {
+      const desired = lookupType(type,owner);
+      if (desired && !desired.recordStruct && ['class','record','interface'].includes(desired.kind)) {
+        const actual = objects.get(value)?.chain[0];
+        const grants = actual ? undefined : hostTypes.get(value);
+        const compatible = actual ? scriptAssignable(actual,desired,lookupType)
+          : grants?.includes(type.replace(/\?$/,'')) || grants?.includes(fullName(desired));
+        if (!compatible) throw new Thrown(makeException('InvalidCastException','Cannot cast to '+type));
+      }
+    }
     const result = clr.convert(value,type) ?? convert(value,type);
     return copyValue(result,mode==='explicit' && !['object','dynamic'].includes(simple(type)) ? type : sourceType);
   }
@@ -715,7 +729,11 @@ export function createSession(unit,options,extra,perEntry=true) {
       if (libraryNamespace && own(libraryNamespace,key)) return read(libraryNamespace[key]);
     }
     if (context.index && (Array.isArray(target) || typeof target === 'string')) {
-      if (!Number.isInteger(key) || key < 0 || key >= target.length) throw new RangeError('Index out of range');
+      if (!Number.isInteger(key) || key < 0 || key >= target.length) {
+        if (listStates.has(target))
+          throw new Thrown(makeException('ArgumentOutOfRangeException','Index out of range',null,'index'));
+        throw new Thrown(makeException('IndexOutOfRangeException','Index out of range'));
+      }
       if (typeof target === 'string') return {...read(target[key]),type:'char'};
     }
     if (info) {
@@ -921,9 +939,10 @@ export function createSession(unit,options,extra,perEntry=true) {
       ctor = selection.method;
     } else if (args.length) throw new Error('Wrong constructor argument count');
     if (fields) for (const f of cls.fields) {
-      if (!!f.static === info.static && !f.get && f.init) {
+      if (!!f.static === info.static && f.init && (!f.get || f.hasInitializer)) {
         const hint = {};
-        const value = evaluate(f.init,f.lexical ? {...frame,owner:f.lexical} : frame,f.type,hint);
+        const owner = f.initializerLexical ?? f.lexical;
+        const value = evaluate(f.init,owner ? {...frame,owner} : frame,f.type,hint);
         const apply = userConversion?.(value,f.type,'implicit',false,hint.type);
         const storage = info.fields.get(f);
         storage.set(apply ? apply() : value,apply ? f.type : hint.type);

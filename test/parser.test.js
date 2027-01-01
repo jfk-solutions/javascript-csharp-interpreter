@@ -2,6 +2,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from '../src/parser.js';
 
+test('a writable nameof expression binds as a ref call, including field-backed accessors', () => {
+  const source = `
+    class C {
+      int[] items = [1];
+      ref int nameof(int n) => ref items[n];
+      int Slot { get; set { nameof(field) += value; field = 0; } }
+      void Set(out int value) { value = 5; }
+      void Add(ref int value) { value++; }
+      void Update(int i) {
+        (nameof(i)) = 7;
+        ref int n = ref nameof(i);
+        ++(nameof(i));
+        nameof(i)++;
+        Set(out nameof(i));
+        Add(ref nameof(i));
+      }
+    }`;
+  for (const runtime of [false,true]) {
+    const cls = parse(source,undefined,runtime).classes[0];
+    const setter = cls.fields.find(f=>f.name==='Slot').set.items[0].expr;
+    assert.equal(setter.left.kind,'call');
+    assert.equal(setter.left.args[0].name,'field');
+    const [set,alias,pre,post,output,input] = cls.methods.find(m=>m.name==='Update').body.items;
+    for (const call of [set.expr.left,alias.init.arg,pre.expr.arg,post.expr.arg,
+      output.expr.args[0],input.expr.args[0]]) {
+      assert.equal(call.kind,'call');
+      assert.equal(call.callee.name,'nameof');
+      assert.equal(call.args[0].name,'i');
+    }
+  }
+  assert.deepEqual(parse('class C { string M() => nameof(C); }').classes[0].methods[0].body.expr,
+    {kind:'literal',value:'C'});
+});
+
 test('caller information preserves source spelling and individual chained call sites', () => {
   const [type] = parse(`using System.Runtime.CompilerServices;
 class C {

@@ -1,6 +1,6 @@
 import { locatedGenerator } from './locations.js';
 import { isDeferred, iterate, listStates, typedEnumerables } from '../clr/sequence.js';
-import { Thrown } from './errors.js';
+import { Thrown, makeException } from './errors.js';
 import { aliasCell, bind as bindParameters, cell, select } from './bindings.js';
 import { simple } from './types.js';
 import { canonical, widening } from './generics.js';
@@ -171,6 +171,34 @@ export function statements(p) {
     const cell = bind(type === node.type ? node : {...node,type},value,locals,hint.type);
     if (cell && ['object','dynamic'].includes(simple(type))) cell.boxedType = hint.boxedType ?? hint.type;
     return cell;
+  }
+
+  // An unsafe context does not itself require native memory. Reject memory
+  // syntax before entering the block, including before initializer effects.
+  // Look only at syntax; literal payloads and lexical metadata are opaque.
+  const managedBlocks = new WeakSet();
+  function checkManagedBlock(body,locals) {
+    if (managedBlocks.has(body)) return;
+    const pending = [body], seen = new Set();
+    const pointer = name => typeof name === 'string' &&
+      (name.includes('*') || p.expand(name,locals.owner).includes('*'));
+    while (pending.length) {
+      const node = pending.pop();
+      if (seen.has(node) || node.kind === 'literal') continue;
+      seen.add(node);
+      tick();
+      if (node.kind === 'fixed' || node.kind === 'pointer' || node.kind === 'stackalloc' ||
+          node.kind === 'unary' && ['*','&','unsafe'].includes(node.op) ||
+          pointer(node.type) || pointer(node.result) || node.typeArgs?.some(pointer) || node.types?.some(pointer) ||
+          ['cast','new','default','typeof','sizeof','type'].includes(node.kind) && pointer(node.name))
+        throw new Error('Unsafe memory access is unavailable');
+      for (const key of Object.keys(node)) {
+        if (key === 'lexical' || key === 'location' || key === 'callerLocation') continue;
+        const child = node[key];
+        if (child && typeof child === 'object') pending.push(child);
+      }
+    }
+    managedBlocks.add(body);
   }
 
   // Straight-line bodies cannot suspend or transfer control. Check their
@@ -429,10 +457,12 @@ export function statements(p) {
   }
 
   function selectCatch(node, locals, error) {
+    const owner = locals.owner ?? p.scriptType(locals.receiver);
     for (const clause of node.catches) {
-      if (clause.type && !isType(error.value,clause.type)) continue;
+      const type = clause.type && !clause.type.startsWith('global::') ? p.expand(clause.type,owner) : clause.type;
+      if (type && !isType(error.value,type,undefined,owner)) continue;
       const frame = scope(locals);
-      if (clause.name) declare(frame,clause.name,error.value,clause.type);
+      if (clause.name) declare(frame,clause.name,error.value,type);
       try {
         if (clause.guard && !condition(clause.guard,frame)) continue;
       } catch (filterError) {
@@ -569,7 +599,8 @@ export function statements(p) {
         } finally { dispose(resources,fatal); }
       }
       case 'lock':
-        if (evaluate(node.expr,locals) == null) throw new TypeError('Null lock target');
+        if (evaluate(node.expr,locals) == null)
+          throw new Thrown(makeException('ArgumentNullException',"Value cannot be null. (Parameter 'obj')",null,'obj'));
         // One synchronous interpreter invocation holds the entire call stack.
         return yield* execute(node.body,locals);
       case 'checked': case 'unchecked': {
@@ -577,7 +608,10 @@ export function statements(p) {
         inner.checked = node.kind === 'checked';
         return yield* execute(node.body,inner);
       }
-      case 'fixed': case 'unsafe': throw new Error('Unsupported unsafe statement');
+      case 'unsafe':
+        checkManagedBlock(node.body,locals);
+        return yield* execute(node.body,locals);
+      case 'fixed': throw new Error('Unsupported unsafe statement');
       case 'yield': {
         if (!node.expr) return {flow:'yieldBreak'};
         const hint = {};

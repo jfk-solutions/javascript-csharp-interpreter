@@ -4,6 +4,58 @@ import { CSharpInterpreter } from '../src/index.js';
 import { createSession } from '../src/runtime/instance.js';
 import { compositeKinds } from '../src/runtime/composites.js';
 
+test('typed collection index assignments convert keys and values once before and after await',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Threading.Tasks;
+    class Token {
+      public static string Log = "";
+      public int Value;
+      public static implicit operator Token(int n) { Log += "v"+n; return new Token { Value = n }; }
+    }
+    struct Key {
+      public int Value;
+      public static implicit operator Key(int n) { Token.Log += "k"+n; return new Key { Value = n }; }
+    }
+    struct Pos {
+      public static implicit operator int(Pos p) { Token.Log += "i"; return 0; }
+    }
+    class App {
+      public string ListIndex() {
+        Token.Log = "";
+        var a = new List<Token>{null};
+        var result = a[new Pos()] = 5;
+        return Token.Log + "/" + result.Value + "/" + a[0].Value;
+      }
+      public string Init() {
+        Token.Log = "";
+        var d = new Dictionary<Key,Token> { [1] = 2 };
+        var x = d[1];
+        return Token.Log + "/" + (x is Token);
+      }
+      public string Coalesce() {
+        Token.Log = "";
+        var items = new List<Token>{null};
+        var a = items[0] ??= 2;
+        var b = items[0] ??= 3;
+        return Token.Log + "/" + (a is Token) + "/" + (a == b);
+      }
+      public async Task<string> Later() {
+        Token.Log = "";
+        var d = new Dictionary<Key,Token> { [await Task.FromResult(1)] = await Task.FromResult(2) };
+        var items = new List<Token>{null};
+        var a = items[0] = await Task.FromResult(3);
+        var x = d[1];
+        return Token.Log + "/" + (x is Token) + "/" + (a is Token);
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('ListIndex'),'iv5/5/5');
+  assert.equal(instance.invoke('Init'),'k1v2k1/True');
+  assert.equal(instance.invoke('Coalesce'),'v2/True/True');
+  assert.equal(await instance.invoke('Later'),'k1v2v3k1/True/True');
+});
+
 test('typed collection spreads convert each element before reading the next one',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

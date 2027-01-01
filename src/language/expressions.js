@@ -58,6 +58,20 @@ export function expressions(p) {
     if (location) node.callerLocation = location;
     return node;
   }
+  // Only a ref-returning invocation can supply storage. Retain the alternate
+  // parse across parentheses without exposing it on public nameof literals.
+  let nameCalls;
+  function storage(node) {
+    if (node.kind === 'unary' && (node.op === 'checked' || node.op === 'unchecked')) {
+      node.arg = storage(node.arg);
+      return node;
+    }
+    const call = node.nameofCall ?? nameCalls?.get(node);
+    if (!call) return node;
+    if (node.location) call.location = node.location;
+    if (node.callerText !== undefined) call.callerText = node.callerText;
+    return call;
+  }
   function argument() {
     const argName = identifier() && peek(1) === ':' ? id() : null;
     if (argName) expect(':');
@@ -66,6 +80,7 @@ export function expressions(p) {
     let arg;
     if (modifier === 'out') arg = attempt(() => ({kind:'out', type:type(), name:id()}));
     arg ??= expression();
+    if (modifier) arg = storage(arg);
     capture(arg, start);
     if (modifier) arg.modifier = modifier;
     if (argName) arg.argName = argName;
@@ -479,7 +494,6 @@ export function expressions(p) {
       // The public AST and attribute readers use the compile-time name.
       // Runtime binding can instead find a callable named nameof. Preserve
       // the argument syntax when it is also a valid invocation operand.
-      if (unbound && !p.retainTupleNames) return literal(unbound);
       const end = unbound && mark();
       if (unbound) reset(operand);
       const values = unbound ? attempt(() => list(')',argument)) : list(')',argument);
@@ -490,7 +504,10 @@ export function expressions(p) {
       const call = callSite({kind:'call',callee:{kind:'name',name:t},args:values},start);
       const name = unbound || values[0]?.name;
       if (values.length !== 1 || !name || values[0].argName || values[0].modifier) return call;
-      return p.retainTupleNames ? {...literal(name),nameofCall:call} : literal(name);
+      const result = literal(name);
+      if (p.retainTupleNames) result.nameofCall = call;
+      else (nameCalls ??= new WeakMap()).set(result,call);
+      return result;
     }
     if (take('unsafe') || take('checked') || take('unchecked')) {
       expect('(');
@@ -506,9 +523,11 @@ export function expressions(p) {
       return {kind:'name',name:id()};
     // A ref expression includes the entire assignment or conditional that
     // selects a storage location, unlike a high-precedence unary operator.
-    if (take('ref')) return {kind:'unary', op:'ref', arg:expression(1,beforeColon)};
+    if (take('ref')) return {kind:'unary', op:'ref', arg:storage(expression(1,beforeColon))};
     if (take('-')) return negate(beforeColon);
-    if (['!', '~', '+', '++', '--', '^', 'await', '&', '*'].includes(t))
+    if (['++','--','&'].includes(t))
+      return {kind:'unary', op:next(), arg:storage(expression(16,beforeColon))};
+    if (['!', '~', '+', '^', 'await', '*'].includes(t))
       return {kind:'unary', op:next(), arg:expression(16,beforeColon)};
     if (t === '..') return range(null,beforeColon);
     if (identifier() && peek(1) === '::') {
@@ -689,7 +708,7 @@ export function expressions(p) {
         continue;
       }
       if (peek() === '++' || peek() === '--') {
-        left = {kind:'unary', op:next(), arg:left, postfix:true};
+        left = {kind:'unary', op:next(), arg:storage(left), postfix:true};
         continue;
       }
       let op = peek();
@@ -714,6 +733,7 @@ export function expressions(p) {
       } else if (op === 'with') {
         left = {kind:'with', arg:left, init:initializer()};
       } else {
+        if (rank === 1) left = storage(left);
         if (rank === 1 && !['name','member','index','tuple','pointer','call'].includes(left.kind) &&
             !(left.kind === 'conditional' && left.yes.op === 'ref' && left.no.op === 'ref') &&
             !(left.kind === 'unary' && left.op === '*')) fail('Invalid assignment target');

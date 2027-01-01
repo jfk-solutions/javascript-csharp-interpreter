@@ -216,6 +216,9 @@ export function declarations(p) {
     if (!seen.size) fail('Expected accessor');
     if (!field.event) field.readonly = !seen.has('set');
     if (take('=')) {
+      // Unlike the legacy init slot for expression-bodied properties,
+      // this expression initializes the backing field before construction.
+      field.hasInitializer = true;
       field.init = p.initializerValue();
       expect(';');
     }
@@ -686,7 +689,7 @@ export function mergePartials(classes) {
   for (const cls of partials.values()) {
     cls.constraints = uniqueConstraints(cls.constraints);
     const signature = member=>partialSignature(member,cls,aliases,resolveShort);
-    cls.fields = combineMembers(cls.fields,signature,field => field.get || field.set || field.add || field.remove);
+    cls.fields = combineMembers(cls.fields,signature,field => field.get || field.set || field.add || field.remove,cls);
     cls.methods = combineMembers(cls.methods,signature,method => method.body);
   }
   for (const cls of merged) if (cls.fields.length > 1) reconcilePrimaryMembers(cls);
@@ -731,7 +734,9 @@ const collectionArities = new Map([
 ]);
 function importedNamespace(name,arity) {
   if (!arity) return systemNames.has(name) ? 'System' : undefined;
-  if (name==='Nullable' && arity===1 || name==='ValueTuple' && arity<=8) return 'System';
+  if ((name==='Nullable' || name==='Span' || name==='ReadOnlySpan') && arity===1 ||
+      name==='ValueTuple' && arity<=8 || name==='Func' && arity<=17 || name==='Action' && arity<=16)
+    return 'System';
   if (collectionArities.get(name)===arity) return 'System.Collections.Generic';
 }
 
@@ -795,7 +800,7 @@ function partialTypeNames(classes) {
     }
   }
   return (name,scope,source,start)=>{
-    if (!systemNames.has(name) && name!=='Nullable' && name!=='ValueTuple' && !collectionArities.has(name))
+    if (!systemNames.has(name) && !importedNamespace(name,1) && !collectionArities.has(name))
       return name;
     const arity = shortArity(source,start);
     const namespace = importedNamespace(name,arity);
@@ -901,16 +906,30 @@ function partialConstraints(member,implementation) {
   }));
 }
 
-function combineMembers(members,signature,hasBody) {
+function combineMembers(members,signature,hasBody,owner) {
   if (!members.some(m => m.partial)) return members;
   // An extern declaration is the implementing part even without a body.
   const implemented = m => hasBody(m) || m.modifiers?.includes('extern');
   const implementations = new Map(members.filter(m => m.partial && implemented(m)).map(m=>[signature(m),m]));
-  return members.filter(member=>{
-    if (!member.partial || implemented(member)) return true;
+  const replacements = new Map();
+  for (const member of members) {
+    if (!member.partial || implemented(member)) continue;
     const implementation = implementations.get(signature(member));
-    if (!implementation) return true;
+    if (!implementation) continue;
+    replacements.set(member,null);
     mergeAttributes(implementation,member);
+    // Either part can supply a field-backed property's initializer. Its
+    // imports are independent of the file that contains the accessors.
+    if (member.hasInitializer && !implementation.hasInitializer) {
+      implementation.hasInitializer = true;
+      implementation.init = member.init;
+      if (member.lexical !== implementation.lexical)
+        implementation.initializerLexical = member.lexical ?? lexicalOwner(owner);
+      // Initializers execute in source order at the part that supplies
+      // them, even if an accessor body was written before that part.
+      replacements.set(member,implementation);
+      replacements.set(implementation,null);
+    }
     for (const [key,accessor] of Object.entries(member.accessors ?? {})) {
       // An expression-bodied property has a getter without an accessor list.
       if (!accessor.attributes.length) continue;
@@ -943,6 +962,6 @@ function combineMembers(members,signature,hasBody) {
     mergeParameterDetails(implementation,member,true);
     if (member.constraints?.length)
       implementation.constraints = uniqueConstraints([...partialConstraints(member,implementation),...implementation.constraints]);
-    return false;
-  });
+  }
+  return members.flatMap(member=>replacements.has(member) ? replacements.get(member) ?? [] : member);
 }
