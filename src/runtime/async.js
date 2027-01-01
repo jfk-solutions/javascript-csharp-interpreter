@@ -284,11 +284,14 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
         reduced.left = yield* snapshot(node.left);
         const left = reduced.left.value;
         if (node.op === '??' && left != null) {
-          context.type = reduced.left.numericType?.replace(/\?$/,'');
+          context.type = reduced.left.numericType;
           context.boxedType = reduced.left.boxedType;
-          return left;
+          return p.coalesce(node,frame,reduced.left.numericType,context,left,true);
         }
-        if (node.op === '??') return yield* expression(node.right,frame,type,context);
+        if (node.op === '??') {
+          const value = yield* expression(node.right,frame,type,context);
+          return p.coalesce(node,frame,reduced.left.numericType,context,value,false,context.type);
+        }
         reduced.right = yield* snapshot(node.right);
         break;
       }
@@ -304,14 +307,23 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
           break;
         }
         const left = node.left;
-        let ref;
+        let ref,conditional;
+        function finish(value) {
+          return conditional ? p.finishAccess(context,node,value) : value;
+        }
         if (left.kind === 'member' || left.kind === 'index') {
           // Resolve the receiver once. An earlier ?. can skip the whole
           // assignment, including awaits in the indexes and right operand.
+          const hint = {chain:true};
           const receiver = asynchronous(left.target)
-            ? yield* snapshot(left.target,undefined,{chain:true}) : left.target;
-          const {target,context:access} = p.receiver(receiver,frame);
-          if (target === p.skipped || left.optional && target == null) return null;
+            ? yield* snapshot(left.target,undefined,hint) : left.target;
+          const info = p.receiver(receiver,frame);
+          const {target,context:access} = info;
+          conditional = left.optional || hint.conditionalAccess || info.conditional;
+          if (target === p.skipped || left.optional && target == null) {
+            context.type = p.accessType(info.type,left,access.owner);
+            return finish(null);
+          }
           if (left.kind === 'index') {
             const index = left.args.some(asynchronous) ? {...left,args:yield* sequence(left.args)} : left;
             ref = p.indexReference(index,frame,target,access);
@@ -325,17 +337,18 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
         if (node.op === '??=' && value != null) {
           context.type = ref.type;
           context.boxedType = ref.boxedType;
-          return value;
+          return finish(p.coalesce(node,frame,ref.type,context,value,true));
         }
         const rhs = yield* snapshot(node.right,ref.type);
         context.type = ref.type;
         if (node.op === '=' || node.op === '??=') {
-          return p.assignValue(ref,rhs.value,{type:rhs.numericType,boxedType:rhs.boxedType},context);
+          const result = p.assignValue(ref,rhs.value,{type:rhs.numericType,boxedType:rhs.boxedType},context);
+          return finish(node.op==='??=' ? p.coalesce(node,frame,ref.type,context,result,false,rhs.numericType) : result);
         }
         value = evaluate({kind:'binary',op:node.op.slice(0,-1),
           left:literal(value,ref.type),right:rhs},frame);
         ref.set(value);
-        return value;
+        return finish(value);
       }
       case 'throw': throw new Thrown(yield* run(node.expr));
       case 'member': case 'index': {
@@ -349,7 +362,8 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
         // an earlier ?. through a subsequent non-optional access itself.
         if (!receiver.conditionalAccess || node.optional) return result;
         const owner = frame.owner ?? p.scriptType(frame.receiver);
-        if (context.invocation) context.result ??= p.accessType(receiver.type,node,owner,context.invocation);
+        if (context.invocation) context.result ??= p.accessType(receiver.type,node,owner,context.invocation,
+          target===p.skipped || target==null ? frame : undefined);
         else context.type ??= p.accessType(receiver.type,node,owner);
         return p.finishAccess(context,node,result);
       }

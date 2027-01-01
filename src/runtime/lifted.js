@@ -1,7 +1,7 @@
-import {simple,typeArguments} from './types.js';
+import {convert,simple,typeArguments} from './types.js';
 import {itemType} from './patterns.js';
 import {tupleField} from './tuples.js';
-import {scalarType} from './generics.js';
+import {scalarType,widening} from './generics.js';
 import {arithmeticResult,promotion} from './integral.js';
 import {Thrown} from './errors.js';
 import {stringResult} from '../clr/lambda-clr.js';
@@ -27,7 +27,7 @@ export function requireValue(value) {
 export function liftedOperators(p,nullableType) {
   // A skipped access has no live receiver to supply a member reference.
   // Resolve only from declarations, never by running getters or arguments.
-  function accessType(type,node,owner,call) {
+  function accessType(type,node,owner,call,locals) {
     if (!type) return;
     const index = node.kind==='index';
     const key = index ? 'this' : node.name;
@@ -49,8 +49,20 @@ export function liftedOperators(p,nullableType) {
         const group = declaration.methods.filter(m=>!m.static && m.name===key);
         const exact = group.filter(m=>m.params.length===call.args.length);
         const candidates = exact.length ? exact : group;
-        if (candidates.length)
-          return candidates.every(m=>m.result===candidates[0].result) ? candidates[0].result : undefined;
+        if (candidates.length) {
+          if (candidates.every(m=>m.result===candidates[0].result)) return candidates[0].result;
+          // A skipped invocation has no runtime arguments. The ordinary
+          // metadata probe can still resolve overloads from their declarations.
+          if (locals) {
+            const result = p.staticHint(call,locals)?.type;
+            // The probe describes the entire conditional call. Keep an
+            // unlifted return type inside a continuing access chain.
+            if (result?.endsWith('?') && !candidates.some(m=>m.result===result))
+              return result.slice(0,-1);
+            return result;
+          }
+          return;
+        }
       }
       declaration = p.lookupType(declaration.base,declaration);
     }
@@ -77,6 +89,47 @@ export function liftedOperators(p,nullableType) {
     if (context.chain && !node.parenthesized) context.conditionalAccess = true;
     else if (context.type && !nullableType(context.type) && nullableType(context.type+'?'))
       context.type += '?';
+    return value;
+  }
+
+  // Both branches of ?? have one static result type. Inspect skipped syntax
+  // without evaluating it, even when the operand is an awaited call.
+  function coalesce(node,locals,left,context,value,fromLeft,right) {
+    const inner = nullableType(left);
+    if (!inner) return value;
+    const rhs = node.right;
+    let hint;
+    if (fromLeft) {
+      if (rhs.kind==='unary' && rhs.op==='await') {
+        const task = p.staticHint(rhs.arg,locals)?.type;
+        right = /^(?:System\.Threading\.Tasks\.)?(?:Value)?Task<(.+)>$/.exec(task)?.[1];
+      } else {
+        hint = p.staticHint(rhs,locals);
+        right = hint?.type;
+      }
+    }
+    const nullable = nullableType(right);
+    const a = simple(inner), b = simple(nullable ?? right);
+    const absent = rhs.kind==='literal' && rhs.value===null;
+    const target = nullable || absent ? left : inner;
+    context.type = target;
+    if (node.op==='??=' || !right || a===b) return value;
+    if (b==='object' || b==='dynamic') {
+      context.type = right;
+      if (fromLeft) context.boxedType = inner;
+      return value;
+    }
+    if (widening.get(a)?.has(b)) {
+      // An int constant that fits the underlying smaller type converts
+      // toward it before considering a widening conversion to int.
+      if (b==='int') {
+        hint ??= p.staticHint(rhs,locals);
+        if (hint?.constant && convert(hint.value,a)===hint.value) return value;
+      }
+      context.type = right;
+      return fromLeft ? p.convert(value,b) : value;
+    }
+    if (!fromLeft && value!=null && widening.get(b)?.has(a)) return p.convert(value,a);
     return value;
   }
 
@@ -117,5 +170,5 @@ export function liftedOperators(p,nullableType) {
     if (['short','ushort','sbyte','byte'].includes(alias)) return 'int?';
     return inner+'?';
   }
-  return {binary,unaryType,accessType,finishAccess};
+  return {binary,unaryType,accessType,finishAccess,coalesce};
 }

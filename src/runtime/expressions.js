@@ -505,7 +505,8 @@ export function expressions(p) {
         const finish = value=>{
           if (!conditional && !node.optional) return value;
           if (context.invocation)
-            context.result ??= lifted.accessType(inner || type,node,access.owner,context.invocation);
+            context.result ??= lifted.accessType(inner || type,node,access.owner,context.invocation,
+              target===skipped || target==null ? locals : undefined);
           else context.type ??= lifted.accessType(inner || type,node,access.owner);
           return lifted.finishAccess(context,node,value);
         };
@@ -738,10 +739,18 @@ export function expressions(p) {
           });
           return value;
         }
-        let ref;
+        let ref, conditional;
+        function finish(value) {
+          return conditional ? lifted.finishAccess(context,node,value) : value;
+        }
         if (node.left.kind === 'member' || node.left.kind === 'index') {
-          const {target,context:access} = receiver(node.left.target,locals);
-          if (target === skipped || node.left.optional && target == null) return null;
+          const receiverInfo = receiver(node.left.target,locals);
+          const {target,context:access} = receiverInfo;
+          conditional = node.left.optional || receiverInfo.conditional;
+          if (target === skipped || node.left.optional && target == null) {
+            context.type = lifted.accessType(receiverInfo.type,node.left,access.owner);
+            return finish(null);
+          }
           ref = node.left.kind === 'index' ? indexReference(node.left,locals,target,access)
             : member(target,node.left.name,access);
         } else ref = reference(node.left,locals,false,node.op==='=');
@@ -763,18 +772,19 @@ export function expressions(p) {
         if (node.op === '=') {
           const hint = {};
           const value = evaluate(node.right,locals,ref.type,hint);
-          return assignValue(ref,value,hint,context);
+          return finish(assignValue(ref,value,hint,context));
         }
         const old = ref.get();
         if (node.op === '??=') {
           context.type = ref.type;
           if (old != null) {
             context.boxedType = ref.boxedType;
-            return old;
+            return finish(lifted.coalesce(node,locals,ref.type,context,old,true));
           }
           const source = {};
           const value = evaluate(node.right,locals,ref.type,source);
-          return assignValue(ref,value,source,context);
+          const assigned = assignValue(ref,value,source,context);
+          return finish(lifted.coalesce(node,locals,ref.type,context,assigned,false,source.type));
         }
         const right = {};
         const rhs = evaluate(node.right,locals,ref.type,right);
@@ -782,13 +792,13 @@ export function expressions(p) {
         if (!p.hasExtensionOperators && ref.type==='int' && right.type==='int' &&
             typeof old==='number' && typeof rhs==='number') {
           context.type='int';
-          return write(ref,arithmeticResult(op,old,rhs,format,'int',locals));
+          return finish(write(ref,arithmeticResult(op,old,rhs,format,'int',locals)));
         }
         if (mayLift(ref.type) || mayLift(right.type)) {
           const liftedResult = lifted.binary({...node,op},old,rhs,ref.type,right.type,locals);
           if (liftedResult) {
             context.type = ref.type ?? liftedResult.type;
-            return write(ref,narrow(liftedResult.value,nullableType(ref.type) ?? ref.type,locals));
+            return finish(write(ref,narrow(liftedResult.value,nullableType(ref.type) ?? ref.type,locals)));
           }
         }
         if (old !== null && typeof old === 'object') {
@@ -796,7 +806,10 @@ export function expressions(p) {
           if (mutation) return mutation.value;
         }
         const overloaded = p.binaryOperator(op,locals.checked,old,rhs,ref.type,right.type,locals.owner ?? p.scriptType(locals.receiver));
-        if (overloaded) return write(ref,overloaded.value);
+        if (overloaded) {
+          context.type = ref.type;
+          return finish(write(ref,overloaded.value));
+        }
         const left = {type:ref.type};
         const a = typeof old === 'object' ? p.paired(old,rhs,left,right) : old;
         const b = typeof rhs === 'object' ? p.paired(rhs,a,right,left) : rhs;
@@ -804,7 +817,7 @@ export function expressions(p) {
         context.type = left.type ?? type;
         const value = op==='+' && (stringOperand(a,left.type) || stringOperand(b,right.type))
           ? concatenate(a,b,left,right,locals) : arithmeticResult(op,a,b,format,type,locals);
-        return write(ref,narrow(value,left.type,locals));
+        return finish(write(ref,narrow(value,left.type,locals)));
       }
       case 'unary': {
         if (node.op === '*' || node.op === '&' || node.op === 'unsafe') throw new Error('Unsafe memory access is unavailable');
@@ -887,16 +900,13 @@ export function expressions(p) {
           return result.value;
         }
         if (node.op === '??') {
-          const type = nullableType(left.type);
           if (a != null) {
-            context.type = type ?? left.type;
+            context.type = left.type;
             context.boxedType = left.boxedType;
-            return a;
+            return lifted.coalesce(node,locals,left.type,context,a,true);
           }
           const value = evaluate(node.right,locals,expectedType,context);
-          if (type && integralType.test(type) && integralType.test(context.type))
-            context.type = commonType(type,context.type,node);
-          return value;
+          return lifted.coalesce(node,locals,left.type,context,value,false,context.type);
         }
         let b = evaluate(node.right,locals,undefined,right);
         // Plain Int32 operands have no script methods. Keep the shared
@@ -937,5 +947,5 @@ export function expressions(p) {
   }
 
   return {evaluate,match,indexReference,initialize,receiver,elements,argumentsList,collectionArgument,assignValue,formatHole,
-    skipped,finishAccess:lifted.finishAccess,accessType:lifted.accessType};
+    skipped,finishAccess:lifted.finishAccess,accessType:lifted.accessType,coalesce:lifted.coalesce};
 }
