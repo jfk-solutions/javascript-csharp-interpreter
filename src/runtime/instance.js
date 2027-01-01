@@ -438,6 +438,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     p.scriptType(value)?.methods.some(m=>m.name==='operator '+op && m.static) ||
     extension.hasOperator(value,op,hint,owner);
   Object.assign(p,conditions(p));
+  p.hasExtensionOperators = extension.hasOperators;
   p.binaryOperator = (op,checked,a,b,left,right,scope)=>
     declaredOperator(op,checked,false,[a,b],[left,right]) ?? extension.operator(op,checked,[a,b],[left,right],scope);
   p.unaryOperator = (op,checked,value,type,scope)=>

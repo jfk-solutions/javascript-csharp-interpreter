@@ -483,6 +483,32 @@ test('update operators, bitwise operations, integer division and explicit conver
   assert.equal(run('return (byte)0x1_ff;'),255);
 });
 
+test('Int32 compound writes agree with operator dispatch on overflow and evaluation order',()=>{
+  const source=`
+    using System;
+    class Probe {
+      int calls;
+      int Next() { calls++; return 3; }
+      public string Run(int x) {
+        int[] values = new int[] {x};
+        int i=0;
+        try { checked { values[i++] += Next(); } }
+        catch (OverflowException) { return $"overflow/{values[0]}/{i}/{calls}"; }
+        values[0] *= 7;
+        values[0] /= 2;
+        values[0] ^= 5;
+        return $"{values[0]}/{i}/{calls}";
+      }
+    }`;
+  for (const extra of ['', 'static class Additions { extension(string) { public static string operator +(string a, int b) => a; } }']) {
+    const app = new CSharpInterpreter().create(source+extra,'Probe');
+    try {
+      assert.equal(app.invoke('Run',2147483647),'overflow/2147483647/1/1');
+      assert.equal(app.invoke('Run',4),'29/1/2');
+    } finally { app.dispose(); }
+  }
+});
+
 test('32-bit arithmetic preserves low bits, signedness and expression results before assignment',()=>{
   assert.equal(run('int x=int.MaxValue; return unchecked(x+1);'),-2147483648);
   assert.equal(run('int x=int.MaxValue; return unchecked(x*x);'),1);

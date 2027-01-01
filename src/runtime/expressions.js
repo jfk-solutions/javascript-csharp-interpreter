@@ -706,6 +706,11 @@ export function expressions(p) {
         const right = {};
         const rhs = evaluate(node.right,locals,ref.type,right);
         const op = node.op.slice(0,-1);
+        if (!p.hasExtensionOperators && ref.type==='int' && right.type==='int' &&
+            typeof old==='number' && typeof rhs==='number') {
+          context.type='int';
+          return write(ref,arithmeticResult(op,old,rhs,format,'int',locals));
+        }
         if (mayLift(ref.type) || mayLift(right.type)) {
           const liftedResult = lifted.binary({...node,op},old,rhs,ref.type,right.type,locals);
           if (liftedResult) {
@@ -821,6 +826,16 @@ export function expressions(p) {
           return value;
         }
         let b = evaluate(node.right,locals,undefined,right);
+        // Plain Int32 operands have no script methods. Keep the shared
+        // overflow and division rules, skipping candidate arrays and lookup.
+        if (!p.hasExtensionOperators && left.type==='int' && right.type==='int' &&
+            typeof a==='number' && typeof b==='number') {
+          if (arithmetic.has(node.op)) {
+            context.type='int';
+            context.constant=left.constant && right.constant;
+          }
+          return arithmeticResult(node.op,a,b,format,'int',locals);
+        }
         if (mayLift(left.type) || mayLift(right.type)) {
           const liftedResult = lifted.binary(node,a,b,left.type,right.type,locals);
           if (liftedResult) { context.type = liftedResult.type; return liftedResult.value; }

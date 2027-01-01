@@ -235,5 +235,6 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
     return index.get('operator '+op)?.some(({owner,method})=>method.extensionStatic &&
       visible(owner,scope) && extensionBlockTypes(method,actual(value,hint),p.lookupType,owner)!==false);
   }
-  return {member,operator,hasStatic,hasOperator};
+  const hasOperators = hasStatic && [...index.keys()].some(name=>name.startsWith('operator '));
+  return {member,operator,hasStatic,hasOperator,hasOperators};
 }
