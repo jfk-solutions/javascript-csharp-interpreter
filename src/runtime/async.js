@@ -56,9 +56,9 @@ function suspended(task,signal) {
   });
 }
 
-export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
+export function asyncBody(p, body, locals, {enumerating=false,releaseToken,context} = {}) {
   if (body.iterator && !enumerating) {
-    return asyncSequence(p,locals,(frame,release)=>asyncBody(p,body,frame,true,release));
+    return asyncSequence(p,locals,(frame,release)=>asyncBody(p,body,frame,{enumerating:true,releaseToken:release}));
   }
   const execute = p.diagnostics ? locatedGenerator(executeNode) : executeNode;
   const expression = p.diagnostics ? locatedGenerator(expressionNode) : expressionNode;
@@ -372,7 +372,7 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         }
         context.cooperative = node.cooperative;
         let result = p.call(fn,args,names,context);
-        if (node.cooperative && p.suspended(result)) result = yield result;
+        if (node.cooperative && p.suspended(result)) result = taskValue(yield result);
         return callee.conditionalAccess ? p.finishAccess(context,node,result) : result;
       }
       case 'new': case 'with': {
@@ -792,12 +792,12 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
 
   // Start synchronously. A yielded promise is the only suspension point.
   // Never run the script itself inside the host promise callback unguarded.
-  async function drive(iterator,dispose = false) {
+  async function drive(iterator,dispose = false,initial) {
     const resume = capture();
     // Generator.return() can lose its pending return across a delegated
     // yield* whose finally suspends. A private unwind signal survives those
     // awaits and bypasses script catch blocks, which handle only Thrown.
-    let step = dispose ? handlers.turn(iterator,'throw',endIterator) : handlers.turn(iterator,'next');
+    let step = initial ?? (dispose ? handlers.turn(iterator,'throw',endIterator) : handlers.turn(iterator,'next'));
     while (!step.done) {
       if (step.value?.[yielded]) return step;
       if (!(step.value instanceof Promise)) throw new TypeError('Expected task');
@@ -839,6 +839,23 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
       DisposeAsync: () => advance(true)
     });
     return enumerator;
+  }
+  if (body.cooperative && !body.async) {
+    // A name match alone (e.g. Console.Write) cannot turn a synchronous
+    // method into a Task. Run once and promote only an actual suspension.
+    const iterator = execute(body,locals);
+    const first = handlers.turn(iterator,'next');
+    function finish({value:result}) {
+      if (context && (!locals.result || boxes(locals.result))) {
+        context.boxedType = result?.boxedType ?? result?.type;
+        context.type ??= locals.result ?? result?.type;
+      }
+      return result?.value;
+    }
+    if (first.done) return finish(first);
+    const task = drive(iterator,false,first).then(step=>preserveTask(finish(step)));
+    task.catch(() => {});
+    return p.suspend(task);
   }
   const resultType = taskResult(locals.result);
   const nested = ['Task','ValueTask'].includes(simple(resultType));

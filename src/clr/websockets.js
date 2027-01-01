@@ -2,6 +2,7 @@ import {Thrown,makeException} from '../runtime/errors.js';
 import {createRectangularArray} from '../arrays.js';
 import {deferred} from './sequence.js';
 import {virtualSocket} from './virtual-websocket.js';
+import {clientSockets} from './client-websocket.js';
 
 const ns = 'System.Net.WebSockets.';
 const enums = {
@@ -31,7 +32,9 @@ export function websockets(context) {
   };
   for (const [type,name] of enumNames) registerEnum(name,type);
   const results = new WeakSet();
-  const register = registerTypes(ns.slice(0,-1),['WebSocketReceiveResult','ValueWebSocketReceiveResult']);
+  const register = registerTypes(ns.slice(0,-1),['WebSocketReceiveResult','ValueWebSocketReceiveResult',
+    'ClientWebSocket','ClientWebSocketOptions']);
+  const {ClientWebSocket,dispose}=clientSockets(context,segments,result,sockets,register);
   function result(valueType,Count,MessageType,EndOfMessage,...close) {
     checkSize(Count,0,'count');
     if (typeof EndOfMessage!=='boolean' || !Number.isInteger(MessageType) ||
@@ -59,8 +62,9 @@ export function websockets(context) {
     }
   });
   return {
+    dispose,
     globals:{...enums,WebSocket},
-    classes:{WebSocketReceiveResult:(...args)=>result(false,...args),
+    classes:{ClientWebSocket,WebSocketReceiveResult:(...args)=>result(false,...args),
       ValueWebSocketReceiveResult:(...args)=>result(true,...args)},
     member(value,key) {
       if (sockets.has(value)) {

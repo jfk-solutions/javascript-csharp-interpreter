@@ -1,6 +1,29 @@
-// Mark direct sleep calls and their named callers. Only a registered sleep
-// or a suspended script body actually yields at a marked call site.
-export function markCooperative(unit) {
+import { hostCall } from './host.js';
+
+const tcpCalls = new Set(['Connect','Read','Write','ReadByte','WriteByte']);
+const fileCalls = new Set(['ReadAllText','ReadAllBytes','ReadAllLines']);
+
+// Names only identify possible suspension sites. Register the actual bound
+// CLR methods per session so unrelated script or host calls stay synchronous.
+export function cooperativeCalls(host) {
+  const methods = new WeakMap(), pending = new WeakSet();
+  function register(receiver,name,implementation) {
+    methods.set(host.bind(receiver[name],receiver),implementation);
+  }
+  function suspend(task) {
+    pending.add(task);
+    return task;
+  }
+  function call(fn,args,context) {
+    const implementation = methods.get(fn);
+    const result = hostCall(implementation ?? fn,args,context.types,context);
+    return implementation && result instanceof Promise ? suspend(result) : result;
+  }
+  return {register,call,suspend,suspended:value=>pending.has(value)};
+}
+
+// Include named callers transitively, even when they precede the helper.
+export function markCooperative(unit,{sleep,tcp,files}) {
   const callers = new Map(), pending = [];
   function visit(body,name) {
     if (!body || body.iterator) return;
@@ -14,7 +37,8 @@ export function markCooperative(unit) {
       if (node.kind==='call' && node.callee.name) {
         const key = node.callee.name;
         const call = {node,body,name};
-        if (key==='Sleep' && (!node.callee.target || node.callee.target.name==='Thread'))
+        if (sleep && key==='Sleep' && (!node.callee.target || node.callee.target.name==='Thread') ||
+            tcp && tcpCalls.has(key) || files && fileCalls.has(key))
           pending.push(call);
         if (!callers.has(key)) callers.set(key,[]);
         callers.get(key).push(call);

@@ -5,6 +5,14 @@
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
   "exports": {
+    "./providers": {
+      "types": "./src/providers/index.d.ts",
+      "default": "./src/providers/index.js"
+    },
+    "./providers/node": {
+      "types": "./src/providers/node-index.d.ts",
+      "default": "./src/providers/node-index.js"
+    },
     "./parser": {
       "types": "./src/parser.d.ts",
       "default": "./src/parser.js"
@@ -15,7 +23,8 @@
     }
   },
   "files": [
-    "src"
+    "src",
+    "docs/providers.md"
   ],
   "scripts": {
     "benchmark": "node scripts/benchmark.mjs",

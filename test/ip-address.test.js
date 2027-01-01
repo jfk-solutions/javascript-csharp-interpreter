@@ -6,19 +6,25 @@ test('endpoint and frame values keep transport disabled and enforce buffer limit
   let touched = false;
   const fake = {toString(){ touched = true; return '127.0.0.1'; }};
   const app = await new CSharpInterpreter({globals:{fake}}).createAsync(`
+    using System;
+    using System.Threading;
+    using System.Threading.Tasks;
     using System.Net;
     using System.Net.WebSockets;
     class Protocol {
       object Endpoint() => new IPEndPoint(fake, 80);
       bool Resolve() => IPEndPoint.TryParse("localhost:80", out var ep);
-      object Client() => new ClientWebSocket();
+      async Task Client() {
+        using var socket = new ClientWebSocket();
+        await socket.ConnectAsync(new Uri("wss://example.invalid/"), CancellationToken.None);
+      }
       int Buffer(int n) => WebSocket.CreateServerBuffer(n).Count;
     }`, 'Protocol');
   try {
     assert.throws(()=>app.invoke('Endpoint'), /Expected an IP address/);
     assert.equal(touched,false);
     assert.equal(app.invoke('Resolve'),false);
-    assert.throws(()=>app.invoke('Client'), /Unavailable class: ClientWebSocket/);
+    await assert.rejects(app.invoke('Client'), /WebSocket provider/);
     assert.throws(()=>app.invoke('Buffer',100001), /array limit/);
     assert.throws(()=>app.invoke('Buffer',0), /Invalid size/);
     assert.equal(app.invoke('Buffer',16),16);

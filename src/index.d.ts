@@ -202,6 +202,7 @@ export interface VirtualHttpRegistration {
   openWebSocket(input: VirtualHttpRequest): Promise<VirtualWebSocketPeer>;
 }
 export interface InterpreterOptions {
+  providers?: import('./providers/types.js').Providers;
   /** Synchronous synthetic fixtures only. Never return private material. */
   virtualCertificate?: (request: {
     readonly path: string;
@@ -307,9 +308,12 @@ export interface ScriptEntry {
   invoke(name: string, ...args: unknown[]): unknown;
 }
 export interface ScriptInstance extends ScriptEntry {
+  /** Persist pending provider edits and return the number of changes. */
+  flush(): Promise<number>;
   dispose(): void;
 }
 export interface ScriptSession {
+  flush(): Promise<number>;
   create(className?: string, ...constructorArgs: unknown[]): ScriptEntry;
   createWithGlobals(entryGlobals: Record<string, unknown>, className?: string, ...constructorArgs: unknown[]): ScriptEntry;
   dispose(): void;

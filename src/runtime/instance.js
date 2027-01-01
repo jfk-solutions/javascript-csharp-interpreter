@@ -3,6 +3,7 @@ import {hostOperands} from './host-operands.js';
 import {withExceptionFrame,captureExceptionFrames,matchesException} from './errors.js';
 import { canonical,generics } from './generics.js';
 import { hostBindings,hostCall } from './host.js';
+import { cooperativeCalls } from './cooperative.js';
 import { boxedAt, markBox } from './boxing.js';
 import { itemType } from './patterns.js';
 import { getInvocationList } from './operators.js';
@@ -101,8 +102,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     return type;
   }
   const host = hostBindings();
-  const suspensions = new WeakSet();
-  let sleepCall,wait;
+  const cooperative = cooperativeCalls(host);
 
   const objects = new WeakMap(), statics = new Map(), callbacks = new WeakMap();
   const namespaceObjects = new WeakMap();
@@ -253,6 +253,8 @@ export function createSession(unit,options,extra,perEntry=true) {
     virtualPing:options.virtualPing,virtualTcpListeners:options.virtualTcpListeners,
     networkInterfaces:options.networkInterfaces,virtualFiles:options.virtualFiles,virtualProcesses:options.virtualProcesses,
     virtualDrives:options.virtualDrives,virtualTcp:options.virtualTcp,
+    tcpProvider:options.tcpProvider,webSocketProvider:options.webSocketProvider,
+    fileMount:options.fileMount,
     virtualHttpListener:options.virtualHttpListener,
     virtualCertificate:options.virtualCertificate,
     onMeasurement:options.onMeasurement,
@@ -260,10 +262,8 @@ export function createSession(unit,options,extra,perEntry=true) {
     virtualPathAliases:options.virtualPathAliases,
     virtualWritable:options.virtualWritable,
     registerEnumeratorCancellation:link=>{ execution.linkEnumeratorTokens = link; },
-    registerSleep:options.cooperativeSleep ? (thread,delay)=>{
-      sleepCall = host.bind(thread.Sleep,thread);
-      wait = delay;
-    } : undefined,
+    registerCooperative:cooperative.register,
+    registerSleep:options.cooperativeSleep ? (thread,delay)=>cooperative.register(thread,'Sleep',delay) : undefined,
     tag:(value,...types)=>runtimeTypes.set(value,types),
     expressionContext:()=>p,
     invokeBound(receiver,owner,method,args,types,virtual=true) {
@@ -424,7 +424,8 @@ export function createSession(unit,options,extra,perEntry=true) {
     fn();
     return true;
   };
-  p.suspended = result=>suspensions.has(result);
+  p.suspended = cooperative.suspended;
+  p.suspend = cooperative.suspend;
   p.describe = (type,owner)=>clr.describe(type,owner);
   p.descriptorType = clr.descriptorType;
   p.formatEnum = clr.formatEnum;
@@ -439,11 +440,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   function bodyValue(body,locals,context) {
     if (!body) throw new Error('Missing method implementation');
     if (body.async) return asyncBody(p,body,locals);
-    if (body.cooperative) {
-      const result = asyncBody(p,body,locals);
-      suspensions.add(result);
-      return result;
-    }
+    if (body.cooperative) return asyncBody(p,body,locals,{context});
     if (body.iterator) return iteratorBody(p,body,locals);
     const result = statement(body,locals);
     if (locals.referenceResult) {
@@ -526,17 +523,12 @@ export function createSession(unit,options,extra,perEntry=true) {
   function call(fn,args,names,context) {
     if (context?.delegateType)
       ({args,names}=delegateArguments(fn,args,names,context,p));
-    if (wait && fn===sleepCall && context?.cooperative) {
-      const pending = wait(...args);
-      suspensions.add(pending);
-      return pending;
-    }
     const dispatch = callbacks.get(fn);
     if (!dispatch && context?.requestReference) throw new TypeError('Expected a script ref return');
     if (dispatch) return dispatch(args,names,context);
     if (args.length>1 && names?.some(Boolean) && p.extraLevels.has(fn))
       args = positionalArguments(p.argumentLevels(fn),args,names);
-    const result = hostCall(fn,args,context?.types,context);
+    const result = context?.cooperative ? cooperative.call(fn,args,context) : hostCall(fn,args,context?.types,context);
     // Closed CLR factories can infer type arguments from the supplied values.
     if (context && !context.type) {
       const type = runtimeTypes.get(result)?.[0];
@@ -1085,5 +1077,8 @@ export function createSession(unit,options,extra,perEntry=true) {
       throw new TypeError('Expected an entry globals object');
     return withEntry(entryGlobals,()=>open(className,args));
   }
-  return {create,createWithGlobals,dispose};
+  return {create,createWithGlobals,dispose,async flush() {
+    if (disposed) throw new Error('Instance disposed');
+    return 0;
+  }};
 }

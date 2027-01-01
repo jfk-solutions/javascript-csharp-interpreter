@@ -21,7 +21,7 @@ function limit(n, fallback) {
 }
 
 function standalone(session,className) {
-  try { return {...session.create(className),dispose:session.dispose}; }
+  try { return {...session.create(className),dispose:session.dispose,flush:session.flush}; }
   catch (error) { session.dispose(); throw error; }
 }
 
@@ -61,12 +61,38 @@ function captureAliases(aliases,files) {
   return Object.freeze(result);
 }
 
+function callback(provider,name,legacy) {
+  if (provider === undefined) return legacy;
+  if (legacy !== undefined || typeof provider?.[name] !== 'function')
+    throw new TypeError('Expected one provider for '+name);
+  return provider[name].bind(provider);
+}
+
 export class CSharpInterpreter {
   constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
     hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
     virtualPing, virtualTcpListeners,
     diagnostics = false, scriptAssembly, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives, virtualProcesses, virtualTcp,
-    virtualWorkingDirectory, virtualPathAliases, virtualWritable = false, virtualHttpListener, virtualCertificate } = {}) {
+    providers = {}, virtualWorkingDirectory, virtualPathAliases, virtualWritable = false, virtualHttpListener, virtualCertificate } = {}) {
+    const {filesystem,http,httpListener,tcp,websocket} = providers;
+    this.fileSystemProvider = filesystem;
+    if (filesystem !== undefined) {
+      if (virtualFiles !== undefined || virtualWritable !== false || typeof filesystem?.load !== 'function')
+        throw new TypeError('Expected a filesystem provider without virtualFiles or virtualWritable');
+      if (filesystem.writable !== undefined && typeof filesystem.writable !== 'boolean')
+        throw new TypeError('Expected a boolean writable flag');
+      for (const key of ['readFile','commit','validate','canWrite'])
+        if (filesystem[key] !== undefined && typeof filesystem[key] !== 'function')
+          throw new TypeError('Expected a filesystem '+key+' callback');
+      virtualFiles = [];
+      virtualWritable = filesystem.writable !== false && !!filesystem.commit;
+    }
+    httpTransport = callback(http,'request',httpTransport);
+    virtualHttpListener = callback(httpListener,'register',virtualHttpListener);
+    write = callback(providers.console,'write',write);
+    if (providers.console?.writeError !== undefined) writeError = callback(providers.console,'writeError',writeError);
+    if (tcp !== undefined) this.tcpProvider = {connect:callback(tcp,'connect',virtualTcp)};
+    if (websocket !== undefined) this.webSocketProvider = {connect:callback(websocket,'connect')};
     if (typeof virtualWritable !== 'boolean' || virtualWritable && virtualFiles === undefined)
       throw new TypeError('Expected boolean virtualWritable and virtualFiles when enabled');
     this.virtualWritable = virtualWritable;
@@ -143,6 +169,7 @@ export class CSharpInterpreter {
   }
 
   create(source, className) {
+    if (this.fileSystemProvider) throw new TypeError('Filesystem providers require createAsync');
     return standalone(createSession(parse(source,this.symbols,true,this.diagnostics),this,[],false),className);
   }
 
@@ -157,6 +184,7 @@ export class CSharpInterpreter {
   }
 
   createSession(source) {
+    if (this.fileSystemProvider) throw new TypeError('Filesystem providers require createSessionAsync');
     return createSession(parse(source,this.symbols,true,this.diagnostics),this,[]);
   }
 
@@ -167,7 +195,15 @@ export class CSharpInterpreter {
   async #loadSession(source,perEntry) {
     const unit = parse(source,this.symbols,true,this.diagnostics);
     const modules = await loadNamespaces(unit,this.virtualFiles !== undefined);
-    if (this.cooperativeSleep && modules.some(([name])=>name==='System.Threading')) markCooperative(unit);
-    return createSession(unit,this,modules,perEntry);
+    const sleep = this.cooperativeSleep && modules.some(([name])=>name==='System.Threading');
+    const tcp = !!this.tcpProvider;
+    const files = !!this.fileSystemProvider?.readFile && modules.some(([name])=>name==='System.IO');
+    if (sleep || tcp || files) markCooperative(unit,{sleep,tcp,files});
+    if (!this.fileSystemProvider || !modules.some(([name])=>['System.IO','System.Xml.Linq','System.IO.Compression'].includes(name)))
+      return createSession(unit,this,modules,perEntry);
+    const {mountSession} = await import('./providers/session.js');
+    const mount = await mountSession(this.fileSystemProvider,captureFiles);
+    const session = createSession(unit,Object.assign(Object.create(this),mount.options),modules,perEntry);
+    return {...session,flush:mount.flush};
   }
 }

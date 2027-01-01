@@ -5,7 +5,7 @@ const limit=1048576;
 const width=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),'length').get;
 function error(message) { return new Thrown(makeException('WebSocketException',message)); }
 function invalid(message) { throw new Thrown(makeException('InvalidOperationException',message)); }
-function closeFrame(status,description) {
+export function closeFrame(status,description) {
   if (!Number.isInteger(status) || status<1000 || status>=5000 || [1004,1006,1015].includes(status) ||
       description!=null && (typeof description!=='string' || description.length>123 ||
       new TextEncoder().encode(description).length>123) || status===1005 && description)
@@ -15,7 +15,7 @@ function closeFrame(status,description) {
 function bounded(queue,size,used) {
   if (size>limit-used || queue.length>=256) throw new RangeError('Virtual WebSocket queue limit');
 }
-function bytes(body) {
+export function bytes(body) {
   if (typeof body==='string') {
     if (body.length>limit) throw new RangeError('Virtual WebSocket message limit');
     body=new TextEncoder().encode(body);
@@ -23,6 +23,21 @@ function bytes(body) {
   if (!(body instanceof Uint8Array)) throw new TypeError('Expected text or Uint8Array');
   if (width.call(body)>limit) throw new RangeError('Virtual WebSocket message limit');
   return new Uint8Array(body);
+}
+
+export function socketBuffers(runtime,segments) {
+  function checkToken(token) {
+    if (token==null) return;
+    if (!runtime.cancellationError) throw new TypeError('Expected a cancellation token');
+    const canceled=runtime.cancellationError(token);
+    if (canceled) throw canceled;
+  }
+  function access(buffer,write) {
+    const segment=segments.get(buffer) ?? runtime.arraySegment(buffer);
+    return segment ? bufferAccess(segment.array,segment.offset,segment.count,undefined,write)
+      : bufferAccess(buffer,undefined,undefined,undefined,write);
+  }
+  return {checkToken,access};
 }
 
 // The two directions have distinct capabilities. Only the script sees CLR
@@ -35,17 +50,7 @@ export function virtualSocket(runtime,segments,result,request,protocol,release) 
   const inbound=[],outbound=[];
   let state=2, status=null, description=null, pending, reader, closing;
   let received=0,sent=0,cursor=0,sendType,peerType,peerClosed=false;
-  function checkToken(token) {
-    if (token==null) return;
-    if (!runtime.cancellationError) throw new TypeError('Expected a cancellation token');
-    const canceled=runtime.cancellationError(token);
-    if (canceled) throw canceled;
-  }
-  function access(buffer,write) {
-    const segment=segments.get(buffer) ?? runtime.arraySegment(buffer);
-    return segment ? bufferAccess(segment.array,segment.offset,segment.count,undefined,write)
-      : bufferAccess(buffer,undefined,undefined,undefined,write);
-  }
+  const {checkToken,access}=socketBuffers(runtime,segments);
   function complete(waiter,reason,value) {
     if (!waiter) return;
     waiter.unsubscribe?.();

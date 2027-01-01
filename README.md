@@ -4,6 +4,12 @@ Run C# scripts in a browser, a Web Worker or Node.js. The interpreter parses sou
 
 [Project homepage](https://jfk-solutions.github.io/javascript-csharp-interpreter/) · [TypeScript declarations](src/index.d.ts) · [Examples and tests](test)
 
+## Host providers
+
+The host can mount a browser directory, Node.js files, IndexedDB, HTTP assets and in-memory storage under separate virtual paths. File edits stay local until the host calls `await script.flush()`. Optional live reads let a synchronous C# call such as `File.ReadAllText(path)` suspend while a JavaScript provider waits for data. Use `await script.invoke(...)` to receive the result.
+
+[Provider guide and integration examples](docs/providers.md) cover file permissions, custom middleware, HTTP, WebSockets, TCP and console output. No provider is installed automatically.
+
 ## Install and test
 
 Use Node.js 22 or newer for development. Run `npm ci` and `npm test` in this checkout. From a sibling application, run `npm install ../javascript-csharp-interpreter` to use the local ESM package.
@@ -610,8 +616,8 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Diagnostics` | `Stopwatch`, `Debug` and `Trace` output, assertions, conditional writes and virtual process data. Calls execute when reached regardless of the DEBUG and TRACE compilation symbols. |
 | `System.Runtime.CompilerServices` | `DefaultInterpolatedStringHandler`, `RuntimeHelpers.GetHashCode` and `IsReferenceOrContainsReferences<T>()` |
 | `System.Collections.Immutable` | `ImmutableDictionary<TKey,TValue>`, `ImmutableArray<T>` and its mutable builder. `MoveToImmutable` checks capacity and copies the backing data. |
-| `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 address literals, numeric scope IDs, address mapping, `IPEndPoint`, `AddressFamily`, virtual `TcpClient` and `NetworkStream`. No DNS queries or native sockets |
-| `System.Net.WebSockets` | Virtual server-side upgrades, fragmented messages, close handshakes, cancellation, receive results and server buffers up to 100,000 bytes. No native sockets |
+| `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 literals, address mapping, `IPEndPoint`, `AddressFamily`, `TcpClient` and `NetworkStream`. Optional Node.js TCP provider with explicit IP and port pairs |
+| `System.Net.WebSockets` | Virtual server-side upgrades, provider-backed `ClientWebSocket`, fragmented messages, close handshakes, cancellation and receive results |
 | `System.Runtime.InteropServices` | `Marshal.SizeOf` and `Marshal.OffsetOf` for sequential and explicit structs, including literal `Pack`, `Size` and `FieldOffset`. Virtual `RuntimeInformation`, `OSPlatform` and `Architecture` |
 | `System.ComponentModel`, `System.Drawing` | Property change arguments, invalid enum exceptions and selected named colors |
 
