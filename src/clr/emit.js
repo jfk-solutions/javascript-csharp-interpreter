@@ -6,6 +6,23 @@ import {scriptAssignable} from '../runtime/assignability.js';
 function fail(name,message) { throw new Thrown(makeException(name,message)); }
 const argument = message=>fail('ArgumentException',message);
 
+// Boolean signatures keep their reflection identity. The CLI evaluation
+// stack carries int32, and bool storage truncates to an unsigned byte.
+const stackType = type=>type==='bool' ? 'int' : type;
+const fromStack = (value,type)=>type==='bool' ? (value & 255)!==0 : value;
+const byteStore = {op:'Call',arg:{inputs:['int'],result:'int',invoke:([n])=>n & 255}};
+
+function instructions(records,locals) {
+  const code = [], offsets = [];
+  for (const record of records) {
+    offsets.push(code.length);
+    if (record.op==='Stloc' && locals[record.arg]==='bool') code.push(byteStore);
+    code.push(record);
+  }
+  // Labels address original instructions, including any store conversion.
+  return code.map(({op,arg})=>({op,arg:jumps.has(op) ? offsets[arg.pc] : arg}));
+}
+
 export function emit(runtime) {
   const {tick,descriptorType,describe} = runtime;
   const tokens = new WeakMap();
@@ -23,6 +40,7 @@ export function emit(runtime) {
     const target = descriptorType(type);
     if (!target || type.ContainsGenericParameters) argument('Expected a local closed type');
     if (type===describe('int')) return 'int';
+    if (type===describe('bool')) return 'bool';
     if (type===describe('double')) return 'double';
     if (allowVoid && type===describe('void')) return 'void';
     if (!type.IsValueType && typeof target==='object' && !type.IsArray && ['class','record','interface'].includes(target.kind)) return type;
@@ -30,22 +48,25 @@ export function emit(runtime) {
   }
   function check(value,type) {
     const valid = type==='int' ? Number.isInteger(value) && (value|0)===value
+      : type==='bool' ? typeof value==='boolean'
       : type==='double' ? typeof value==='number'
       : value==null || scriptAssignable(runtime.scriptType(value),descriptorType(type),runtime.lookupType);
     if (!valid) argument('Invalid dynamic method argument or result');
-    return value;
+    return type==='bool' ? Number(value) : value;
   }
   function callBinding(info,virtual) {
-    const binding = runtime.methodBinding(info);
+    const binding = runtime.methodBinding(info,virtual);
     if (!binding || virtual && info.IsStatic) invalid('Invalid method operand');
     const {parameters,owner,method,native} = binding;
-    const inputs = parameters.map(t=>kind(t));
+    const types = parameters.map(t=>kind(t));
+    const inputs = types.map(stackType);
     if (!info.IsStatic) inputs.unshift(kind(info.DeclaringType));
     const result = kind(info.ReturnType,true);
-    const hints = native ? inputs : method.parameters.map(p=>p.type);
-    return {inputs,result,invoke(args) {
+    const hints = native ? types : method.parameters.map(p=>p.type);
+    return {inputs,result:stackType(result),invoke(args) {
       const receiver = info.IsStatic ? null : args.shift();
       if (!info.IsStatic && receiver==null) fail('NullReferenceException','Null method receiver');
+      for (let i=0;i<args.length;i++) args[i] = fromStack(args[i],types[i]);
       Object.defineProperty(args,Symbol.for('csharp.hints'),{value:hints.map(type=>({type}))});
       const value = native ? runtime.call(native(),args,[],{types:[]})
         : runtime.invokeBound(info.IsStatic ? runtime.staticObject(owner) : receiver,owner,method,args,[],virtual);
@@ -61,7 +82,7 @@ export function emit(runtime) {
     });
     const types = parameters.map(t=>kind(t)), result = kind(returnType,true);
     const labels = new WeakMap(), slots = new WeakMap(), locals = [], records = [];
-    let program, labelCount = 0;
+    let program, localTypes, labelCount = 0;
     function writable() {
       tick();
       if (program) fail('InvalidOperationException','Dynamic method is sealed');
@@ -128,13 +149,16 @@ export function emit(runtime) {
         const args = type.GenericTypeArguments;
         if (!(func || action) || type.ContainsGenericParameters || (func ? args.pop() : describe('void'))!==returnType ||
             args.length!==parameters.length || args.some((t,i)=>t!==parameters[i])) argument('Delegate signature mismatch');
-        program ??= verify(records.map(({op,arg})=>({op,arg:jumps.has(op) ? arg.pc : arg})),
-          types,locals,result,tick,runtime.assignable);
+        if (!program) {
+          localTypes = locals.map(stackType);
+          program = verify(instructions(records,locals),types.map(stackType),localTypes,
+            stackType(result),tick,runtime.assignable);
+        }
         const delegate = runtime.expressionContext().callback((values,names,hint)=>runtime.run(()=>{
           if (values.length!==types.length) argument('Delegate arity mismatch');
-          for (let i=0;i<types.length;i++) check(values[i],types[i]);
+          const inputs = types.map((type,i)=>check(values[i],type));
           if (hint) hint.type = result==='void' ? 'void' : typeof result==='string' ? result : result.FullName;
-          return execute(program,values,locals,tick);
+          return fromStack(execute(program,inputs,localTypes,tick),result);
         }),types.length);
         return delegate;
       }

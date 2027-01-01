@@ -84,6 +84,10 @@ export function dispatchTable(p,lookupType) {
       const next = chain[i][kind].find(m=>matches(m) && !m.explicitInterface);
       if (!next) continue;
       if (!next.modifiers.includes('override')) break;
+      // Explicit interface implementations are resolved separately above.
+      // A class override cannot narrow a public slot to a nonpublic method.
+      if (member.modifiers.includes('public') && !next.modifiers.includes('public'))
+        throw new TypeError('CS0507: Cannot change access modifiers when overriding '+member.name);
       owner = chain[i];
       member = next;
     }
@@ -103,6 +107,9 @@ export function dispatchTable(p,lookupType) {
       if (!options.length) continue;
       const selected = choose(options,methods[0].name);
       const target = virtual ? implementation(info,owner,selected.template,'methods') : {owner,member:selected.template};
+      if (target.member.modifiers?.includes('abstract') || !target.member.body &&
+          (target.owner.kind==='interface' || owner.kind==='interface' || selected.template.modifiers?.includes('abstract')))
+        throw new TypeError('No concrete implementation for '+selected.template.name);
       selected.owner = target.owner;
       if (target.member!==selected.template) {
         const contract = selected.method;

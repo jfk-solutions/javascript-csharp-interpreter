@@ -76,7 +76,8 @@ export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flag
     });
     kind.set(info,isConstructor ? 'System.Reflection.ConstructorInfo' : 'System.Reflection.MethodInfo');
     if (!isConstructor && visibility.IsPublic && !info.ContainsGenericParameters && !method.refReturn &&
-        !method.parameters.some(p=>['ref','out','in'].includes(p.modifier)) && method.body)
+        !method.parameters.some(p=>['ref','out','in'].includes(p.modifier)) &&
+        (abstract ? !method.static : method.body))
       bindings.set(info,{Method:info,owner:cls,method,types:[],parameters:parameters.map(p=>p.ParameterType)});
     const entry = {info,parameters,generic};
     entries.set(method,entry);
@@ -203,7 +204,12 @@ export function methodMetadata({tick,lookupType,describe,codes,BindingFlags:flag
     return Method;
   }
   return {kind,snapshot,byRef,single,all:(cls,mask)=>snapshot(collect(cls,mask),'System.Reflection.MethodInfo'),
-    mathMethod,methodBinding:info=>bindings.get(info),
+    mathMethod,methodBinding(info,virtual=false) {
+      // Check session ownership before inspecting a possibly foreign object.
+      // An abstract signature is a dispatch slot, never a direct call target.
+      const binding = bindings.get(info);
+      if (binding && (virtual || !info.IsAbstract)) return binding;
+    },
     findConstructor,constructorInfo:info=>constructorData.get(info),
     constructors:cls=>snapshot(publicConstructors(cls),'System.Reflection.ConstructorInfo')};
 }
