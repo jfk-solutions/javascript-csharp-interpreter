@@ -4,6 +4,7 @@ import {opcodes} from '../src/cil/instructions.js';
 const type = (name, members, note = '') => ({name, members:members ? members.split(' ') : [], note});
 
 const scalar = 'Parse TryParse Equals ToString';
+const floating = scalar + ' CompareTo MinValue MaxValue Epsilon NegativeZero E Pi Tau NaN PositiveInfinity NegativeInfinity IsNaN IsFinite IsInfinity IsPositiveInfinity IsNegativeInfinity IsNegative IsPositive IsNormal IsSubnormal IsInteger IsEvenInteger IsOddInteger IsRealNumber IsPow2';
 const comparisons = 'CurrentCulture CurrentCultureIgnoreCase InvariantCulture InvariantCultureIgnoreCase Ordinal OrdinalIgnoreCase';
 const dictionaryMembers = 'Count Add TryAdd Clear ContainsKey ContainsValue GetValueOrDefault Keys Values Remove TryGetValue';
 const managedDictionaryMembers = dictionaryMembers + ' Capacity EnsureCapacity TrimExcess GetEnumerator';
@@ -58,9 +59,9 @@ export const catalog = [
       ...integers.map(([name,alias]) => type(name, 'MinValue MaxValue ' + scalar,
         name.endsWith('64') ? 'The full ' + alias + ' range is supported. Values outside the safe integer range reach the host as bigint.' :
           'Use ' + alias + ' for the C# keyword. Parsing checks the range of decimal integers.')),
-      type('Single', scalar + ' NaN PositiveInfinity NegativeInfinity IsNaN IsFinite IsInfinity IsPositiveInfinity IsNegativeInfinity',
+      type('Single', floating,
         'Parsing and conversion round to float precision. Arithmetic uses JavaScript numbers.'),
-      type('Double', scalar + ' NaN PositiveInfinity NegativeInfinity IsNaN IsFinite IsInfinity IsPositiveInfinity IsNegativeInfinity',
+      type('Double', floating,
         'The double parser accepts decimal and exponential notation.'),
       type('Decimal', 'MinValue MaxValue One Zero MinusOne Parse TryParse GetBits IsNegative IsPositive Compare CompareTo Equals GetHashCode ToString Add Subtract Multiply Divide Remainder Negate Round Ceiling Floor Truncate Abs Sign Clamp Min Max ToSingle ToDouble ToByte ToSByte ToInt16 ToUInt16 ToInt32 ToUInt32 ToInt64 ToUInt64',
         'Use decimal literals such as 0.10m for exact base-10 values. A 96-bit coefficient and a scale of 0 to 28 preserve trailing zeros. Results round to fit or throw OverflowException. Parse and TryParse use invariant number syntax without exponents or custom styles.'),
@@ -72,8 +73,8 @@ export const catalog = [
       type('MathF', arithmetic, 'Floating-point operations share the Math implementation and use double precision.'),
       type('MidpointRounding', 'ToEven AwayFromZero ToZero ToNegativeInfinity ToPositiveInfinity',
         'Pass a mode to Math.Round or Decimal.Round. ToEven and AwayFromZero choose how to break ties. The other modes direct rounding for every inexact result.'),
-      type('Random', 'Shared Next NextSingle NextDouble',
-        'An optional seed produces a repeatable sequence that can differ from .NET.'),
+      type('Random', 'Shared Next NextInt64 NextBytes NextSingle NextDouble',
+        'NextInt64(), NextInt64(maxValue) and NextInt64(minValue, maxValue) exclude the upper bound unless both bounds are equal. NextBytes fills a byte[] or writable Span<byte> of up to 1 MiB in place. Use a seed for repeatable results.'),
       type('DateTime', 'Now UtcNow UnixEpoch Today MinValue MaxValue DaysInMonth IsLeapYear SpecifyKind Parse ParseExact TryParse TryParseExact Ticks Year Month Day DayOfWeek DayOfYear TimeOfDay Hour Minute Second Millisecond Microsecond Nanosecond Kind Date AddTicks AddMonths AddYears AddDays AddHours AddMinutes AddSeconds AddMilliseconds ToLocalTime ToUniversalTime Equals ToString ToLongDateString ToShortDateString ToLongTimeString ToShortTimeString',
         'Use O for round-trip formatting or a custom format such as yyyy/MM/dd HH:mm:ss.fff.'),
       type('DateTimeOffset', 'UtcNow Now FromUnixTimeMilliseconds FromUnixTimeSeconds DateTime UtcDateTime LocalDateTime ToUnixTimeMilliseconds ToUnixTimeSeconds'),

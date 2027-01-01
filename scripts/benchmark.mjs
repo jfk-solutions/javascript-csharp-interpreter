@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {linqBatches,linqSource} from './benchmark-linq.mjs';
 import {conditionBatches,conditionSource} from './benchmark-conditions.mjs';
+import {numericBatches,numericSource} from './benchmark-numeric.mjs';
 
 const { values } = parseArgs({options:{
   root:{type:'string',default:fileURLToPath(new URL('../',import.meta.url))},
@@ -137,6 +138,12 @@ async function workloads(directory) {
       measure('entry-globals',1000,i=>entries[i&1].invoke('Run',i),
         3*499*500 + 5*500*500,session.dispose);
     } else session.dispose();
+  }
+
+  const numeric = await interpreter.createAsync(numericSource,'Numeric');
+  for (const [name,operations,checksum,method,args] of numericBatches) {
+    const run = args ? ()=>numeric.invoke(method,...args) : i=>numeric.invoke(method,i-499.5);
+    measure(name,operations,run,checksum,numeric.dispose);
   }
 
   const conditions = interpreter.create(conditionSource,'Conditions');

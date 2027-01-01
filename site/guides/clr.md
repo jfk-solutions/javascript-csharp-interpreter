@@ -15,6 +15,21 @@ For example, a script that builds a `List<int>` and calls `.Where(...)` needs bo
 - **Scheduling and diagnostics.** Tasks, cancellation and timers run cooperatively on the JavaScript event loop. `System.Diagnostics` includes timing, tracing and metrics. Concurrent collections do not imply parallel execution.
 - **Reflection and interop.** Reflection describes script declarations and selected library signatures. Expression trees and dynamic methods run through interpreters. Marshaling uses session-local virtual memory, with no native pointer access.
 
+## Numeric values and random samples
+
+The runtime distinguishes integral-valued `double` expressions from `int` when selecting overloads. For `Single` and `Double`, `Equals` treats two NaNs as equal while the `==` operator returns false. `IsNegative` distinguishes positive and negative zero. JavaScript engines can change the sign bit of a NaN, so avoid relying on that bit.
+
+Use a seeded `Random` for repeatable test data or `Random.Shared` for a session's shared generator. `NextInt64()` accepts zero arguments, an exclusive upper bound, or an inclusive lower and exclusive upper bound. `NextBytes` fills an existing byte array or writable byte span. The interpreter limits a single fill to 1 MiB and charges a step per byte.
+
+```cs
+var samples = new Random(42);
+long id = samples.NextInt64(1000, 2000);
+byte[] buffer = new byte[8];
+samples.NextBytes(buffer.AsSpan(2, 4));
+```
+
+Only bytes 2 through 5 change. For a JavaScript call to a script method that accepts `byte[]`, pass an ordinary array of byte values.
+
 ## Binary data
 
 For binary data, `System.Buffers.ArrayPool<T>` rents arrays from a session-local pool. Use `System.Buffers.Binary.BinaryPrimitives` to read and write either byte order and `System.Numerics.BitOperations` to count or rotate bits. The **Binary packets** example in the [playground](../../#playground) uses all three without external access.

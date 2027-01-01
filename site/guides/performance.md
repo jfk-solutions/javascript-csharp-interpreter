@@ -108,7 +108,7 @@ int total = Enumerable.Range(1, 1000).Where(even).Select(triple).Sum();
 
 ### Indexed queries and captured variables
 
-The VM accepts one or two `int` inputs and an `int` or `bool` result. In an indexed query the second input is the zero-based index. A captured local stays live even after the code warms up.
+The VM accepts one or two `int` or `double` inputs and returns an `int`, `double` or `bool`. In an indexed query the second input is the zero-based index. A captured local stays live even after the code warms up.
 
 ```cs
 int skip = 50;
@@ -121,7 +121,7 @@ factor = 3;
 int second = query.Sum();  // 11325
 ```
 
-The first enumeration reads values 51 through 100. The second uses the same code and reads the new factor. Each call checks that the names still resolve to ordinary `int` locals or parameters. Wider numbers, reference aliases and host properties use the evaluator. Direct delegate calls can take the same bytecode path when positional arguments match the declared types exactly.
+The first enumeration reads values 51 through 100. The second uses the same code and reads the new factor. Each call checks that the names still resolve to ordinary `int` or `double` locals or parameters. Other numeric types, reference aliases and host properties use the evaluator. Direct delegate calls can take the same bytecode path when positional arguments match the declared types exactly.
 
 Run the `linq-array-captured-where-select`, `linq-array-dual-capture`, `linq-array-indexed-select`, `linq-array-indexed-where` and `delegate-direct-captured` benchmarks to compare these cases on your machine.
 
@@ -140,14 +140,30 @@ public int Gcd(int a, int b) {
 }
 ```
 
-The compiler accepts small methods with by-value `int` parameters, local integers, arithmetic, shifts, branches and simple loops. Results can be `int` or `bool`. It verifies the generated CIL, then maps the stack operations to registers for faster execution. The same source step limits apply. Conditions using `&&` and `||` still skip unnecessary work.
+The compiler accepts small methods with by-value `int` and `double` parameters, numeric locals, arithmetic, integer shifts, branches and simple loops. Results can be `int`, `double` or `bool`. It verifies the generated CIL, then maps the stack operations to registers for faster execution. The same source step limits apply. Conditions using `&&` and `||` still skip unnecessary work.
 
 ```cs
 bool InRange(int x) => x >= 0 && x < 100;
 int Score(int n, int d) => n * 2 + (d == 0 ? 5 : n / d) * 3;
 ```
 
-In `Score`, the VM keeps the result of `n * 2` while it chooses a branch. Both branches place their result in the same register. When `d` is zero, the division never runs. The compiler checks both branches before switching execution modes. Mixed numeric types or a branch that needs an unsupported conversion keep the entire method on the syntax tree evaluator.
+In `Score`, the VM keeps the result of `n * 2` while it chooses a branch. Both branches place their result in the same register. When `d` is zero, the division never runs. The compiler checks both branches before switching execution modes. If either branch requires an unsupported conversion, the entire method stays on the syntax tree evaluator.
+
+### Mix integer and floating-point operations
+
+The compiler can keep an integer loop counter alongside a floating-point accumulator. It widens each integer operand when the corresponding operation requires a `double`. For example, `(3 / 2) * 1.0` evaluates to `1.0` because division happens first. Moving the decimal point to the divisor in `3 / 2.0` gives `1.5`.
+
+```cs
+double Sum(int count, double scale) {
+    double total = 0;
+    for (int i = 1; i <= count; i++) total += i * scale;
+    return total;
+}
+```
+
+`Sum(1000, 1.25)` returns `625625`. Run `source-double-loop` alongside `source-int-loop-control` to compare the two paths. The benchmark suite also includes `source-double-arithmetic`, `source-double-conditional` and `linq-double-array-projection`. Each checks its expected result. The VM preserves signed zero and handles comparisons with `NaN` even when it reverses a branch.
+
+### Update fields and call helpers
 
 The next example updates an auto-property and calls a small helper. Each call uses the current object's storage. If execution stops partway through the loop, completed writes to `Total` remain visible.
 
@@ -163,7 +179,7 @@ class Accumulator {
 }
 ```
 
-The fast path covers ordinary mutable `int` fields and auto-properties declared on the same class. A helper must have a single nonvirtual signature and use only its own arguments and locals. Calls still consume depth and steps. Custom getters, host calls, reference parameters and checked expressions use the general evaluator. Diagnostics and extension operators also disable source compilation. On Node.js 24, `--generic` disables both source optimizations in the benchmark process.
+The fast path covers ordinary mutable `int` and `double` fields and auto-properties declared on the same class. A helper must have a single nonvirtual signature and use only its own arguments and locals. Calls still consume depth and steps. Custom getters, host calls, reference parameters and checked expressions use the general evaluator. Diagnostics and extension operators also disable source compilation. On Node.js 24, `--generic` disables both source optimizations in the benchmark process.
 
 The [managed assembly loader](../managed/) and `DynamicMethod` use a stack VM for Common Intermediate Language (CIL) bytecode. Both execution paths share the verifier. For managed code, every executed instruction consumes a step.
 
