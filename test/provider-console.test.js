@@ -14,6 +14,15 @@ const source = `
     public string Rest() => Console.In.ReadToEnd();
     public async Task<string> LineAsync() => await Console.In.ReadLineAsync();
     public async Task<string> RestAsync() => await Console.In.ReadToEndAsync();
+    public int Part(char[] dst,int start,int count) => Console.In.Read(dst,start,count);
+    public int Block(char[] dst,int start,int count) {
+      var input = Console.In;
+      return input.ReadBlock(dst,start,count);
+    }
+    public async Task<int> PartAsync(char[] dst,int start,int count) =>
+        await Console.In.ReadAsync(dst,start,count);
+    public async Task<int> BlockAsync(char[] dst,int start,int count) =>
+        await Console.In.ReadBlockAsync(dst,start,count);
     public string Report() => Line() + "/" + NextLine() + "/" + Rest();
     public async Task<string> Mixed() {
       var input = Console.In;
@@ -79,6 +88,79 @@ for (const asynchronous of [false,true]) {
     const app = await reader(t,input('read',['a\nb','b\r','\nc\r','\nd\n','e',null],asynchronous));
     assert.equal(await app.invoke('Report'),'a/bb/c\r\nd\ne');
     assert.equal(await app.invoke('NextLine'),null);
+  });
+
+  for (const suffix of ['', 'Async']) {
+    test(mode+' input distinguishes Read'+suffix+' from ReadBlock'+suffix+' across chunks',async t=>{
+      const app = await reader(t,input('read',['head\r','\n','','ab','c','d','efg','h',null],asynchronous));
+      const buffer = Array(6).fill('.');
+      assert.equal(await app.invoke('Line'),'head');
+      assert.equal(await app.invoke('Part'+suffix,buffer,1,4),2);
+      assert.equal(buffer.join(''),'.ab...');
+      assert.equal(await app.invoke('Block'+suffix,buffer,1,4),4);
+      assert.equal(buffer.join(''),'.cdef.');
+      assert.equal(await app.invoke('Peek'),103);
+      assert.equal(await app.invoke('Block'+suffix,buffer,2,4),2);
+      assert.equal(buffer.join(''),'.cghf.');
+      assert.equal(await app.invoke('Part'+suffix,buffer,1,2),0);
+      assert.equal(await app.invoke('Block'+suffix,buffer,1,2),0);
+      assert.equal(buffer.join(''),'.cghf.');
+    });
+  }
+}
+
+test('buffer validation and empty reads leave the provider and destination untouched',async t=>{
+  let requests = 0;
+  const app = await reader(t,{async read(){ requests++; return 'text'; }});
+  const buffer = ['-','-'];
+  for (const method of ['Part','Block','PartAsync','BlockAsync']) {
+    for (const [dst,start,count,name,param] of [
+      [null,0,1,'ArgumentNullException','buffer'],
+      [buffer,-1,1,'ArgumentOutOfRangeException','index'],
+      [buffer,0,-1,'ArgumentOutOfRangeException','count'],
+      [buffer,1,2,'ArgumentException']
+    ]) {
+      await assert.rejects(async()=>app.invoke(method,dst,start,count),
+        error=>error.value?.Name===name && (!param || error.value.ParamName===param));
+    }
+    assert.equal(await app.invoke(method,buffer,2,0),0);
+  }
+  assert.equal(requests,0);
+  assert.equal(buffer.join(''),'--');
+  assert.equal(await app.invoke('Part',buffer,0,2),2);
+  assert.equal(buffer.join(''),'te');
+});
+
+test('buffer reads reject read-only slots and recheck a changed destination after suspension',async t=>{
+  let reply, writes = 0;
+  const app = await reader(t,{read(){ return new Promise(resolve=>{ reply = resolve; }); }});
+  await assert.rejects(async()=>app.invoke('Part',Object.freeze(['-']),0,1),/writable character/);
+  assert.equal(reply,undefined);
+  const buffer = ['-'];
+  const pending = app.invoke('BlockAsync',buffer,0,1);
+  Object.defineProperty(buffer,0,{set(){ writes++; }});
+  reply('z');
+  await assert.rejects(pending,/writable character/);
+  assert.equal(writes,0);
+  assert.equal(await app.invoke('Read'),122);
+});
+
+for (const method of ['Part','Block','PartAsync','BlockAsync']) {
+  test('disposing a pending '+method+' ignores a late reply without writing to the destination',async t=>{
+    let signal, reply;
+    const app = await reader(t,{read(abort){
+      signal = abort;
+      return new Promise(resolve=>{ reply = resolve; });
+    }});
+    const buffer = ['-','-'];
+    const pending = app.invoke(method,buffer,0,2);
+    assert.ok(pending instanceof Promise);
+    const rejected = assert.rejects(pending,/disposed/i);
+    app.dispose();
+    assert.equal(signal.aborted,true);
+    reply('ab');
+    await rejected;
+    assert.equal(buffer.join(''),'--');
   });
 }
 

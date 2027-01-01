@@ -118,7 +118,13 @@ try {
 
 The batch describes the final differences. Creating and deleting the same new file before flushing leaves no change. To distinguish creation from replacement, check the last saved paths.
 
-Use `session.refreshFiles()` for shared sessions. Close open writers and flush first. Refresh rejects pending edits, including edits made while the provider is loading. A failed load leaves the current tree intact. Refresh replaces the snapshot without generating watcher events. It only exposes the paths the provider returns. The optional `readFile()` hook below refreshes content for existing readable files only.
+Use `session.refreshFiles()` for shared sessions. Close open writers and flush first. Refresh rejects pending edits, including edits made while the provider is loading. A failed load leaves the current tree intact. It only exposes the paths the provider returns. The optional `readFile()` hook below refreshes content for existing readable files only.
+
+### Notify a C# file watcher
+
+Refresh is silent by default. Call `await script.refreshFiles({ notify: true })` to deliver differences to enabled `FileSystemWatcher` instances. Directories and files can raise `Created` or `Deleted`. Changes to file contents, readability or reported size raise `Changed`. Moving a file between snapshots appears as a deletion and a creation. The interpreter never polls the host.
+
+Handlers see the new tree. Their edits remain pending for the next flush. One execution budget covers the entire batch. If a handler throws or exhausts that budget, the refresh promise rejects, the new tree stays in place and the runtime does not replay the batch.
 
 ## Add live reads and controlled writes
 
@@ -239,6 +245,12 @@ try {
 | `write(text)`, `writeError(text)` | Receive normal and error output synchronously. |
 
 The three read callbacks can return promises. Release pending input handlers when the signal aborts. `Console.Read()` and `Console.In.Peek()` return a UTF-16 code unit or −1. They share the cursor with `ReadLine()`, `Console.In.ReadToEnd()`, `ReadLineAsync()` and `ReadToEndAsync()`. Keys use a separate input channel. A missing input capability raises `PlatformNotSupportedException`. See [built-in console adapters](providers.md#connect-a-console) for browser and Node examples.
+
+### Work with character buffers
+
+`Console.In.Read(buffer, index, count)` can return as soon as one chunk is available. Use `ReadBlock` to fill the requested range across multiple chunks. Both return the number of characters copied, including zero at EOF. The `ReadAsync` and `ReadBlockAsync` overloads accept the same `char[]` arguments.
+
+On output, `Console.Write(buffer, index, count)` passes the selected text to the provider. `Console.Out` and `Console.Error` also support `WriteAsync`, `WriteLineAsync`, `Flush` and `FlushAsync`. These writers deliver text immediately. The host owns any additional buffering.
 
 ## Answer HTTP requests and capture console output
 

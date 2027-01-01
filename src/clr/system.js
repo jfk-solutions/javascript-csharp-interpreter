@@ -7,7 +7,7 @@ import { Thrown, exceptionNames, isException, makeException } from '../runtime/e
 import { Guid, guidMember, guidType, newGuid } from './system/guid.js';
 import { withArgumentTypes } from '../runtime/host.js';
 import { decimal, decimalKey, decimalOp, decimalParts, isDecimal } from '../decimal.js';
-import { format, composite, typedComposite, strings, StringComparison, StringSplitOptions,
+import { format, composite, strings, StringComparison, StringSplitOptions,
   stringMember, newString, StringComparer } from './system/strings.js';
 import {memoryExtensions} from './system/memory-extensions.js';
 import { random } from './system/random.js';
@@ -15,6 +15,7 @@ import { captureEnvironment, environmentMembers, PlatformID, EnvironmentVariable
 import {simple} from '../runtime/types.js';
 import {Index,Range,makeIndex,makeRange} from '../runtime/range.js';
 import {consoleInput} from './console-input.js';
+import {consoleOutput} from './console-output.js';
 
 export { format, composite };
 
@@ -152,24 +153,11 @@ const types = {
 for (const type of Object.values(types)) Object.freeze(type);
 
 export function system(runtime = {}) {
-  const { write, writeError, tick = () => {}, valueEquals = (a,b)=>a===b, copyValue = v=>v,
+  const { tick = () => {}, valueEquals = (a,b)=>a===b, copyValue = v=>v,
     environment = captureEnvironment() } = runtime;
   const memory = memoryExtensions({...runtime,tick,valueEquals,copyValue});
   const Environment = environmentMembers(environment);
-  function output(sink, suffix) {
-    function writeTyped(types, value, ...args) {
-      const text = args.length ? typedComposite(types, value, ...args) : (runtime.formatValue ?? format)(value);
-      sink(text + suffix);
-    }
-    return withArgumentTypes((...args) => writeTyped([], ...args), writeTyped);
-  }
-  const writer = sink => Object.freeze({
-    Write: output(sink, ''),
-    WriteLine: output(sink, Environment.NewLine),
-  });
-  const Out = writer(write ?? (text => console.log(text.replace(/\r?\n$/, ''))));
-  const errorWriter = writer(writeError ?? write ?? (text => console.error(text.replace(/\r?\n$/, ''))));
-  const terminal = consoleInput(runtime,{...Out, Out, Error:errorWriter},Environment.NewLine);
+  const terminal = consoleInput(runtime,consoleOutput(runtime,Environment.NewLine),Environment.NewLine);
   // Script destructors have no automatic finalization queue. Suppression
   // validates the argument without forcing collection or invoking user code.
   const GC = Object.freeze({

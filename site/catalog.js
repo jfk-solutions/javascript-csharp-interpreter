@@ -45,7 +45,7 @@ export const catalog = [
       type('ReadOnlySpan<T>', 'Length IsEmpty Slice ToArray CopyTo TryCopyTo ToString GetEnumerator',
         'A read-only view over managed storage. Changes to the original span remain visible. ToString renders character spans.'),
       type('Console', 'Write WriteLine Out Error In Read ReadLine ReadKey KeyAvailable',
-        'Use write and writeError for output. Supply read or readLine for text input. Key input requires separate readKey and keyAvailable callbacks.'),
+        'Console.In supports Read, ReadBlock, ReadLine and ReadToEnd, including async reads into character buffers. Out and Error support Write, WriteLine, Flush and their async variants. Supply read or readLine for text input and separate callbacks for keys.'),
       type('Environment', 'NewLine MachineName OSVersion ProcessorCount TickCount TickCount64 GetEnvironmentVariable ExpandEnvironmentVariables GetFolderPath SpecialFolder SpecialFolderOption',
         'The default clock measures elapsed interpreter time. Supply variables and specialFolders in the environment options. Folder creation is unavailable. Machine name and platform require explicit host settings.'),
       type('EnvironmentVariableTarget', 'Process User Machine', 'Only the virtual Process scope can contain values.'),

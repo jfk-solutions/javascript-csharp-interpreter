@@ -1,4 +1,5 @@
 import { Thrown, makeException } from '../runtime/errors.js';
+import { listStates } from './sequence.js';
 
 const limit = 1048576;
 const ConsoleModifiers = Object.freeze({Alt:1,Shift:2,Control:4});
@@ -21,6 +22,39 @@ Object.freeze(ConsoleKey);
 
 function providerFailure() {
   return new Thrown(makeException('IOException','The console provider could not read input.'));
+}
+
+function destination([buffer,index,count],tick) {
+  if (buffer==null) throw new Thrown(makeException('ArgumentNullException','Missing buffer',null,'buffer'));
+  if (!Array.isArray(buffer) || listStates.has(buffer) || Object.hasOwn(buffer,Symbol.for('csharp.dimensions')))
+    throw new TypeError('Expected a character array');
+  const type = Object.getOwnPropertyDescriptor(buffer,Symbol.for('csharp.arrayType'));
+  if (type && !['char[]','Char[]','System.Char[]'].includes(type.value))
+    throw new TypeError('Expected a character array');
+  for (const [name,n] of [['index',index],['count',count]]) {
+    if (!Number.isSafeInteger(n) || n<0)
+      throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid '+name,null,name));
+  }
+  if (index>buffer.length-count)
+    throw new Thrown(makeException('ArgumentException','The destination range exceeds the buffer.'));
+  if (count>limit) throw new RangeError('Console input limit exceeded');
+  function writable(at) {
+    if (!Object.getOwnPropertyDescriptor(buffer,at)?.writable)
+      throw new TypeError('Expected writable character data');
+  }
+  // Validate before asking the provider for input. A caller can still
+  // replace a slot while the read awaits more data, so recheck on write.
+  for (let i=0;i<count;i++) {
+    if (i%256===0) tick();
+    writable(index+i);
+  }
+  return {
+    count,
+    set(i,ch) {
+      writable(index+i);
+      buffer[index+i] = ch;
+    }
+  };
 }
 
 function keyInfo(value) {
@@ -83,10 +117,11 @@ export function consoleInput(runtime,output,newLine) {
 
   // All text operations share one UTF-16 cursor. Delay the LF check after
   // a trailing CR so an interactive line never blocks waiting for more input.
-  function* text(mode) {
-    let result = '', empty = 0;
+  function* text(mode,target) {
+    let result = '', empty = 0, written = 0;
     for (;;) {
       if (cursor===chunk.length) {
+        if (eof && target) return written;
         if (eof) return mode==='Read' || mode==='Peek' ? -1 : mode==='ReadLine' && !result ? null : result;
         const reply = request(input,signal);
         const data = reply instanceof Promise ? yield reply : reply;
@@ -109,6 +144,18 @@ export function consoleInput(runtime,output,newLine) {
       }
       if (mode==='Peek') return chunk.charCodeAt(cursor);
       if (mode==='Read') return chunk.charCodeAt(cursor++);
+      if (target) {
+        // Read returns buffered characters without waiting for another
+        // provider call. ReadBlock keeps filling until the request or EOF.
+        while (written<target.count && cursor<chunk.length) {
+          tick();
+          target.set(written,chunk[cursor]);
+          written++;
+          cursor++;
+        }
+        if (mode==='ReadBuffer' || written===target.count) return written;
+        continue;
+      }
       const start = cursor;
       while (cursor<chunk.length) {
         if ((cursor-start)%256===0) tick();
@@ -137,9 +184,13 @@ export function consoleInput(runtime,output,newLine) {
   function read(mode,cooperative,args) {
     check();
     const isText = mode!=='ReadKey';
-    if (args.length>(isText ? 0 : 1)) throw new TypeError('Unsupported console read overload');
+    const block = mode==='ReadBuffer' || mode==='ReadBlock';
+    if (block ? args.length!==3 : args.length>(isText ? 0 : 1))
+      throw new TypeError('Unsupported console read overload');
+    const target = block ? destination(args,tick) : null;
+    if (target?.count===0) return 0;
     if (queued>=256) throw new RangeError('Pending console input limit exceeded');
-    const iterator = isText ? text(mode) : key(...args);
+    const iterator = isText ? text(mode,target) : key(...args);
     const resume = runtime.capture?.() ?? (fn=>fn());
     function advance(reply) {
       const {value,done} = iterator.next(reply);
@@ -166,13 +217,17 @@ export function consoleInput(runtime,output,newLine) {
   }
   const direct = mode=>(...args)=>read(mode,false,args);
   const cooperative = mode=>(...args)=>read(mode,true,args);
+  const reader = enabled=>(...args)=>read(args.length?'ReadBuffer':'Read',enabled,args);
   const In = Object.freeze({
-    Peek:direct('Peek'),Read:direct('Read'),ReadLine:direct('ReadLine'),ReadToEnd:direct('ReadToEnd'),
+    Peek:direct('Peek'),Read:reader(false),ReadBlock:direct('ReadBlock'),
+    ReadLine:direct('ReadLine'),ReadToEnd:direct('ReadToEnd'),
+    ReadAsync:async (...args)=>read('ReadBuffer',true,args),
+    ReadBlockAsync:async (...args)=>read('ReadBlock',true,args),
     ReadLineAsync:async (...args)=>read('ReadLine',true,args),
     ReadToEndAsync:async (...args)=>read('ReadToEnd',true,args)
   });
   const Console = Object.freeze({
-    ...output,In,Read:In.Read,ReadLine:In.ReadLine,ReadKey:direct('ReadKey'),
+    ...output,In,Read:direct('Read'),ReadLine:In.ReadLine,ReadKey:direct('ReadKey'),
     get KeyAvailable() {
       const value = request(provider?.keyAvailable);
       if (value instanceof Promise) Promise.prototype.then.call(value,undefined,()=>{});
@@ -182,7 +237,8 @@ export function consoleInput(runtime,output,newLine) {
   });
   if (provider && registerCooperative) {
     for (const mode of ['Read','ReadLine','ReadKey']) registerCooperative(Console,mode,cooperative(mode));
-    for (const mode of ['Read','ReadLine','Peek','ReadToEnd']) registerCooperative(In,mode,cooperative(mode));
+    registerCooperative(In,'Read',reader(true));
+    for (const mode of ['ReadBlock','ReadLine','Peek','ReadToEnd']) registerCooperative(In,mode,cooperative(mode));
   }
   runtime.registerEnum?.('System.ConsoleKey',ConsoleKey);
   runtime.registerEnum?.('System.ConsoleModifiers',ConsoleModifiers,true);

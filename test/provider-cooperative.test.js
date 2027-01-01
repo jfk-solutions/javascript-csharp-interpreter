@@ -235,6 +235,54 @@ test('Console and a captured Console.In share the same asynchronous input cursor
   assert.equal(chunks.length,0);
 });
 
+test('three-argument Console.In reads suspend in helpers and resume with the original buffer',async t=>{
+  const gate = deferred(), chunks = [gate.promise,'b','c'];
+  const providers = {console:{async read(){return chunks.shift();}}};
+  const app = await new CSharpInterpreter({providers}).createAsync(`
+    using System;
+    class App {
+      int next = 1;
+      public int Offset() => next;
+      int Fill(char[] buffer) => Console.In.ReadBlock(buffer, 2, 2);
+      public string Run() {
+        char[] data = ['-', '-', '-', '-', '-'];
+        int first = Console.In.Read(data, next++, 3);
+        int rest = Fill(data);
+        return $"{first}/{rest}/{next}/{new string(data)}";
+      }
+    }`);
+  t.after(()=>app.dispose());
+  const pending = app.invoke('Run');
+  assert.ok(pending instanceof Promise);
+  assert.equal(app.invoke('Offset'),2);
+  gate.resolve('a');
+  assert.equal(await pending,'1/2/2/-abc-');
+  assert.equal(chunks.length,0);
+});
+
+for (const [name,type,expected] of [
+  ['Read','Func<char[], int, int, int>','1/-a---'],
+  ['ReadBlock','FillBuffer','3/-abc-']
+]) test('Console.In.'+name+' as a method group suspends through a delegate parameter',async t=>{
+  const chunks = ['a','bc',null];
+  const providers = {console:{async read(){return chunks.shift();}}};
+  const app = await new CSharpInterpreter({providers}).createAsync(`
+    using System;
+    delegate int FillBuffer(char[] buffer, int index, int count);
+    class App {
+      string Use(${type} fill) {
+        char[] data = ['-', '-', '-', '-', '-'];
+        int count = fill.Invoke(data, 1, 3);
+        return $"{count}/{new string(data)}";
+      }
+      public string Run() => Use(Console.In.${name});
+    }`,'App');
+  t.after(()=>app.dispose());
+  const pending = app.invoke('Run');
+  assert.ok(pending instanceof Promise);
+  assert.equal(await pending,expected);
+});
+
 test('Console.ReadKey suspends through a delegate and a local function',async t=>{
   const events = [];
   const providers = {console:{write(){},async readKey(intercept) {

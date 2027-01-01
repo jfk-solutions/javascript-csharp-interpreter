@@ -2,7 +2,9 @@ import { simple } from './types.js';
 
 const tcpCalls = new Set(['Connect','Read','Write','ReadByte','WriteByte']);
 const fileCalls = new Set(['ReadAllText','ReadAllBytes','ReadAllLines']);
-const consoleCalls = new Set(['ReadLine','Read','ReadKey','Peek','ReadToEnd']);
+const consoleCalls = new Map([
+  ['ReadLine',[0]],['Read',[0,3]],['ReadBlock',[3]],['ReadKey',[0,1]],['Peek',[0]],['ReadToEnd',[0]]
+]);
 
 // Include named callers transitively, even when they precede the helper.
 export function markCooperative(unit,{sleep,tcp,files,consoleInput}) {
@@ -96,8 +98,7 @@ export function markCooperative(unit,{sleep,tcp,files,consoleInput}) {
       // Console.In can be captured in a field, local or parameter. Use the
       // callable's registered identity at runtime to distinguish other readers.
       const {callee,args} = call.node;
-      const consoleRead = consoleInput && consoleCalls.has(callee.name) &&
-        (args.length===0 || callee.name==='ReadKey' && args.length===1);
+      const consoleRead = consoleInput && consoleCalls.get(callee.name)?.includes(args.length);
       if (consoleRead || delegateCall(callee,call.scope)) pending.push(call);
     }
     propagate(true);
