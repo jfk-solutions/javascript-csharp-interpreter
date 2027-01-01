@@ -59,7 +59,12 @@ export function scriptValues(objects,lookupType,coerce,tick,getInline) {
     const fields = new Map();
     for (const [field,ref] of source.fields) {
       tick();
-      const copy = ref.fork ? ref.fork() : cell(copyValue(ref.get(),field.type,depth+1),field.type,coerce);
+      let copy;
+      if (field.bufferSize) {
+        const data = ref.get().map(value=>{tick();return value;});
+        Object.defineProperty(data,Symbol.for('csharp.arrayType'),{value:ref.type});
+        copy = cell(data,ref.type,coerce);
+      } else copy = ref.fork ? ref.fork() : cell(copyValue(ref.get(),field.type,depth+1),field.type,coerce);
       if (!ref.fork && ref.boxedType) copy.boxedType = ref.boxedType;
       fields.set(field,copy);
     }

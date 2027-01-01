@@ -9,6 +9,7 @@
   <ItemGroup>
     <!-- Compile only the synthetic fixtures listed here. -->
     <Compile Include="../../test/parity/ManagedSizes.cs" Link="ManagedSizes.cs" />
+    <Compile Include="../../test/parity/VirtualMarshal.cs" Link="VirtualMarshal.cs" />
     <Compile Include="../../test/parity/EmittedMethods.cs" Link="EmittedMethods.cs" />
     <Compile Include="../../test/parity/UnionCases.cs" Link="UnionCases.cs" />
     <Compile Include="../../test/parity/NetworkValues.cs" Link="NetworkValues.cs" />

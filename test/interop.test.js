@@ -2,6 +2,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('virtual memory handles are opaque and revocable and cannot cross sessions',async t=>{
+  const source = `using System.Runtime.InteropServices;
+    class Probe {
+      byte[] data = new byte[] {1,2,3,4};
+      GCHandle pin;
+      public object Pin() { pin=GCHandle.Alloc(data,GCHandleType.Pinned); return pin; }
+      public object Address() => pin.AddrOfPinnedObject();
+      public void Free(object handle) { ((GCHandle)handle).Free(); }
+      public bool Live() => pin.IsAllocated;
+      public int Read(object address) => Marshal.PtrToStructure<int>((IntPtr)address);
+      public void Release(object address) => Marshal.FreeHGlobal((IntPtr)address);
+      public void Large() { GCHandle.Alloc(large,GCHandleType.Pinned); }
+      public void Invalid() { GCHandle.Alloc(new int[]{1,2},GCHandleType.Pinned); }
+      public void Overrun() { Marshal.Copy(pin.AddrOfPinnedObject(),data,0,5); }
+    }`;
+  const engine = new CSharpInterpreter({globals:{large:Array(200000).fill(0)},maxSteps:300});
+  const a = await engine.createAsync(source), b = await engine.createAsync(source);
+  t.after(()=>{a.dispose();b.dispose();});
+  const token = a.invoke('Pin'), ptr = a.invoke('Address');
+  assert.equal(a.invoke('Read',ptr),0x04030201);
+  assert.throws(()=>b.invoke('Read',ptr),/address/);
+  assert.throws(()=>b.invoke('Free',token),/Unavailable|cast/);
+  assert.throws(()=>a.invoke('Release',ptr),/owner/);
+  assert.throws(()=>a.invoke('Overrun'),/length/);
+  assert.throws(()=>a.invoke('Invalid'),/byte array/);
+  assert.throws(()=>a.invoke('Large'),/Step limit/);
+  assert.equal(a.invoke('Live'),true);
+  a.invoke('Free',token);
+  assert.equal(a.invoke('Live'),false);
+  assert.throws(()=>a.invoke('Read',ptr),/address/);
+  assert.throws(()=>a.invoke('Free',token),/address/);
+});
+
 const source = `
   using System.Runtime.InteropServices;
   [StructLayout(LayoutKind.Sequential, Pack = 1)]
@@ -44,6 +77,85 @@ test('Marshal.SizeOf calculates sequential layout from declarations, boxed struc
   const script = await new CSharpInterpreter().createAsync(source, 'Probe');
   assert.deepEqual(script.invoke('Packets'), [7,7,7,7,7,12,22,24]);
   assert.deepEqual(script.invoke('Primitives'), [1,2,4,8,8,16,4,1,16]);
+});
+
+test('Marshal preserves boxed Guid identity and byte order without treating strings as GUIDs', async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Runtime.InteropServices;
+    class Probe {
+      string RoundTrip(string text) {
+        var id = Guid.Parse(text);
+        object boxed = id;
+        int size = Marshal.SizeOf(boxed);
+        var ptr = Marshal.AllocHGlobal(size);
+        try {
+          Marshal.StructureToPtr(boxed,ptr,false);
+          byte[] bytes = new byte[size];
+          Marshal.Copy(ptr,bytes,0,size);
+          var copy = Marshal.PtrToStructure<Guid>(ptr);
+          return $"{Marshal.SizeOf(id)}/{size}/{Convert.ToHexString(bytes)}/{copy==id}";
+        } finally { Marshal.FreeHGlobal(ptr); }
+      }
+      void StringSize(string text) { object boxed = text; Marshal.SizeOf(boxed); }
+      void StringWrite(string text) {
+        object boxed = text;
+        var ptr = Marshal.AllocHGlobal(16);
+        try { Marshal.StructureToPtr(boxed,ptr,false); }
+        finally { Marshal.FreeHGlobal(ptr); }
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  const text = '00112233-4455-6677-8899-aabbccddeeff';
+  assert.equal(instance.invoke('RoundTrip',text),'16/16/33221100554477668899AABBCCDDEEFF/True');
+  for (const name of ['StringSize','StringWrite'])
+    assert.throws(()=>instance.invoke(name,text),error=>error.value?.Name==='ArgumentException');
+});
+
+test('fixed bool and char buffers marshal their first field and explicit padding as in .NET 11', async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Runtime.InteropServices;
+    [StructLayout(LayoutKind.Sequential, Pack=1)]
+    unsafe struct Packed { public byte Prefix; public fixed bool Flags[3]; public fixed char Text[3]; public byte Tail; }
+    unsafe struct Aligned { public byte Prefix; public fixed bool Flags[3]; public fixed char Text[3]; public byte Tail; }
+    unsafe struct WideFlags { public fixed bool Flags[8]; }
+    unsafe struct OneChar { public fixed char Text[1]; }
+    [StructLayout(LayoutKind.Explicit)] unsafe struct Overlap {
+      [FieldOffset(0)] public fixed char Text[3];
+      [FieldOffset(5)] public byte Tail;
+    }
+    unsafe class Probe {
+      int[] Sizes() => new int[] {
+        Marshal.SizeOf<Packed>(),(int)Marshal.OffsetOf<Packed>("Flags"),(int)Marshal.OffsetOf<Packed>("Text"),
+        (int)Marshal.OffsetOf<Packed>("Tail"),Marshal.SizeOf<Aligned>(),(int)Marshal.OffsetOf<Aligned>("Flags"),
+        (int)Marshal.OffsetOf<Aligned>("Text"),(int)Marshal.OffsetOf<Aligned>("Tail"),
+        Marshal.SizeOf<WideFlags>(),Marshal.SizeOf<OneChar>()
+      };
+      string RoundTrip() {
+        var item = new Packed { Prefix=8,Tail=9 };
+        item.Flags[0]=true; item.Flags[1]=false; item.Flags[2]=true;
+        item.Text[0]='A'; item.Text[1]='B'; item.Text[2]='C';
+        int size = Marshal.SizeOf<Packed>();
+        var ptr = Marshal.AllocHGlobal(size);
+        try {
+          Marshal.StructureToPtr(item,ptr,false);
+          byte[] bytes = new byte[size];
+          Marshal.Copy(ptr,bytes,0,size);
+          var copy = Marshal.PtrToStructure<Packed>(ptr);
+          return $"{Convert.ToHexString(bytes)}/{copy.Flags[0]}/{copy.Flags[1]}/{copy.Flags[2]}/{(int)copy.Text[0]}/{(int)copy.Text[1]}/{(int)copy.Text[2]}";
+        } finally { Marshal.FreeHGlobal(ptr); }
+      }
+      void Conflicting() {
+        var ptr = Marshal.AllocHGlobal(Marshal.SizeOf<Overlap>());
+        try { Marshal.StructureToPtr(new Overlap(),ptr,false); }
+        finally { Marshal.FreeHGlobal(ptr); }
+      }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.deepEqual(instance.invoke('Sizes'),[12,1,5,11,16,4,8,14,8,2]);
+  assert.equal(instance.invoke('RoundTrip'),'080100000041000000000009/True/False/False/65/0/0');
+  assert.throws(()=>instance.invoke('Conflicting'),/overlapping fields/);
 });
 
 test('Marshal.SizeOf uses the aligned unmanaged stride for nested and packed inline arrays', async t => {

@@ -10,6 +10,7 @@ const read = file => readFileSync(new URL('./parity/' + file, import.meta.url), 
 const expected = JSON.parse(read('expected.json'));
 
 const fixtures = [
+  'VirtualMarshal',
   'EmittedMethods',
   'UnionCases',
   'IntegerArithmetic', 'IntegerConversions', 'IntegerLiterals', 'IntegerSources',

@@ -14,7 +14,7 @@ function scalar(name,managed) {
   if (!/^(?:System\.)?\w+$/.test(name)) return;
   const key = simple(name);
   const size = managed && key==='bool' ? 1 : managed && key==='char' ? 2 : widths.get(key);
-  if (size) return {size, alignment:key === 'Guid' ? 4 : Math.min(size,8)};
+  if (size) return {size, alignment:key === 'Guid' ? 4 : Math.min(size,8),scalar:key};
 }
 
 function attributeName(attribute) {
@@ -87,12 +87,13 @@ export function layouts({lookupType, tick},invalid,managed=false) {
       const options = settings(type, tick, lookupType,invalid);
       if (options.explicit && type.generic.length) invalid('Generic structs cannot use explicit layout');
       const offsets = managed ? undefined : new Map();
+      const members = managed ? undefined : [];
       let offset = 0, alignment = 1;
       for (const field of type.fields) {
         tick();
         if (field.static || (field.property && !field.auto)) continue;
         if (options.length && (offset || field.property)) invalid('Inline arrays require one instance field');
-        if (field.event || field.refReturn || !managed && (field.bufferSize || field.modifiers?.includes('fixed')))
+        if (field.event || field.refReturn || !managed && field.modifiers?.includes('fixed') && !field.bufferSize)
           invalid('Unsupported field storage');
         let declared;
         for (const attr of field.attributes) {
@@ -117,10 +118,20 @@ export function layouts({lookupType, tick},invalid,managed=false) {
           if (field.bufferSize.kind!=='literal' || !Number.isSafeInteger(count) || count<=0)
             invalid('Expected a positive fixed buffer size');
         }
+        let size = item.size * count;
+        if (!managed && field.bufferSize && (item.scalar==='bool' || item.scalar==='char')) {
+          // A C# fixed buffer is a compiler-generated struct with one field
+          // and an explicit size in managed bytes. For non-blittable types
+          // the marshaller converts just that field, leaving the rest padding.
+          const width = item.scalar==='bool' ? 1 : 2;
+          size = Math.max(item.size, width*count);
+          count = 1;
+        }
         const start = declared ?? align(offset,boundary);
+        members?.push({field,offset:start,layout:item,count,size});
         offsets?.set(field.property ? '<'+field.name+'>k__BackingField' : field.name,start);
         // Explicit layouts can list overlapping fields in any order.
-        offset = Math.max(offset,start + item.size * count);
+        offset = Math.max(offset,start + size);
         if (offset > intMax) invalid('Struct size exceeds Int32');
       }
       if (options.length && !offset) invalid('Inline arrays require one instance field');
@@ -130,7 +141,7 @@ export function layouts({lookupType, tick},invalid,managed=false) {
       const count = options.length ?? 1;
       if (stride > Math.floor(intMax/count)) invalid('Struct size exceeds Int32');
       const size = stride * count;
-      const result = {size, alignment, offsets};
+      const result = {size, alignment, offsets, members, declaration:type, count, stride,explicit:options.explicit};
       cache.set(type, result);
       return result;
     } finally { active.delete(type); }

@@ -291,6 +291,13 @@ export function createSession(unit,options,extra,perEntry=true) {
         }));
       }
     },
+    structStorage:value=>objects.get(value)?.fields,
+    inlineStorage:value=>inline.access(value),
+    emptyStruct:cls=>{
+      const info = resume(()=>allocate(cls,false));
+      info.initializing = false;
+      return info.receiver;
+    },
     defaultValue,staticObject,currentMethod:()=>currentMethod,
     scriptType:value=>objects.get(value)?.chain[0]},extra);
   function asSpan(value,type) {
@@ -607,6 +614,7 @@ export function createSession(unit,options,extra,perEntry=true) {
           return scriptMember(objects.get(staticObject(type)),key,indices);
         const {member:field,owner} = dispatch.implementation(info,type,declared,'fields');
         const storage = info.fields.get(field);
+        if (field.bufferSize) return {type:field.type+'[]',get:storage.get};
         const typeOwner = field.lexical ?? owner;
         if (owner.kind === 'enum' && field.static)
           return {get:storage.get,type:fullName(owner),constant:true};
@@ -880,6 +888,16 @@ export function createSession(unit,options,extra,perEntry=true) {
       if (blocked.has(f.name)) throw new Error('Invalid field ' + f.name);
       if (f.refReturn && !f.property) {
         info.fields.set(f,aliasCell(f.type,undefined,f.readonlyReturn,copyValue));
+        continue;
+      }
+      if (f.bufferSize) {
+        const n = f.bufferSize.value;
+        if (f.bufferSize.kind!=='literal' || !Number.isSafeInteger(n) || n<=0 || n>1048576 ||
+            !/^(?:byte|sbyte|short|ushort|int|uint|long|ulong|float|double|bool|char)$/.test(simple(f.type)))
+          throw new RangeError('Invalid fixed buffer');
+        const data = Array.from({length:n},()=>{tick();return primitiveDefault(f.type);});
+        Object.defineProperty(data,Symbol.for('csharp.arrayType'),{value:f.type+'[]'});
+        info.fields.set(f,cell(data,f.type+'[]',coerce));
         continue;
       }
       const initial = f.get && !f.set ? primitiveDefault(f.type) : defaultValue(f.type,cls);
