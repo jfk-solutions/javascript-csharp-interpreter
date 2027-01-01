@@ -224,6 +224,7 @@ export function tasks(context) {
   const { tick, capture, tag, signal, onError, copyValue } = context;
   const timers = new Map(), states = new WeakMap(), pending = new Set();
   const sources = new WeakMap();
+  const aggregates = new WeakMap();
   const taskSequences = new WeakSet();
   function notify(state,task) {
     if (!state.listeners) return;
@@ -309,6 +310,52 @@ export function tasks(context) {
       throw new Error('Task is still pending. Use await instead of blocking.');
     if (state.status !== TaskStatus.RanToCompletion) throw state.error;
     return state.value;
+  }
+  // Wait wraps script exceptions, unlike await. Expand nested WhenAll failures
+  // on demand so unobserved, shared subtrees don't duplicate exception lists.
+  function aggregate(state) {
+    const stack = [state], inner = [];
+    let message = 'One or more errors occurred.';
+    while (stack.length) {
+      tick();
+      const current = stack.pop();
+      if (current.faults) {
+        for (let i=current.faults.length-1;i>=0;i--) {
+          tick();
+          stack.push(current.faults[i]);
+        }
+        continue;
+      }
+      const error = current.error;
+      // Interpreter limits and host failures must never become catchable.
+      if (!(error instanceof Thrown) || !isException(error.value)) throw error;
+      const item = current.status===TaskStatus.Canceled && error.value.Name!=='TaskCanceledException'
+        ? makeCancellationException('TaskCanceledException',error.value.CancellationToken) : error.value;
+      if (message.length+item.Message.length+3>1048576) throw new RangeError('String limit');
+      inner.push(item);
+      message += ' ('+item.Message+')';
+    }
+    const exception = makeException('AggregateException',message,inner[0]);
+    Object.defineProperty(inner,'Count',{value:inner.length});
+    aggregates.set(exception,Object.freeze(inner));
+    throw new Thrown(exception);
+  }
+  function wait(state,...args) {
+    tick();
+    const timed = args.length>0 && !controls.has(args[0]);
+    if (args.length>(timed ? 2 : 1)) throw new TypeError('Invalid Task.Wait arguments');
+    const timeout = timed ? args[0] : -1;
+    const ms = isTimeSpan(timeout) ? Math.trunc(timeout.TotalMilliseconds) : timeout;
+    if (!Number.isInteger(ms) || ms < -1 || ms > maxTimer)
+      throw new Thrown(makeException('ArgumentOutOfRangeException','Invalid wait timeout.'));
+    const token = args[timed ? 1 : 0], cancel = control(token);
+    const pending = state.status < TaskStatus.RanToCompletion;
+    if (pending && ms===0) return false;
+    if (cancel?.canceled && (pending || state.status===TaskStatus.Canceled))
+      throw cancellation(tag,token,'OperationCanceledException');
+    if (state.status >= TaskStatus.Canceled) aggregate(state);
+    result(state); // A pending task cannot be completed by blocking this thread.
+    return timed ? true : undefined;
   }
   // Publish completion synchronously for Status, Result and WhenAny. Only
   // the JS promise and user continuations resume on the microtask queue.
@@ -541,11 +588,12 @@ export function tasks(context) {
     // Register once per distinct pending task, but preserve duplicates and
     // input order in the result. A failure still waits for all other inputs.
     const remaining = new Set(values.filter(task=>states.get(task).status < TaskStatus.RanToCompletion));
-    function collect() {
+    function collect(outer) {
       const fault = values.find(task=>states.get(task).status === TaskStatus.Faulted);
       const failed = fault ?? values.find(task=>states.get(task).status === TaskStatus.Canceled);
       if (failed) {
         const {status,error} = states.get(failed);
+        if (fault) outer.faults = values.map(task=>states.get(task)).filter(s=>s.status===TaskStatus.Faulted);
         return [status,error];
       }
       const output = values.map(task=>states.get(task).value);
@@ -556,10 +604,11 @@ export function tasks(context) {
       return [TaskStatus.RanToCompletion,output];
     }
     if (!remaining.size) {
-      const [status,value] = collect();
+      const details = {};
+      const [status,value] = collect(details);
       if (status === TaskStatus.RanToCompletion) return FromResult(value);
       const failed = Promise.reject(value);
-      track(failed,status).error = value;
+      Object.assign(track(failed,status),details,{error:value});
       return failed;
     }
     const outer = deferredTask(()=>{
@@ -567,7 +616,7 @@ export function tasks(context) {
     });
     function done(task) {
       remaining.delete(task);
-      if (!remaining.size) outer.finish(...collect());
+      if (!remaining.size) outer.finish(...collect(outer.state));
     }
     for (const task of remaining) (states.get(task).listeners ??= new Set()).add(done);
     return outer.task;
@@ -678,6 +727,8 @@ export function tasks(context) {
       if (value instanceof Promise) track(value);
     },
     member(value,key,{receiverType} = {}) {
+      if (key==='InnerExceptions' && aggregates.has(value))
+        return {get:()=>aggregates.get(value),type:'ReadOnlyCollection<Exception>'};
       if (key === 'Task' && sources.has(value)) return {get:()=>value.Task,type:sources.get(value)};
       if (value === Task && key === 'Run') {
         return {get:()=>Task.Run,result(hints,types) {
@@ -713,6 +764,10 @@ export function tasks(context) {
       if (!(value instanceof Promise)) return;
       const state = track(value);
       switch (key) {
+        case 'Wait':
+          if (simple(receiverType ?? '')==='ValueTask') return;
+          return {get:()=>(...args)=>wait(state,...args),result:hints=>
+            hints?.length && simple(hints[0]?.type ?? '')!=='CancellationToken' ? 'bool' : 'void'};
         case 'WaitAsync': return {get:()=> (timeout,token)=>waitAsync(value,state,timeout,token),result:receiverType};
         case 'AsTask': return {get:()=>()=>value,result:receiverType?.replace('ValueTask','Task')};
         case 'GetAwaiter': return {get:()=>()=>awaiter(state,value,receiverType)};

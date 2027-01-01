@@ -1622,6 +1622,78 @@ test('pending completion sources are bounded and disposed, completed sources fre
   await assert.rejects(waiting,/disposed/i);
 });
 
+test('Task.Wait observes completed tasks and polls pending ones without blocking the host',async t=>{
+  const script = await threaded(`
+    bool Check() {
+      Task.CompletedTask.Wait();
+      var source = new TaskCompletionSource<int>();
+      if (source.Task.Wait(0) || source.Task.Wait(TimeSpan.Zero)) return false;
+      source.SetResult(42);
+      source.Task.Wait();
+      if (!source.Task.Wait(0) || !source.Task.Wait(TimeSpan.FromSeconds(1))) return false;
+      try { source.Task.Wait(-2); return false; }
+      catch (ArgumentOutOfRangeException) { return source.Task.Result == 42; }
+    }
+    bool Cancel() {
+      var token = new CancellationToken(true);
+      var pending = new TaskCompletionSource().Task;
+      Task.CompletedTask.Wait(token);
+      if (pending.Wait(0,token)) return false;
+      try { pending.Wait(token); return false; }
+      catch (OperationCanceledException e) { return e.CancellationToken == token; }
+    }
+    void Block() => new TaskCompletionSource().Task.Wait();
+    bool Timeout() => new TaskCompletionSource().Task.Wait(30);
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('Check'),true);
+  assert.equal(script.invoke('Cancel'),true);
+  for (const method of ['Block','Timeout']) assert.throws(()=>script.invoke(method),/pending.*await/);
+});
+
+test('Task.Wait aggregates script faults and cancellation while await rethrows the original exception',async t=>{
+  const script = await threaded(`
+    async Task<bool> Faults() {
+      var first = new FormatException("bad");
+      var last = new InvalidOperationException("later");
+      var failed = Task.FromException(first);
+      var pending = new TaskCompletionSource();
+      var both = Task.WhenAll(Task.WhenAll(failed,failed),pending.Task);
+      pending.SetException(last);
+      try { both.Wait(); return false; }
+      catch (AggregateException e) {
+        if (e.InnerException != first || e.InnerExceptions.Count != 3 ||
+            e.InnerExceptions[1] != first || e.InnerExceptions[2] != last) return false;
+      }
+      try { await both; return false; }
+      catch (FormatException e) { return e == first; }
+    }
+    bool Canceled() {
+      var token = new CancellationToken(true);
+      try { Task.FromCanceled<int>(token).Wait(0); return false; }
+      catch (AggregateException e) {
+        return e.InnerExceptions.Count == 1 && e.InnerException is TaskCanceledException c &&
+          c.CancellationToken == token;
+      }
+    }
+  `);
+  t.after(()=>script.dispose());
+  assert.equal(await script.invoke('Faults'),true);
+  assert.equal(script.invoke('Canceled'),true);
+});
+
+test('Task.Wait charges repeated shared faults to the active execution budget',async t=>{
+  const script = await threaded(`
+    void Many() {
+      Task task = Task.FromException(new FormatException("bad"));
+      for (int i = 0; i < 16; i++) task = Task.WhenAll(task,task);
+      try { task.Wait(); } catch (Exception) {}
+    }
+  `,{maxSteps:1500});
+  t.after(()=>script.dispose());
+  assert.throws(()=>script.invoke('Many'),/Step limit/);
+});
+
 test('Task.WaitAsync observes completion and releases timeouts without canceling the original task',async()=>{
   const script = await threaded(`
     async Task<int> Read() {
