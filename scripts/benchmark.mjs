@@ -1,6 +1,7 @@
 // Alternate old and new implementations within each workload to reduce timing drift.
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
+import { existsSync,readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -163,6 +164,28 @@ async function workloads(directory) {
     }
   `),2,2 * 149 * 150 / 2 + 1);
 
+  invoke('source-sum-100',interpreter.create(`
+    class Work {
+      public int Run(int n) {
+        int total = 0;
+        for (int i = 1; i <= n; i++) total += i;
+        return total;
+      }
+    }
+  `),20,20*5050,()=>100);
+  const managed = resolve(directory,'src/managed/index.js');
+  if (existsSync(managed)) {
+    const {loadAssembly} = await import(pathToFileURL(managed).href);
+    const bytes = Buffer.from(readFileSync(new URL('../test/fixtures/managed.b64',import.meta.url),'utf8'),'base64');
+    const bind = a=>a.bind('Samples.Calculator','Sum',['int']);
+    measure('managed-load-bind',50,()=>{
+      const a = loadAssembly(bytes);
+      try { return bind(a)(1); } finally { a.dispose(); }
+    },50);
+    const assembly = loadAssembly(bytes);
+    const sum = bind(assembly);
+    measure('managed-sum-100',100,()=>sum(100),100*5050,assembly.dispose);
+  }
   return cases;
 }
 

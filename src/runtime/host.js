@@ -33,14 +33,21 @@ export function hostEvent(subscribe) {
   return token;
 }
 
-export function hostBindings() {
+const budgeted = new WeakMap();
+export function withBudget(fn,invoke) {
+  budgeted.set(fn,invoke);
+  return fn;
+}
+
+export function hostBindings(budget) {
   const handlers = [];
   const bound = new WeakMap();
   function bind(fn,receiver) {
     let cache = bound.get(receiver);
     if (!cache) bound.set(receiver,cache = new WeakMap());
     if (!cache.has(fn)) {
-      const wrapped = (...args)=>Reflect.apply(fn,receiver,args);
+      const managed = budgeted.get(fn);
+      const wrapped = managed ? (...args)=>managed(args,budget) : (...args)=>Reflect.apply(fn,receiver,args);
       if (generics.has(fn)) generics.add(wrapped);
       if (typedMethods.has(fn)) typedMethods.set(wrapped,typedMethods.get(fn));
       if (contextualMethods.has(fn)) contextualMethods.set(wrapped,contextualMethods.get(fn));

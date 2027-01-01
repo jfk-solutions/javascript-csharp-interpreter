@@ -4,6 +4,10 @@ Run C# scripts in a browser, a Web Worker or Node.js. The interpreter parses sou
 
 [Project homepage](https://jfk-solutions.github.io/javascript-csharp-interpreter/) · [TypeScript declarations](src/index.d.ts) · [Examples and tests](test)
 
+## Managed DLLs in JavaScript
+
+The optional [managed assembly loader](docs/managed.md) reads host-supplied DLL bytes and runs selected static methods through the CIL interpreter. Use `loadAssembly(bytes)` from `@jfk-solutions/javascript-csharp-interpreter/managed`, then bind a method by its full type name, method name and parameter types. Scripts see only the bindings you expose through `managedGlobals`. The loader supports a subset of IL-only assemblies and never loads native code or resolves dependencies from disk.
+
 ## Host providers
 
 The host can mount a browser directory, Node.js files, IndexedDB, HTTP assets and in-memory storage under separate virtual paths. File edits stay local until the host calls `await script.flush()`. Optional live reads let a synchronous C# call such as `File.ReadAllText(path)` suspend while a JavaScript provider waits for data. Use `await script.invoke(...)` to receive the result.
@@ -1027,6 +1031,8 @@ Marshaled layouts assume default packing of 8 bytes and ANSI characters. Explici
 - Exception filters run before synchronous cleanup, including inside synchronous helpers called by async methods. An awaited cleanup can finish before the outer filter runs. The [ordering tests](test/async-exceptions.test.js) cover nested calls and concurrent invocations.
 
 ## Performance measurements
+
+`source-sum-100` and `managed-sum-100` sum the same integers from 1 to 100. Both reuse an initialized entry point. The managed measurement calls a bound function directly. The source measurement includes method lookup via `invoke`. The separate `managed-load-bind` workload reads an assembly already in memory, binds the method, calls it once with 1 and disposes the assembly.
 
 Run `npm run benchmark` for local medians. To compare against a second checkout, run `npm run benchmark -- --compare ../baseline --rounds 21`. The harness uses the same inputs for both versions, alternates their order each round and verifies checksums. Add `--json` to get the individual timings. Run benchmarks on an idle machine when possible.
 

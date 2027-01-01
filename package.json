@@ -5,6 +5,10 @@
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
   "exports": {
+    "./managed": {
+      "types": "./src/managed/index.d.ts",
+      "default": "./src/managed/index.js"
+    },
     "./providers": {
       "types": "./src/providers/index.d.ts",
       "default": "./src/providers/index.js"
@@ -24,6 +28,7 @@
   },
   "files": [
     "src",
+    "docs/managed.md",
     "docs/providers.md"
   ],
   "scripts": {

@@ -101,7 +101,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (type?.kind === 'record' && type.base && !linkedRecords.has(type)) hierarchy(type);
     return type;
   }
-  const host = hostBindings();
+  const host = hostBindings({tick,resume});
   const cooperative = cooperativeCalls(host);
 
   const objects = new WeakMap(), statics = new Map(), callbacks = new WeakMap();
