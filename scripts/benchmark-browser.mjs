@@ -7,6 +7,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {build} from 'vite';
 import {linqBatches,linqSource} from './benchmark-linq.mjs';
+import {conditionBatches,conditionSource} from './benchmark-conditions.mjs';
 
 const {values} = parseArgs({options:{
   compare:{type:'string'},
@@ -55,6 +56,7 @@ async function bundle(directory) {
 // Keep operation counts, arguments and checksums aligned with benchmark.mjs.
 const workloads = [
   ['source-int-polynomial',1000,497337824000],
+  ...conditionBatches,
   ['source-int-gcd',840,11700],
   ['source-field',1000,500500],
   ['source-property',1000,500500],
@@ -69,8 +71,9 @@ const workloads = [
 async function prepare(browser,code) {
   const page = await browser.newPage({offline:true,serviceWorkers:'block'});
   await page.addScriptTag({content:code});
-  await page.evaluate(async ({fixture,linqSource,linqBatches})=>{
+  await page.evaluate(async ({fixture,linqSource,linqBatches,conditionSource,conditionBatches})=>{
     const engine = new Bench.CSharpInterpreter();
+    const conditions = engine.create(conditionSource,'Conditions');
     const queries = await engine.createAsync(linqSource,'Queries');
     const field = engine.create('class Work { int Value; public int Run(int n) { Value=n+1; return Value; } }');
     const property = engine.create('class Work { int Value {get;set;} public int Run(int n) { Value=n+1; return Value; } }');
@@ -154,6 +157,7 @@ async function prepare(browser,code) {
       'managed-sum-100':()=>managed(100)
     };
     for (const [name,,,method] of linqBatches) cases[name] = ()=>queries.invoke(method);
+    for (const [name,,,method] of conditionBatches) cases[name] = i=>Number(conditions.invoke(method,i-500));
     window.batch = ([name,count])=>{
       const run = cases[name];
       let checksum = 0;
@@ -161,7 +165,7 @@ async function prepare(browser,code) {
       for (let i=0;i<count;i++) checksum += run(i);
       return {elapsed:performance.now()-start,checksum};
     };
-  },{fixture:Array.from(fixture),linqSource,linqBatches});
+  },{fixture:Array.from(fixture),linqSource,linqBatches,conditionSource,conditionBatches});
   return page;
 }
 

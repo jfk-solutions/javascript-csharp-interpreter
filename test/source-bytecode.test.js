@@ -3,6 +3,55 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter, parse } from '../src/index.js';
 import { sourceBytecode } from '../src/runtime/source-bytecode.js';
 
+test('conditional plans preserve earlier stack values, branch costs and Boolean results',()=>{
+  const methods = parse(`class Work {
+    int Join(int n,int d) => n * 2 + (d == 0 ? 5 : n/d) * 3;
+    int Nested(int n,int d) => true ? (d==0 ? n : d) : 1/d;
+    bool Test(int n,int d) => n==0 ? d!=0 : d==0 || n/d>0;
+    int Mixed(int n,int d) => n==0 ? 1 : (int)(1.0/d);
+  }`).classes[0].methods;
+  let cost=0;
+  const lookup = sourceBytecode(n=>cost+=n);
+  const [join,nested,test,unsupported] = methods.map(method=>{
+    for (let i=1;i<24;i++) lookup(method);
+    return lookup(method);
+  });
+  assert.equal(join([7,0]),29);
+  const first = cost;
+  cost = 0;
+  assert.equal(join([7,2]),23);
+  // Both arms are inspected for type information on the opposite path.
+  // A probe of n/d visits two parameter slots in addition to the three nodes.
+  assert.equal(first,cost+2);
+  assert.equal(nested([7,0]),7);
+  assert.equal(nested([7,4]),4);
+  assert.equal(test([0,0]),false);
+  assert.equal(test([1,0]),true);
+  assert.equal(unsupported,undefined);
+});
+
+test('verified conditional joins retain every live operand and decline excess stack depth',()=>{
+  const lookup = sourceBytecode(()=>{});
+  for (const depth of [0,1,2,7,24,55,64]) {
+    const method = parse('class A { int Run(int n) => n == 0 ? 9 : 32 / n; }').classes[0].methods[0];
+    // Construct the outer arithmetic directly to exercise the verifier's
+    // stack limit independently of the parser's nesting limit.
+    for (let i=0;i<depth;i++)
+      method.body.expr = {kind:'binary',op:'-',left:{kind:'literal',value:i+1},right:method.body.expr};
+    for (let i=1;i<24;i++) lookup(method);
+    const plan = lookup(method);
+    if (depth===64) {
+      assert.equal(plan,undefined);
+      continue;
+    }
+    for (const n of [0,2,-3,0]) {
+      let expected = n===0 ? 9 : Math.trunc(32/n);
+      for (let i=0;i<depth;i++) expected = i+1-expected;
+      assert.equal(plan([n]),expected);
+    }
+  }
+});
+
 test('lambda plans cache pure expressions and charge only visited predicate branches',()=>{
   let cost = 0;
   const lookup = sourceBytecode(n=>cost+=n);
@@ -15,12 +64,14 @@ test('lambda plans cache pure expressions and charge only visited predicate bran
   }
   const predicate = plan('x != 0 && 12 / x > 2');
   assert.equal(predicate.result,'bool');
-  assert.equal(predicate.run([0]),0);
+  assert.equal(predicate.run([0]),false);
   assert.equal(cost,5);
   cost = 0;
-  assert.equal(predicate.run([3]),1);
+  assert.equal(predicate.run([3]),true);
   assert.equal(cost,10);
   assert.equal(plan('x * 3').run([7]),21);
+  assert.equal(plan('x < 0 ? -x : x').run([-7]),7);
+  assert.equal(plan('x == 0 ? false : 12/x > 2').run([0]),false);
   assert.equal(plan('x + offset'),undefined);
   assert.equal(plan('Transform(x)'),undefined);
 });

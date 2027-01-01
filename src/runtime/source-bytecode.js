@@ -1,5 +1,6 @@
 import {verify} from '../cil/program.js';
 import {lowerInt32} from '../cil/int32.js';
+import {inferExpressionType} from './generics.js';
 
 // The compiler sees an entire method or declines it. No speculative execution,
 // shared invocation state or replay of partially executed source.
@@ -18,7 +19,7 @@ const skip = ()=>{ throw unsupported; };
 const integer = n=>typeof n==='number' && n===(n|0);
 const warmup = 24;
 function eligible(method) {
-  return method.result==='int' && method.body && !method.refReturn &&
+  return (method.result==='int' || method.result==='bool') && method.body && !method.refReturn &&
     !method.body.async && !method.body.cooperative && !method.body.iterator &&
     !method.generic?.length && method.parameters.length<=16 &&
     method.parameters.every(p=>p.type==='int' && !p.modifier && !p.readonly);
@@ -49,7 +50,10 @@ export function sourceBytecode(charge,fieldFor,bindHelper) {
     }
     if (!state || state.run) return state?.run;
     if (++state.calls<warmup) return;
-    const expr = node.body.expr;
+    let expr = node.body.expr;
+    // Both arms are checked by the compiler below. Only use the leading
+    // arm to choose whether to attempt a predicate or arithmetic plan.
+    for (let i=0;i<256 && expr.kind==='conditional';i++) expr = expr.yes;
     const predicate = expr.kind==='binary' && (jumpFalse.has(expr.op) || expr.op==='&&' || expr.op==='||') ||
       expr.kind==='unary' && expr.op==='!' || expr.kind==='literal' && typeof expr.value==='boolean';
     const result = predicate ? 'bool' : 'int';
@@ -64,7 +68,10 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
   const slots = new Map(), locals = [], code = [], costs = [];
   const fields = new Map();
   const helpers = new Map();
-  let pending = 0, remaining = 256;
+  // Only ternaries need the lexical frame chain. Reconstruct the type-only
+  // bindings lazily from the slots so cold methods retain no extra frames.
+  let level = 0;
+  let pending = 0, remaining = 256, depths;
   function visit() {
     if (--remaining<0) skip();
     pending++;
@@ -92,9 +99,15 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
     fields.set(node.name,slot);
     return slot;
   }
-  function expression(node) {
+  function expression(node,argument=false) {
     visit();
     switch (node.kind) {
+      case 'conditional':
+        // The two arms produce a value in the same stack slot. Preserve
+        // any earlier operands, including call arguments, across the join.
+        depths ??= [];
+        choose(node,expression,argument);
+        break;
       case 'call': {
         const callee = node.callee;
         if (!bindHelper || !owner || callee.kind!=='name' || callee.receiver || callee.global ||
@@ -106,13 +119,13 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
           if (helpers.size>=4) skip();
           target = bindHelper(owner,method,callee.name,leaf=>{
             // Leaf plans cannot access a receiver or call other methods.
-            if (eligible(leaf)) return compileIntMethod(leaf,charge);
+            if (leaf.result==='int' && eligible(leaf)) return compileIntMethod(leaf,charge);
           });
           if (!target) skip();
           helpers.set(callee.name,target);
         }
         if (target.inputs.length!==node.args.length) skip();
-        for (const arg of node.args) expression(arg);
+        for (const arg of node.args) expression(arg,true);
         emit('Call',target);
         break;
       }
@@ -144,8 +157,34 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
   function patch(branches) {
     for (const branch of branches) branch.arg = code.length;
   }
+  function choose(node,arm,argument=false) {
+    const start = code.length;
+    const other = condition(node.test);
+    const yes = code.length;
+    arm(node.yes);
+    const end = emit('Br');
+    patch(other);
+    const no = code.length;
+    arm(node.no);
+    end.arg = code.length;
+    // The evaluator probes the other arm's static type before evaluating
+    // the chosen value. Charge those same lookups without reading any value.
+    // Both arms have already passed the compiler's size and syntax checks.
+    const frames = [];
+    for (let i=0;i<=level;i++) frames.push({parent:frames[i-1],bindings:new Map()});
+    for (const [name,slot] of slots) frames[slot.level].bindings.set(name,{type:'int'});
+    function probe(expr,entry) {
+      let ticks = 0;
+      if (!inferExpressionType(expr,frames[level],()=>ticks++)) skip();
+      costs[entry]+=ticks;
+      // Argument targeting inspects both arm types before the test runs.
+      if (argument) costs[start]+=ticks;
+    }
+    probe(node.no,yes);
+    probe(node.yes,no);
+  }
   // Branch on the requested truth value and fall through on its opposite.
-  // Every exit has an empty stack, including short-circuit paths.
+  // Every exit restores the stack to its height before the condition.
   function condition(test,when=false,branches=[]) {
     if (!test) skip();
     visit();
@@ -156,6 +195,8 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
       else emit('Nop');
     } else if (test.kind==='unary' && test.op==='!' && !test.postfix) {
       condition(test.arg,!when,branches);
+    } else if (test.kind==='conditional') {
+      choose(test,arm=>condition(arm,when,branches));
     } else if (test.kind==='binary') {
       if (test.op==='&&' || test.op==='||') {
         const stop = test.op==='||';
@@ -198,7 +239,7 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
         child.constant || slots.has(child.name) || locals.length>=32) skip();
     expression(child.init);
     const index = locals.push('int')-1;
-    slots.set(child.name,{load:'Ldloc',store:'Stloc',index});
+    slots.set(child.name,{load:'Ldloc',store:'Stloc',index,level});
     emit('Stloc',index);
   }
   // Returns whether all paths through this statement return a value.
@@ -206,6 +247,7 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
     visit();
     switch (node.kind) {
       case 'block': {
+        level++;
         const declared = [];
         let done = false;
         for (const child of node.items) {
@@ -216,6 +258,7 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
           } else done = statement(child);
         }
         for (const name of declared) slots.delete(name);
+        level--;
         return done;
       }
       case 'return':
@@ -245,8 +288,10 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
       }
       case 'while': case 'for': {
         // The statement is visited once, the condition on every back edge.
+        level++;
         if (node.init) declare(node.init);
         else emit('Nop');
+        level++;
         const head = code.length;
         const exit = condition(node.test);
         if (!statement(node.body)) {
@@ -255,6 +300,7 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
         }
         patch(exit);
         if (node.init) slots.delete(node.init.name);
+        level-=2;
         return false;
       }
       case 'empty': return false;
@@ -264,7 +310,7 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
   try {
     const parameters = method.parameters.map(({name},index)=>{
       if (slots.has(name)) skip();
-      slots.set(name,{load:'Ldarg',store:'Starg',index});
+      slots.set(name,{load:'Ldarg',store:'Starg',index,level});
       return 'int';
     });
     if (!statement(method.body)) return;
@@ -274,8 +320,10 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
     // Verification is bounded by the source node cap and the small stack cap.
     // Charge source nodes at their first executed instruction, in evaluation
     // order, so a divide fault or a skipped branch keeps its original budget.
-    const program = verify(code,parameters,locals,'int',()=>{},()=>false,64);
-    const run = lowerInt32(program,costs,parameters.length,locals.length,charge,fields.size);
+    const program = verify(code,parameters,locals,'int',()=>{},()=>false,64,depths);
+    const execute = lowerInt32(program,costs,parameters.length,locals.length,charge,fields.size,depths);
+    if (!execute) return;
+    const run = method.result==='bool' ? (args,cells)=>!!execute(args,cells) : execute;
     if (run && fields.size) run.fields = Array.from(fields.values(),s=>s.field);
     return run;
   } catch (error) {

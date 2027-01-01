@@ -111,7 +111,14 @@ public int Gcd(int a, int b) {
 }
 ```
 
-The compiler accepts small methods with by-value `int` parameters, local integers, arithmetic, shifts, branches and simple loops. It verifies the generated CIL, then maps the stack operations to registers for faster execution. The same source step limits apply. Conditions using `&&` and `||` still skip unnecessary work.
+The compiler accepts small methods with by-value `int` parameters, local integers, arithmetic, shifts, branches and simple loops. Results can be `int` or `bool`. It verifies the generated CIL, then maps the stack operations to registers for faster execution. The same source step limits apply. Conditions using `&&` and `||` still skip unnecessary work.
+
+```cs
+bool InRange(int x) => x >= 0 && x < 100;
+int Score(int n, int d) => n * 2 + (d == 0 ? 5 : n / d) * 3;
+```
+
+In `Score`, the VM keeps the result of `n * 2` while it chooses a branch. Both branches place their result in the same register. When `d` is zero, the division never runs. The compiler checks both branches before switching execution modes. Mixed numeric types or a branch that needs an unsupported conversion keep the entire method on the syntax tree evaluator.
 
 The next example updates an auto-property and calls a small helper. Each call uses the current object's storage. If execution stops partway through the loop, completed writes to `Total` remain visible.
 

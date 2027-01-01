@@ -132,7 +132,7 @@ function buildDelegate(node,locals,expectedType,context,p) {
         const value = p.run(()=>plan.run(args));
         const output = types[0]?.output;
         if (output) output.declared = output.type = plan.result;
-        return plan.result==='bool' ? !!value : value;
+        return value;
       }
     }
     let contract = original;

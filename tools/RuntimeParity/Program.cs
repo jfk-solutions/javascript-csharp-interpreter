@@ -13,6 +13,7 @@ CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 var output = new JsonObject();
 const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
 object[] fixtures = [
+    new IntegerBranches(),
     new ConditionalResults(), new BoxedDefaults(), new NullCallbacks(),
     new VirtualMarshal(),
     new EmittedMethods(),

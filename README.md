@@ -1047,7 +1047,7 @@ Marshaled layouts assume default packing of 8 bytes and ANSI characters. Explici
 
 `source-sum-100` and `managed-sum-100` sum the same integers from 1 to 100. Both reuse an initialized entry point. The managed measurement calls a bound function directly. The source measurement includes method lookup via `invoke`. The separate `managed-load-bind` workload reads an assembly already in memory, binds the method, calls it once with 1 and disposes the assembly.
 
-On the 24th call, the interpreter checks whether it can compile the whole method. The first supported subset covers short methods with exact by-value `int` inputs, `int` locals and an `int` result. It handles integer arithmetic, bit operations, comparisons in conditions, `if`, `for` and `while`. The compiler verifies the generated CIL and maps stack operands to registers in a JavaScript VM. Each invocation gets fresh registers. Source step limits apply before and after compilation.
+On the 24th call, the interpreter checks whether it can compile the whole method. The supported subset covers short methods with exact by-value `int` inputs, `int` locals and an `int` or `bool` result. It handles integer arithmetic, bit operations, comparisons, conditional expressions (`?:`), `if`, `for` and `while`. The compiler verifies the generated CIL and maps stack operands to registers in a JavaScript VM. Each invocation gets fresh registers. Source step limits apply before and after compilation.
 
 LINQ can also reuse verified bytecode for single-parameter integer predicates and projections. A query such as `values.Where(x => x % 2 == 0).Select(x => x * 3)` can reach the 24-call threshold during its first enumeration. Lambdas that read captured values stay on the syntax tree evaluator.
 

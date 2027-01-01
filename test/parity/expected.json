@@ -1,4 +1,114 @@
 {
+  "IntegerBranches": {
+    "AndMask": [
+      0,
+      1,
+      65,
+      0
+    ],
+    "Arithmetic": [
+      -1,
+      11,
+      -16
+    ],
+    "BooleanExpression": "True",
+    "BooleanMethods": "True",
+    "BothOperands": [
+      -17,
+      -3,
+      11
+    ],
+    "ConditionalCondition": [
+      -6,
+      -2,
+      2,
+      6
+    ],
+    "ConditionalDivisor": [
+      95,
+      23,
+      -23
+    ],
+    "GuardedDivision": [
+      -1,
+      15,
+      -15
+    ],
+    "GuardedRemainder": [
+      10,
+      -3,
+      -3
+    ],
+    "HelperArgument": [
+      8,
+      8,
+      2
+    ],
+    "HelperArms": [
+      2,
+      -1,
+      5,
+      12
+    ],
+    "LogicalShift": [
+      15,
+      0,
+      15
+    ],
+    "NestedArms": [
+      -2,
+      -1,
+      0,
+      1,
+      2
+    ],
+    "OrXor": [
+      33,
+      38,
+      69,
+      43
+    ],
+    "SelectBranches": [
+      -4,
+      42,
+      3,
+      -6
+    ],
+    "SelectCaptured": [
+      -2,
+      -1,
+      0,
+      7
+    ],
+    "SelectHelpers": [
+      -4,
+      -31,
+      -1,
+      21,
+      -7
+    ],
+    "SelectedEffects": [
+      4,
+      15,
+      11,
+      4
+    ],
+    "SelectedOverflow": "throws OverflowException",
+    "SelectedZeroDivision": "throws DivideByZeroException",
+    "ShiftCount": [
+      -2,
+      8,
+      2
+    ],
+    "SkippedOverflow": [
+      0,
+      3
+    ],
+    "UncheckedLimits": [
+      -2147483648,
+      2147483647
+    ]
+  },
   "ConditionalResults": {
     "BaseArm": "parent",
     "BoxedDouble": "Double",

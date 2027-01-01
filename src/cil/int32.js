@@ -1,8 +1,8 @@
 import {calculate} from './numbers.js';
 
-// Lower the compiler's verified, all-Int32 CIL subset. Branches only cross
-// statement boundaries with an empty stack. Loads become register operands
-// and literals occupy immutable slots after arguments and locals.
+// Lower the compiler's verified, all-Int32 CIL subset. Literals occupy
+// immutable slots after arguments and locals. The remaining registers hold
+// temporaries indexed by position on the evaluation stack.
 const ids = Object.freeze({
   Nop:0, Stloc:1, Starg:1, Ret:2, Br:3,
   Beq:4, Bne_Un:5, Blt:6, Ble:7, Bgt:8, Bge:9,
@@ -10,7 +10,7 @@ const ids = Object.freeze({
   And:17, Or:18, Xor:19, Shl:20, Shr:21, Shr_Un:22
 });
 
-export function lowerInt32(program,costs,arity,locals,charge,fieldCount=0) {
+export function lowerInt32(program,costs,arity,locals,charge,fieldCount=0,depths) {
   const firstField = arity-fieldCount;
   const initial = Array(arity+locals).fill(0);
   const literals = new Map(), offsets = [], code = [], stack = [];
@@ -22,10 +22,30 @@ export function lowerInt32(program,costs,arity,locals,charge,fieldCount=0) {
   for (let pc=0;pc<program.length;pc++) {
     const {op,arg} = program[pc];
     offsets.push(code.length);
+    if (depths) {
+      // Different predecessors may leave different values at the same stack
+      // position. Give each position a fixed register on every incoming edge.
+      const depth = depths[pc];
+      if (depth===undefined) continue;
+      if (stack.length>depth) stack.length = depth;
+      while (stack.length<depth) stack.push(initial.length+stack.length);
+    }
     pending += costs[pc];
-    if (op==='Ldarg') { stack.push(arg); continue; }
-    if (op==='Ldloc') { stack.push(arity+arg); continue; }
-    if (op==='Ldc_I4') { stack.push(literals.get(arg)); continue; }
+    if (op==='Ldarg' || op==='Ldloc' || op==='Ldc_I4') {
+      const left = op==='Ldarg' ? arg : op==='Ldloc' ? arity+arg : literals.get(arg);
+      if (!depths) {
+        // With only empty-stack joins, fold loads into the next instruction.
+        stack.push(left);
+      } else {
+        // The load and its cost belong to this path, even if the next PC
+        // also receives branches from another arm of a conditional.
+        const dest = initial.length+stack.length;
+        code.push({id:1,left,right:0,dest,cost:pending});
+        stack.push(dest);
+        pending = 0;
+      }
+      continue;
+    }
     if (op==='Call') {
       const inputs = stack.splice(stack.length-arg.inputs.length);
       const dest = initial.length+stack.length;
@@ -46,7 +66,7 @@ export function lowerInt32(program,costs,arity,locals,charge,fieldCount=0) {
       dest = initial.length+stack.length;
       stack.push(dest);
     } else {
-      if (stack.length) return;
+      if (!depths && stack.length) return;
       if (jump) dest = arg;
       if (id===1) dest = op==='Stloc' ? arity+arg : arg;
     }
@@ -56,6 +76,9 @@ export function lowerInt32(program,costs,arity,locals,charge,fieldCount=0) {
   }
   for (const ins of code) {
     if (ins.id>=3 && ins.id<=9) ins.dest = offsets[ins.dest];
+    // Include temporary registers in the frame template. Growing a sliced
+    // array on its first store would allocate again on each invocation.
+    else while (initial.length<=ins.dest) initial.push(0);
   }
 
   return function run(args,cells) {

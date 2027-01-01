@@ -13,7 +13,7 @@ const noOperand = new Set(['Nop','Ret','Dup','Pop','Neg','Not','Ldnull',
 
 // Verify without executing user code. Each reachable instruction receives
 // exactly one stack signature, including at the back edge of a loop.
-export function verify(code,parameters,locals,result,tick,assignable,maxStack=256) {
+export function verify(code,parameters,locals,result,tick,assignable,maxStack=256,depths) {
   if (!Number.isInteger(maxStack) || maxStack<0 || maxStack>65535) invalid('Invalid maxStack');
   if (result!=='void' && !stackType(result)) invalid('Invalid return type');
   for (const types of [parameters,locals])
@@ -163,7 +163,14 @@ export function verify(code,parameters,locals,result,tick,assignable,maxStack=25
   // An unconditional branch may terminate the body, even if it loops.
   // Dead code must not provide a fallthrough path past the method boundary.
   if (!['Ret','Br'].includes(program.at(-1).op)) invalid('Invalid fallthrough or missing return');
+  // The register lowerer can request the incoming stack heights at every
+  // reachable PC. Undefined distinguishes dead code from an empty stack.
+  if (depths) {
+    depths.length = program.length;
+    depths.fill(undefined);
+  }
   for (const [pc,stack] of states) {
+    if (depths) depths[pc] = stack.length;
     const instruction = program[pc];
     instruction.type = stack.at(shifts.has(instruction.op) ? -2 : -1);
     // Specialize only after every incoming stack has been verified. These
