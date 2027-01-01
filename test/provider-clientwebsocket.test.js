@@ -21,6 +21,12 @@ const source=`
       var frame = await client.ReceiveAsync(part,stop.Token);
       return $"{frame.MessageType}:{frame.Count}:{frame.EndOfMessage}:{Convert.ToHexString(buffer)}";
     }
+    public ClientWebSocket Share() => client;
+    public void Borrow(ClientWebSocket socket) => client = socket;
+    public byte[] Buffer() => new byte[]{9,8};
+    public async Task ReadInto(byte[] buffer) {
+      await client.ReceiveAsync(new ArraySegment<byte>(buffer),stop.Token);
+    }
     public async Task Send() {
       var data = new byte[]{9,65,66,9};
       var slice = new ArraySegment<byte>(data,1,2);
@@ -65,6 +71,89 @@ function fake(protocol=null) {
   const provider={async connect(request) { provider.request=request; return peer; }};
   return {provider,sent,frames,peer};
 }
+
+async function clients(t,...providers) {
+  const websocket={connect(request){return providers.shift().connect(request);}};
+  const session=await new CSharpInterpreter({providers:{websocket}}).createSessionAsync(source);
+  t.after(()=>session.dispose());
+  return ()=>session.createWithBindings({},'Client');
+}
+
+test('entry disposal cancels a late connect and leaves an open sibling usable',async t=>{
+  const late=fake(), other=fake();
+  const waiting=Promise.withResolvers();
+  let signal;
+  const create=await clients(t,{connect(request){signal=request.signal;return waiting.promise;}},other.provider);
+  const first=create(), second=create();
+  const opening=first.invoke('Connect',url);
+  await second.invoke('Connect',url);
+  first.dispose();
+  assert.equal(signal.aborted,true);
+  await assert.rejects(opening);
+  waiting.resolve(late.peer);
+  await waiting.promise;
+  assert.equal(late.peer.signal.aborted,true);
+  assert.equal(other.provider.request.signal.aborted,false);
+  await second.invoke('Send');
+  assert.equal(other.sent.length,2);
+  second.dispose();
+  assert.equal(other.peer.signal.aborted,true);
+  assert.equal(other.provider.request.signal.aborted,true);
+});
+
+test('pending receives and close handshakes abort once when their owning entry is disposed',async t=>{
+  for (const read of [true,false]) {
+    const {provider,peer,frames}=fake();
+    const waiting=Promise.withResolvers();
+    frames.push(waiting.promise);
+    let aborted=0;
+    peer.abort=()=>{aborted++;};
+    const create=await clients(t,provider);
+    const client=create(), buffer=client.invoke('Buffer');
+    await client.invoke('Connect',url);
+    const pending=read ? client.invoke('ReadInto',buffer) : client.invoke('Close');
+    assert.equal(frames.length,0);
+    client.dispose();
+    client.dispose();
+    assert.equal(provider.request.signal.aborted,true);
+    await assert.rejects(pending);
+    waiting.resolve({type:'binary',body:Uint8Array.of(1,2),endOfMessage:true});
+    await waiting.promise;
+    assert.deepEqual(Array.from(buffer),[9,8]);
+    assert.equal(aborted,1);
+  }
+});
+
+test('borrowed sockets track the current operation separately from their original owner',async t=>{
+  const {provider,peer,frames}=fake();
+  const create=await clients(t,provider);
+  const owner=create(), borrower=create(), next=create();
+  const socket=owner.invoke('Share');
+  borrower.invoke('Borrow',socket);
+  await borrower.invoke('Connect',url);
+  frames.push(Promise.resolve({type:'binary',body:Uint8Array.of(4),endOfMessage:true}));
+  assert.equal(await borrower.invoke('Read'),'Binary:1:True:63040063');
+  borrower.dispose();
+  assert.equal(owner.invoke('State'),'Open');
+  assert.equal(peer.signal.aborted,false);
+  next.invoke('Borrow',socket);
+  const reading=next.invoke('Read');
+  next.dispose();
+  await assert.rejects(reading);
+  assert.equal(peer.signal.aborted,true);
+  assert.equal(owner.invoke('State'),'Aborted');
+});
+
+test('disposing the socket creator invalidates a socket even if a sibling started the connection',async t=>{
+  const {provider,peer}=fake();
+  const create=await clients(t,provider);
+  const owner=create(), other=create();
+  other.invoke('Borrow',owner.invoke('Share'));
+  await other.invoke('Connect',url);
+  owner.dispose();
+  assert.equal(peer.signal.aborted,true);
+  await assert.rejects(other.invoke('Send'),/disposed/);
+});
 
 test('ClientWebSocket requires explicit host transport and validates addresses and protocols before connecting',async t=>{
   const isolated=await app(t);

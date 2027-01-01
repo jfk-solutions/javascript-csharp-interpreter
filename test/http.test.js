@@ -167,3 +167,63 @@ test('script-created responses own their assigned HttpContent and release it on 
     }`);
   assert.equal(await instance.invoke('Run'), 'sample');
 });
+
+async function sharedClients(t) {
+  const calls = [];
+  const session = await new CSharpInterpreter({
+    httpTransport({ signal }) {
+      return new Promise((resolve, reject) => calls.push({ signal, resolve, reject }));
+    }
+  }).createSessionAsync(`
+    using System.Net.Http;
+    using System.Threading.Tasks;
+    class Client {
+      static HttpClient shared;
+      HttpClient client = new HttpClient();
+      public void Publish() => shared = client;
+      public void Start() { shared.GetAsync("https://unit.invalid/"); }
+      public async Task<string> Read(bool useShared) {
+        try { return await (useShared ? shared : client).GetStringAsync("https://unit.invalid/"); }
+        catch (TaskCanceledException) { return "canceled"; }
+      }
+    }`);
+  t.after(() => session.dispose());
+  const owner = session.create('Client'), caller = session.create('Client');
+  owner.invoke('Publish');
+  return { owner, caller, calls };
+}
+
+test('HTTP client owner disposal cancels sibling requests on that client and ignores late replies', async t => {
+  const { owner, caller, calls } = await sharedClients(t);
+  const shared = caller.invoke('Read', true), own = caller.invoke('Read', false);
+  owner.dispose();
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(calls[1].signal.aborted, false);
+  assert.equal(await shared, 'canceled');
+  await assert.rejects(caller.invoke('Read', true), /disposed/);
+  assert.equal(calls.length, 2);
+  let inspected = false;
+  calls[0].resolve(new Proxy({}, { getOwnPropertyDescriptor() { inspected = true; } }));
+  calls[1].resolve({ status: 200, body: 'ok' });
+  assert.equal(await own, 'ok');
+  assert.equal(inspected, false);
+  caller.dispose();
+  assert.equal(calls[1].signal.aborted, false);
+});
+
+test('disposing a borrower releases its HTTP slots without canceling the owner or its client', async t => {
+  const { owner, caller, calls } = await sharedClients(t);
+  const own = owner.invoke('Read', true), borrowed = caller.invoke('Read', true);
+  for (let i = 0; i < 30; i++) caller.invoke('Start');
+  assert.throws(() => owner.invoke('Start'), /request limit/);
+  caller.dispose();
+  assert.equal(calls[0].signal.aborted, false);
+  assert.ok(calls.slice(1).every(call => call.signal.aborted));
+  await assert.rejects(borrowed, /disposed/);
+  for (const call of calls.slice(1)) call.reject(new Error('late'));
+  const next = owner.invoke('Read', true);
+  calls[0].resolve({ status: 200, body: 'original' });
+  calls.at(-1).resolve({ status: 200, body: 'next' });
+  assert.equal(await own, 'original');
+  assert.equal(await next, 'next');
+});

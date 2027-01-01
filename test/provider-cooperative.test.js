@@ -132,6 +132,47 @@ test('a live delegate resumed repeatedly still consumes the original step budget
   assert.ok(calls>1);
 });
 
+test('live reads cancel per entry while siblings keep the shared mount',async t=>{
+  const reads = [];
+  const providers = {filesystem:filesystem((path,signal)=>{
+    const gate = deferred();
+    reads.push({signal,resolve:gate.resolve});
+    return gate.promise;
+  })};
+  const session = await new CSharpInterpreter({providers}).createSessionAsync(`
+    using System.IO;
+    class App {
+      static int completed;
+      public string Read() { var s = File.ReadAllText("/foo"); completed++; return s; }
+      public int First() => File.ReadAllBytes("/foo")[0];
+      public string Line() => File.ReadAllLines("/foo")[1];
+      public int Completed() => completed;
+    }`);
+  t.after(()=>session.dispose());
+  const a = session.create('App'), b = session.create('App');
+  const first = a.invoke('Read'), second = b.invoke('First'), third = a.invoke('Line');
+  assert.equal(reads.length,3);
+  assert.equal(reads[0].signal,a.signal);
+  assert.equal(reads[1].signal,b.signal);
+  assert.equal(reads[2].signal,a.signal);
+  a.dispose();
+  await Promise.all([assert.rejects(first,/disposed/i),assert.rejects(third,/disposed/i)]);
+  assert.equal(reads[0].signal.aborted,true);
+  assert.equal(reads[1].signal.aborted,false);
+  reads[0].resolve(encode('late'));
+  reads[2].resolve(encode('too\nlate'));
+  reads[1].resolve(encode('A'));
+  assert.equal(await second,65);
+  assert.equal(b.invoke('Completed'),0);
+  const line = b.invoke('Line');
+  reads[3].resolve(encode('first\nsecond'));
+  assert.equal(await line,'second');
+  const last = b.invoke('Read');
+  session.dispose();
+  await assert.rejects(last,/disposed/i);
+  assert.equal(reads[4].signal.aborted,true);
+});
+
 test('disposal aborts a pending live read even if the provider never settles',async()=>{
   const started = deferred();
   const providers = {filesystem:filesystem((path,signal)=>{

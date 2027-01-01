@@ -41,12 +41,27 @@ function payload(body) {
   return new Uint8Array(body);
 }
 
-// Listener registrations are session-local capabilities. No ports are bound.
+// Limits are shared by the session. A listener belongs to its creating entry,
+// while a different entry can wait for requests on a shared listener.
 export function httpListeners(context) {
   const {tag,virtualHttpListener,capture,signal}=context;
   const {MemoryStream}=memoryStream(context).classes;
   const {Uri}=uri(context).classes;
   const indexes=new WeakMap(), running=new Set();
+  const cleanups=new WeakMap();
+  const entry=()=>context.entrySignal?.() ?? signal;
+  function watch(owner,cancel) {
+    if (owner===signal) return;
+    let actions=cleanups.get(owner);
+    if (!actions) {
+      cleanups.set(owner,actions=new Set());
+      owner.addEventListener('abort',()=>{
+        for (const action of actions) action();
+        actions.clear();
+      },{once:true});
+    }
+    actions.add(cancel);
+  }
   let active=0, waiting=0;
   function names(entries,mutable=false,query=false) {
     const values=new Map();
@@ -143,10 +158,11 @@ export function httpListeners(context) {
     return {response,finish};
   }
   function listener() {
+    const owner=entry();
     const prefixes=new Map(), apm=new WeakMap();
     let closed=false, generation;
     function open() {
-      if (closed || signal.aborted) throw failure('ObjectDisposedException','Listener closed');
+      if (closed || signal.aborted || owner.aborted) throw failure('ObjectDisposedException','Listener closed');
     }
     function edit() { open(); if (generation) invalid('Stop the virtual listener before changing prefixes'); }
     const Prefixes=Object.freeze({
@@ -163,6 +179,7 @@ export function httpListeners(context) {
       const current=generation;
       if (!current) return;
       running.delete(stop);
+      cleanups.get(owner)?.delete(close);
       generation=undefined;
       const error=failure('HttpListenerException','Listener stopped');
       for (const pair of current.waiters.splice(0)) { waiting--; pair.reject(error); }
@@ -181,17 +198,20 @@ export function httpListeners(context) {
       const current={controller:new AbortController(),waiters:[],queue:[],active:new Set()};
       generation=current;
       running.add(stop);
+      watch(owner,close);
       function dispatch(input,upgrade) {
         return new Promise((resolve,reject)=>{
-          if (current!==generation || signal.aborted) throw new Error('Listener stopped');
+          if (current!==generation || signal.aborted || owner.aborted) throw new Error('Listener stopped');
           if (active>=32) throw new RangeError('Virtual request limit');
           const Request=incoming(input,routes,upgrade);
-          if (current!==generation || signal.aborted) throw new Error('Listener stopped');
-          let socket;
+          if (current!==generation || signal.aborted || owner.aborted) throw new Error('Listener stopped');
+          let socket,consumer;
           function release() {
+            cleanups.get(consumer)?.delete(abandon);
             if (current.active.delete(cancel)) active--;
             Request.InputStream.Close();
           }
+          function abandon() { cancel(failure('HttpListenerException','Request handler disposed')); }
           function cancel(error) {
             if (socket) socket.abort(error);
             else finish(error);
@@ -207,18 +227,25 @@ export function httpListeners(context) {
             if (!context.acceptWebSocket)
               throw failure('PlatformNotSupportedException','Import System.Net.WebSockets to accept upgrades');
             socket=context.acceptWebSocket(Request,protocol,release);
+            // The upgraded peer now tracks its own accepting entry.
+            cleanups.get(consumer)?.delete(abandon);
             finish();
             resolve(socket.peer);
             return Promise.resolve(socket.value);
           }
           const item=Object.freeze({Request,Response,AcceptWebSocketAsync});
           tag(item,'HttpListenerContext','System.Net.HttpListenerContext');
+          function take(caller) {
+            consumer=caller;
+            if (caller!==owner) watch(caller,abandon);
+            return item;
+          }
           active++;
           current.active.add(cancel);
           if (current.waiters.length) {
             waiting--;
-            current.waiters.shift().resolve(item);
-          } else current.queue.push(item);
+            current.waiters.shift().resolve(take);
+          } else current.queue.push(take);
         });
       }
       try {
@@ -231,26 +258,44 @@ export function httpListeners(context) {
     }
     function listening() {open(); if (!generation) invalid('Listener has not started');return generation;}
     function getAsync() {
-      const current=listening();
-      if (current.queue.length) return Promise.resolve(current.queue.shift());
+      const current=listening(), caller=entry();
+      if (current.queue.length) return Promise.resolve(current.queue.shift()(caller));
       if (waiting>=32) throw new RangeError('Pending listener wait limit');
       waiting++;
-      const task=new Promise((resolve,reject)=>current.waiters.push({resolve,reject}));
+      const task=new Promise((resolve,reject)=>{
+        const waiter={
+          resolve(take){ cleanups.get(caller)?.delete(cancel); resolve(take(caller)); },
+          reject(error){ cleanups.get(caller)?.delete(cancel); reject(error); }
+        };
+        function cancel() {
+          const index=current.waiters.indexOf(waiter);
+          if (index<0) return;
+          current.waiters.splice(index,1);
+          waiting--;
+          reject(failure('HttpListenerException','Request handler disposed'));
+        }
+        current.waiters.push(waiter);
+        if (caller!==owner) watch(caller,cancel);
+      });
       task.catch(()=>{});
       return task;
     }
     function begin(callback,state) {
       if (callback!=null && typeof callback!=='function') throw new TypeError('Expected listener callback');
       const resume=capture(), task=getAsync();
+      const caller=entry(),report=context.entryError?.() ?? context.onError;
       const record={ready:false};
       const result=Object.freeze({AsyncState:state,get IsCompleted(){return record.ready;},CompletedSynchronously:false});
       apm.set(result,record);
       tag(result,'IAsyncResult','System.IAsyncResult');
       function complete(item,error) {
         Object.assign(record,{item,error,ready:true});
-        if (!callback || signal.aborted) return;
+        if (!callback || signal.aborted || owner.aborted || caller.aborted) return;
         try { resume(()=>callback(result)); }
-        catch (reason) { item?.Response.Abort();context.onError?.(reason); }
+        catch (reason) {
+          item?.Response.Abort();
+          if (!signal.aborted && !caller.aborted && !owner.aborted) return report?.(reason);
+        }
       }
       task.then(item=>complete(item),error=>complete(undefined,error)).catch(()=>{});
       return result;
@@ -267,7 +312,7 @@ export function httpListeners(context) {
       Prefixes,get IsListening(){return !!generation;},
       Start:start,Stop:stop,Close:close,Dispose:close,Abort:close,
       GetContextAsync:getAsync,BeginGetContext:begin,EndGetContext:end,
-      GetContext(){return listening().queue.shift() ?? invalid('No queued request. Use GetContextAsync to wait');}
+      GetContext(){return listening().queue.shift()?.(entry()) ?? invalid('No queued request. Use GetContextAsync to wait');}
     });
     tag(value,'HttpListener','System.Net.HttpListener','IDisposable','System.IDisposable');
     return value;

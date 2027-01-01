@@ -50,13 +50,27 @@ function readFrame(value) {
 
 export function clientSockets(runtime,segments,result,sockets,register) {
   const {checkToken,access}=socketBuffers(runtime,segments);
-  const active=new Set();
+  const active=new Map(), watched=new WeakSet();
+  // A socket belongs to the entry that constructed it. A different entry
+  // can borrow it and start a pending operation. The transport has no
+  // separate cancellation handle for a receive, so abort that socket too.
+  function watch(signal) {
+    if (!signal || signal===runtime.signal || watched.has(signal)) return;
+    watched.add(signal);
+    signal.addEventListener('abort',()=>{
+      for (const [abort,lifetime] of active) {
+        if (lifetime.owner===signal || lifetime.operation===signal) abort();
+      }
+    },{once:true});
+  }
   function ClientWebSocket() {
     const protocols=[], controller=new AbortController();
+    const lifetime={owner:runtime.entrySignal?.(),operation:undefined};
     let state=0, protocol=null, status=null, description=null, peer, pending, disposed=false;
     let frame, cursor=0, sendType, sent=0, receiveType, received=0;
     function check() {
-      if (disposed || runtime.signal.aborted) fail('ObjectDisposedException','ClientWebSocket disposed');
+      if (disposed || runtime.signal.aborted || lifetime.owner?.aborted)
+        fail('ObjectDisposedException','ClientWebSocket disposed');
     }
     function release() {
       active.delete(abort);
@@ -83,10 +97,14 @@ export function clientSockets(runtime,segments,result,sockets,register) {
         function settle(reason,value) {
           if (pending!==settle) return;
           pending=undefined;
+          lifetime.operation=undefined;
           unsubscribe?.();
           if (reason) reject(reason); else resolve(value);
         }
         pending=settle;
+        lifetime.operation=runtime.entrySignal?.();
+        watch(lifetime.operation);
+        if (lifetime.operation?.aborted) { abort(); return; }
         if (token!=null) unsubscribe=runtime.subscribeCancellation(token,abort);
         function failed() { if (pending===settle) abort(); }
         function next() {
@@ -131,7 +149,8 @@ export function clientSockets(runtime,segments,result,sockets,register) {
       if (active.size>=64) throw new RangeError('Client WebSocket limit');
       const request=Object.freeze({url,protocols:Object.freeze(protocols.slice()),signal:controller.signal});
       state=1;
-      active.add(abort);
+      active.set(abort,lifetime);
+      watch(lifetime.owner);
       return wait(token,()=>runtime.webSocketProvider.connect(request),value=>{
         try { peer=bindPeer(value); } catch { throw failure(); }
         const selected=peer.protocol;
@@ -199,6 +218,8 @@ export function clientSockets(runtime,segments,result,sockets,register) {
       if (state!==3) {
         try { peer.close(code,reason); }
         catch { abort(); throw failure(); }
+        // A provider can synchronously dispose the owner inside close().
+        if (state===6) throw failure();
         if (state===4) { finish(); return Promise.resolve(); }
         state=3;
       }
@@ -228,5 +249,5 @@ export function clientSockets(runtime,segments,result,sockets,register) {
     register(socket,'System.Net.WebSockets.ClientWebSocket');
     return socket;
   }
-  return {ClientWebSocket,dispose(){for (const abort of active) abort();}};
+  return {ClientWebSocket,dispose(){for (const abort of active.keys()) abort();}};
 }

@@ -24,18 +24,24 @@ export function bindPeer(peer) {
 
 // Each operation has its own signal. A token can interrupt a pending read
 // without affecting a simultaneous write on the same connection.
-export function tcpOperations(runtime) {
+export function tcpOperations(runtime,owner) {
   const pending=new Map();
   function run(kind,token,start,complete,onFailure) {
     if (pending.has(kind)) throw error('InvalidOperationException','TCP operation already pending');
     const resume=runtime.capture();
+    // Disposing the client owner closes every operation. A different entry
+    // borrowing this client can cancel only the operation it initiated.
+    const caller=runtime.entrySignal?.();
+    const borrower=caller!==owner ? caller : undefined;
     const connecting=kind==='connect';
     const controller=new AbortController();
     const task=new Promise((resolve,reject)=>{
       let unsubscribe;
+      function disposed() { cancel(error('ObjectDisposedException','TCP operation owner disposed')); }
       function release() {
         if (pending.get(kind)!==cancel) return false;
         pending.delete(kind);
+        borrower?.removeEventListener('abort',disposed);
         unsubscribe?.();
         return true;
       }
@@ -64,6 +70,8 @@ export function tcpOperations(runtime) {
       }
       pending.set(kind,cancel);
       try {
+        if (borrower?.aborted) return disposed();
+        borrower?.addEventListener('abort',disposed,{once:true});
         if (token!=null) unsubscribe=runtime.subscribeCancellation(token,cancel);
         if (controller.signal.aborted) return;
         const result=start(controller.signal);

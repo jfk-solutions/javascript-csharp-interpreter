@@ -2,6 +2,22 @@ import { Thrown,makeException } from '../runtime/errors.js';
 import { bufferAccess } from './memory-stream.js';
 
 const limit=1048576;
+// Multiple session entries may accept upgrades from one shared listener.
+// The listener still owns its generation. Each acceptor can independently
+// revoke its live sockets with one signal listener, regardless of peer count.
+const accepted=new WeakMap();
+function track(owner,abort) {
+  let active=accepted.get(owner);
+  if (!active) {
+    active=new Set();
+    accepted.set(owner,active);
+    owner.addEventListener('abort',()=>{
+      for (const stop of active) stop();
+    },{once:true});
+  }
+  active.add(abort);
+  return active;
+}
 const width=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),'length').get;
 function error(message) { return new Thrown(makeException('WebSocketException',message)); }
 function invalid(message) { throw new Thrown(makeException('InvalidOperationException',message)); }
@@ -43,6 +59,8 @@ export function socketBuffers(runtime,segments) {
 // The two directions have distinct capabilities. Only the script sees CLR
 // buffers and cancellation tokens. Only the host sees the peer and its signal.
 export function virtualSocket(runtime,segments,result,request,protocol,release) {
+  const owner=runtime.entrySignal?.() ?? runtime.signal;
+  if (owner.aborted) throw error('WebSocket acceptor disposed');
   if (protocol!=null && (typeof protocol!=='string' || !/^[a-z0-9._+-]{1,128}$/i.test(protocol) ||
       !request.Headers.Get('Sec-WebSocket-Protocol')?.split(',').some(s=>s.trim()===protocol)))
     throw error('WebSocket protocol was not offered');
@@ -59,6 +77,7 @@ export function virtualSocket(runtime,segments,result,request,protocol,release) 
   function finish(reason) {
     if (state>=5) return;
     state=reason ? 6 : 5;
+    active.delete(abort);
     const failure=reason ?? error('WebSocket closed');
     complete(pending,failure); pending=undefined;
     complete(reader,failure); reader=undefined;
@@ -152,7 +171,7 @@ export function virtualSocket(runtime,segments,result,request,protocol,release) 
   const peer=Object.freeze({
     protocol:protocol ?? null,signal:controller.signal,
     send(body,type=typeof body==='string'?'text':'binary',endOfMessage=true) {
-      if (peerClosed || state!==2) throw new Error('Virtual WebSocket closed');
+      if (owner.aborted || peerClosed || state!==2) throw new Error('Virtual WebSocket closed');
       if (!['text','binary'].includes(type) || typeof endOfMessage!=='boolean' || peerType && type!==peerType)
         throw new TypeError('Invalid message fragment');
       const copy=bytes(body);
@@ -163,6 +182,7 @@ export function virtualSocket(runtime,segments,result,request,protocol,release) 
       deliver();
     },
     receive() {
+      if (owner.aborted) return Promise.reject(new Error('Virtual WebSocket closed'));
       if (outbound.length) {
         const frame=outbound.shift();
         sent-=frame.body.length;
@@ -189,5 +209,6 @@ export function virtualSocket(runtime,segments,result,request,protocol,release) 
   runtime.tag(socket,'WebSocket','System.Net.WebSockets.WebSocket','IDisposable','System.IDisposable');
   runtime.tag(value,'HttpListenerWebSocketContext','System.Net.WebSockets.HttpListenerWebSocketContext',
     'WebSocketContext','System.Net.WebSockets.WebSocketContext');
+  const active=track(owner,abort);
   return {value,peer,abort,socket};
 }

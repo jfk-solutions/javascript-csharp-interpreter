@@ -33,6 +33,7 @@ export function ioErrors(context = {}) {
       notify:watchers.notify,
       notifyRefresh:watchers.notifyBatch,
       fileMount:context.fileMount,registerCooperative:context.registerCooperative,capture:context.capture,
+      entrySignal:context.entrySignal,
       tick:context.tick,tag:context.tag,signal:context.signal,virtualWorkingDirectory:context.virtualWorkingDirectory,
       openVirtualFile:memory.readOnlyFile,createVirtualFile:memory.writableFile,openVirtualReader:fromStream
     });

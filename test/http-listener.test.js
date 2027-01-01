@@ -151,6 +151,84 @@ test('session-wide request bound is released on close',async t=>{
   await Promise.all(requests.map(p=>assert.rejects(p,/stopped/)));
 });
 
+test('entry disposal revokes only its own listeners and frees the shared request capacity',async t=>{
+  const handles=[];
+  const session=await new CSharpInterpreter({virtualHttpListener:handle=>handles.push(handle)})
+    .createSessionAsync(fixture);
+  t.after(()=>session.dispose());
+  const a=session.create('Service'), b=session.create('Service');
+  a.invoke('Start');
+  b.invoke('Start');
+  const pending=Array.from({length:32},()=>handles[0].request({url}));
+  await assert.rejects(handles[1].request({url}),/request limit/);
+  a.dispose();
+  await Promise.all(pending.map(task=>assert.rejects(task,/stopped/)));
+  assert.equal(handles[0].signal.aborted,true);
+  assert.equal(handles[1].signal.aborted,false);
+  await assert.rejects(handles[0].request({url}),/stopped/);
+  const response=handles[1].request({url});
+  b.invoke('Sync');
+  assert.equal((await response).status,201);
+});
+
+const sharedListener=`
+  using System;
+  using System.Net;
+  class Shared {
+    static HttpListener server = new HttpListener();
+    public void Start() {
+      server.Prefixes.Add("http://demo.invalid:8080/api/");
+      server.Start();
+    }
+    public void Begin() => server.BeginGetContext(OnRequest, null);
+    void OnRequest(IAsyncResult result) {
+      var c = server.EndGetContext(result);
+      throw new Exception("handler failed");
+    }
+    public void Take() => server.GetContext();
+    public void Reply() => server.GetContext().Response.Close();
+  }`;
+
+test('shared listener routes callback failures to the waiting entry and drops disposed waits',async t=>{
+  let endpoint;
+  const sessionErrors=[], ownerErrors=[], callerErrors=[];
+  const session=await new CSharpInterpreter({onError:error=>sessionErrors.push(error),
+    virtualHttpListener:handle=>{endpoint=handle;}}).createSessionAsync(sharedListener);
+  t.after(()=>session.dispose());
+  const owner=session.createWithBindings({onError:error=>ownerErrors.push(error)},'Shared');
+  owner.invoke('Start');
+  const consumer=session.createWithBindings({onError:error=>callerErrors.push(error)},'Shared');
+  consumer.invoke('Begin');
+  await assert.rejects(endpoint.request({url}),/aborted/);
+  assert.equal(callerErrors.length,1);
+  assert.match(callerErrors[0].message,/handler failed/);
+  consumer.invoke('Begin');
+  consumer.dispose();
+  const next=endpoint.request({url});
+  owner.invoke('Reply');
+  assert.equal((await next).status,200);
+  assert.deepEqual(sessionErrors,[]);
+  assert.deepEqual(ownerErrors,[]);
+  assert.equal(callerErrors.length,1);
+});
+
+test('a shared listener closes abandoned responses and stays closed after its owner exits',async t=>{
+  let endpoint;
+  const session=await new CSharpInterpreter({virtualHttpListener:handle=>{endpoint=handle;}})
+    .createSessionAsync(sharedListener);
+  t.after(()=>session.dispose());
+  const owner=session.create('Shared'), consumer=session.create('Shared'), other=session.create('Shared');
+  owner.invoke('Start');
+  const pending=endpoint.request({url});
+  consumer.invoke('Take');
+  consumer.dispose();
+  await assert.rejects(pending,/disposed/);
+  assert.equal(endpoint.signal.aborted,false);
+  owner.dispose();
+  assert.equal(endpoint.signal.aborted,true);
+  assert.throws(()=>other.invoke('Start'),/closed/);
+});
+
 const sockets=`
 using System;
 using System.Net;
@@ -296,4 +374,40 @@ test('forged segments never expose host getters, and disposal releases both pend
   await assert.rejects(reply,/aborted/);
   await assert.rejects(read,/disposed|aborted/i);
   assert.equal(peer.signal.aborted,true);
+});
+
+test('disposing a WebSocket acceptor revokes its peer without stopping the shared listener',async t=>{
+  let handle;
+  const session=await new CSharpInterpreter({virtualHttpListener:value=>{handle=value;}})
+    .createSessionAsync(sockets.replace('HttpListener listener =','static HttpListener listener ='));
+  t.after(()=>session.dispose());
+  const owner=session.create('Service');
+  owner.invoke('Start');
+  async function connect() {
+    const entry=session.create('Service');
+    const open=entry.invoke('Open',null);
+    const peer=await handle.openWebSocket({url});
+    await open;
+    return {entry,peer};
+  }
+  const a=await connect(), b=await connect();
+  const scriptRead=assert.rejects(a.entry.invoke('Read'),/disposed|aborted/i);
+  const peerRead=assert.rejects(a.peer.receive(),/aborted/i);
+  const siblingRead=b.entry.invoke('Read');
+  a.entry.dispose();
+  assert.equal(a.peer.signal.aborted,true);
+  await Promise.all([scriptRead,peerRead]);
+  assert.throws(()=>a.peer.send('late'),/closed/);
+  await assert.rejects(a.peer.receive(),/closed/);
+  a.peer.close();
+  assert.equal(handle.signal.aborted,false);
+  assert.equal(b.peer.signal.aborted,false);
+  b.peer.send('ok');
+  assert.equal(await siblingRead,'Text/2/True/ok/Open');
+  const c=await connect();
+  await c.entry.invoke('Send');
+  c.entry.dispose();
+  await assert.rejects(c.peer.receive(),/closed/);
+  owner.dispose();
+  assert.equal(b.peer.signal.aborted,true);
 });

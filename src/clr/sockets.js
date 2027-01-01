@@ -30,15 +30,26 @@ export function sockets(runtime) {
   const streams = new WeakSet(), instances = new WeakSet();
   let total = 0;
   function create(...args) {
+    const owner=runtime.entrySignal?.() ?? runtime.signal;
     let stream, disposed=false, readTimeout=0, writeTimeout=0, noDelay=false;
     let queue=[], head=0, position=0, available=0, respond;
     let remote;
-    const operations=tcpProvider && tcpOperations(runtime);
-    function check() { if (disposed) fail('ObjectDisposedException','TCP client closed'); }
+    const operations=tcpProvider && tcpOperations(runtime,owner);
+    function check() { if (disposed || owner?.aborted) fail('ObjectDisposedException','TCP client closed'); }
+    // Keep an entry alive only for clients with a connection or a pending
+    // attempt. Failed attempts can be retried without retaining listeners.
+    function track() {
+      clients.add(close);
+      owner?.addEventListener('abort',close,{once:true});
+    }
+    function untrack() {
+      clients.delete(close);
+      owner?.removeEventListener('abort',close);
+    }
     function close() {
       if (disposed) return;
       disposed=true;
-      clients.delete(close);
+      untrack();
       total-=available;
       available=0;
       queue=[];
@@ -112,7 +123,7 @@ export function sockets(runtime) {
       if (handler!==undefined && typeof handler!=='function') throw new TypeError('Expected virtual TCP write callback');
       receive(ownValue(peer,'initial'));
       respond=handler;
-      clients.add(close);
+      track();
       attach();
     }
     function task(token,work) {
@@ -136,12 +147,12 @@ export function sockets(runtime) {
       return task(token,()=>{
         if (!tcpProvider) return connect(host,port);
         const address=endpoint(host,port);
-        clients.add(close);
+        track();
         return operations.run('connect',token,signal=>tcpProvider.connect(Object.freeze({...address,signal})),peer=>{
           check();
           remote=bindPeer(peer);
           attach();
-        },()=>clients.delete(close));
+        },untrack);
       });
     }
     function transfer(input,buffer,offset,count,type,token) {

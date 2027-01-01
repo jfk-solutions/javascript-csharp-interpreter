@@ -77,10 +77,20 @@ function address(input, base) {
   return url.href;
 }
 
-export function http({ httpTransport, signal, capture, tag, tick, registerEnum }) {
+export function http({ httpTransport, signal, entrySignal, capture, tag, tick, registerEnum }) {
   registerEnum(statusType,HttpStatusCode);
   const responses = new WeakSet();
-  const content = new WeakMap(), pending = new Set();
+  const content = new WeakMap(), pending = new Map(), watching = new WeakSet();
+  // A shared client belongs to its creator, but each request also belongs to
+  // the calling entry. Keep one listener per entry and a session-wide limit.
+  function watch(scope) {
+    if (scope === signal || watching.has(scope)) return;
+    watching.add(scope);
+    scope.addEventListener('abort', () => {
+      for (const [cancel, { owner, caller }] of pending)
+        if (scope === owner || scope === caller) cancel();
+    }, { once: true });
+  }
   function check(disposed) {
     if (disposed || signal.aborted) fail('ObjectDisposedException', 'HTTP object disposed.');
   }
@@ -159,11 +169,13 @@ export function http({ httpTransport, signal, capture, tag, tick, registerEnum }
 
   function HttpClient(...args) {
     if (args.length) fail('NotSupportedException', 'Custom HTTP handlers are unavailable.');
+    const owner = entrySignal?.() ?? signal;
     const defaults = headers(), requests = new Set();
     let disposed = false, started = false, baseAddress = null, base;
 
     function send(method, input, payload, textOnly, token) {
-      check(disposed);
+      const caller = entrySignal?.() ?? signal;
+      check(disposed || owner.aborted || caller.aborted);
       tick();
       if (token !== undefined) fail('NotSupportedException', 'CancellationToken overloads are unavailable.');
       if (!httpTransport) fail('PlatformNotSupportedException', 'HTTP requires an explicit host transport.');
@@ -199,7 +211,9 @@ export function http({ httpTransport, signal, capture, tag, tick, registerEnum }
           })); }
           catch (error) { reject(error); }
         }
-        pending.add(cancel);
+        watch(owner);
+        watch(caller);
+        pending.set(cancel, { owner, caller });
         requests.add(cancel);
         try {
           const result = httpTransport(request);
@@ -220,7 +234,7 @@ export function http({ httpTransport, signal, capture, tag, tick, registerEnum }
       DefaultRequestHeaders: defaults.api,
       get BaseAddress() { return baseAddress; },
       set BaseAddress(value) {
-        check(disposed);
+        check(disposed || owner.aborted);
         if (started) fail('InvalidOperationException', 'A request has already started.');
         base = value == null ? undefined : address(value);
         baseAddress = value;
@@ -244,6 +258,6 @@ export function http({ httpTransport, signal, capture, tag, tick, registerEnum }
       if (key==='StatusCode' && responses.has(value))
         return {type:statusType,get:()=>value.StatusCode,set:code=>{ value.StatusCode=code; }};
     },
-    dispose() { for (const cancel of pending) cancel(); }
+    dispose() { for (const cancel of pending.keys()) cancel(); }
   };
 }

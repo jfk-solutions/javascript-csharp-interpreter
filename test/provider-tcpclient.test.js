@@ -11,6 +11,9 @@ using System.Threading;
 using System.Threading.Tasks;
 class Client {
   TcpClient client=new TcpClient();
+  static TcpClient shared;
+  public void Share() => shared=client;
+  public async Task<int> Borrow() => await shared.GetStream().ReadAsync(target,0,1);
   CancellationTokenSource stop=new CancellationTokenSource();
   byte[] target=new byte[]{10,20,30,40};
   public async Task Connect() => await client.ConnectAsync(IPAddress.Loopback,1234,stop.Token);
@@ -121,6 +124,85 @@ test('TCP disposal cancels a pending connection and releases late peers',async t
   await Promise.resolve();
   assert.equal(closes,1);
   assert.equal(app.invoke('Connected'),false);
+});
+
+test('disposing an entry releases its late TCP peer without closing a connected sibling',async t=>{
+  const late=Promise.withResolvers();
+  let pendingSignal,earlyCloses=0,lateCloses=0;
+  const tcp={connect({signal}) {
+    if (!pendingSignal) { pendingSignal=signal; return late.promise; }
+    return Promise.resolve({
+      async read(){ return Uint8Array.of(9); },async write(){},close(){ earlyCloses++; }
+    });
+  }};
+  const session=await new CSharpInterpreter({providers:{tcp}}).createSessionAsync(source);
+  t.after(()=>session.dispose());
+  const first=session.createWithBindings({},'Client'),second=session.create('Client');
+  const pending=first.invoke('Connect');
+  await second.invoke('Connect');
+  first.dispose();
+  assert.equal(pendingSignal.aborted,true);
+  await assert.rejects(pending,/disposed|closed/i);
+  late.resolve({async read(){},async write(){},close(){ lateCloses++; }});
+  await Promise.resolve();
+  assert.equal(lateCloses,1);
+  assert.equal(earlyCloses,0);
+  assert.equal(await second.invoke('ReadAgain'),1);
+  assert.equal(second.invoke('First'),9);
+  session.dispose();
+  assert.equal(lateCloses,1);
+  assert.equal(earlyCloses,1);
+});
+
+test('entry disposal aborts pending TCP reads and writes and closes the peer once',async t=>{
+  let closes=0;
+  const signals=[];
+  const stall=(_,signal)=>{ signals.push(signal); return new Promise(()=>{}); };
+  const tcp={async connect(){ return {read:stall,write:stall,close(){ closes++; }}; }};
+  const session=await new CSharpInterpreter({providers:{tcp}}).createSessionAsync(source);
+  t.after(()=>session.dispose());
+  const entry=session.create('Client');
+  await entry.invoke('Connect');
+  const reading=entry.invoke('Read'),writing=entry.invoke('Write');
+  assert.equal(signals.length,2);
+  entry.dispose();
+  assert.ok(signals.every(signal=>signal.aborted));
+  await Promise.all([assert.rejects(reading,/disposed|closed/i),assert.rejects(writing,/disposed|closed/i)]);
+  assert.equal(closes,1);
+  session.dispose();
+  assert.equal(closes,1);
+});
+
+test('disposing a borrowing entry cancels its TCP read but leaves the owner connected',async t=>{
+  let pendingSignal,closes=0;
+  const late=Promise.withResolvers();
+  const tcp={async connect(){
+    return {
+      read(count,signal) {
+        if (pendingSignal) return Promise.resolve(Uint8Array.of(71));
+        pendingSignal=signal;
+        return late.promise;
+      },
+      async write(){},close(){ closes++; }
+    };
+  }};
+  const session=await new CSharpInterpreter({providers:{tcp}}).createSessionAsync(source);
+  t.after(()=>session.dispose());
+  const owner=session.create('Client'),borrower=session.create('Client');
+  await owner.invoke('Connect');
+  owner.invoke('Share');
+  const pending=borrower.invoke('Borrow');
+  borrower.dispose();
+  assert.equal(pendingSignal.aborted,true);
+  await assert.rejects(pending,/disposed|closed/i);
+  assert.equal(closes,0);
+  assert.equal(await owner.invoke('ReadAgain'),1);
+  late.resolve(Uint8Array.of(99));
+  await Promise.resolve();
+  assert.equal(owner.invoke('First'),71);
+  assert.equal(owner.invoke('Connected'),true);
+  owner.dispose();
+  assert.equal(closes,1);
 });
 
 test('TCP maps failures to CLR exceptions and rejects responses larger than the requested range',async t=>{

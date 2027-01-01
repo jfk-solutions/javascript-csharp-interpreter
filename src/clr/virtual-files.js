@@ -467,13 +467,18 @@ export function virtualFiles(entries,context = {}) {
         // locally edited content with an older version from a provider.
         if (written.has(full) || !(typeof initial==='string' || initial instanceof Uint8Array))
           return File[name](path);
+        // The mount is shared, but each live read belongs to its invoking entry.
+        const signal = context.entrySignal?.() ?? context.signal;
         const resume = context.capture();
         return (async()=>{
           let data;
-          try { data = await mount.readFile(full,context.signal); }
+          if (signal?.aborted) throw new Error('Instance disposed');
+          try { data = await mount.readFile(full,signal); }
           catch {
+            if (signal?.aborted) throw new Error('Instance disposed');
             throw new Thrown(makeException('IOException','The file provider could not read the file.'));
           }
+          if (signal?.aborted) throw new Error('Instance disposed');
           return resume(()=>{
             if (data===undefined || tree!==files || written.has(full) || !files.has(full)) return File[name](path);
             if (!(data instanceof Uint8Array) || data.byteLength>limit)
