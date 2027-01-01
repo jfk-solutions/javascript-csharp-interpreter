@@ -107,3 +107,88 @@ test('fully qualified address families load without exposing networking services
   assert.throws(() => instance.invoke('Missing'), /Unavailable/);
   assert.throws(() => instance.invoke('Unavailable'), /Unavailable/);
 });
+
+const diagnostics = `
+  using System;
+  using System.Net;
+  using System.Net.NetworkInformation;
+  class Diagnostics {
+    string Echo() {
+      using var ping = new Ping();
+      byte[] bytes = [1,2,255];
+      PingReply reply = ping.Send("STATION.TEST", 12, bytes);
+      bytes[0] = 0;
+      if (reply.Status != IPStatus.Success || !(reply is PingReply)) return "error";
+      return reply.Address.ToString()+":"+reply.RoundtripTime+":"+Convert.ToHexString(reply.Buffer);
+    }
+    string Status(string host, int timeout) {
+      using var ping = new Ping();
+      var r = ping.Send(host,timeout,new byte[]{1,2});
+      return r.Status.ToString()+":"+r.RoundtripTime+":"+r.Buffer.Length;
+    }
+    bool Disposed() {
+      var ping = new Ping();
+      ping.Dispose();
+      try { ping.Send("station.test"); return false; }
+      catch (ObjectDisposedException) { return true; }
+    }
+    string Listeners() {
+      var global = IPGlobalProperties.GetIPGlobalProperties();
+      var listeners = global.GetActiveTcpListeners();
+      if (listeners.Length == 0) return "empty";
+      listeners[0].Port = 1234;
+      var fresh = global.GetActiveTcpListeners();
+      return fresh[0].ToString()+","+fresh[1].ToString();
+    }
+  }`;
+
+test('virtual ping echoes copied bytes and honors explicit statuses and simulated delays', async () => {
+  const virtualPing = [{host:'station.test',address:'192.0.2.8',roundtripTime:12},
+                       {host:'bad.test',status:11003}];
+  const virtualTcpListeners = [{address:'192.0.2.9',port:80},{address:'2001:db8::1',port:443}];
+  const runtime = new CSharpInterpreter({virtualPing,virtualTcpListeners});
+  virtualPing[0].roundtripTime = 5000;
+  virtualTcpListeners[0].port = 0;
+  const app = await runtime.createAsync(diagnostics);
+  try {
+    assert.equal(app.invoke('Echo'),'192.0.2.8:12:0102FF');
+    assert.equal(app.invoke('Status','bad.test',100),'DestinationHostUnreachable:0:0');
+    assert.equal(app.invoke('Status','station.test',11),'TimedOut:0:0');
+    assert.equal(app.invoke('Status','absent.test',100),'TimedOut:0:0');
+    assert.equal(app.invoke('Listeners'),'192.0.2.9:80,[2001:db8::1]:443');
+    assert.equal(app.invoke('Disposed'),true);
+    assert.throws(()=>app.invoke('Status','station.test',-1),/Invalid ping timeout/);
+  } finally { app.dispose(); }
+});
+
+test('diagnostics require explicit fixtures and accept empty configurations', async () => {
+  const app = await new CSharpInterpreter().createAsync(diagnostics);
+  try {
+    assert.throws(()=>app.invoke('Echo'),/virtualPing/);
+    assert.throws(()=>app.invoke('Listeners'),/virtualTcpListeners/);
+  } finally { app.dispose(); }
+  const empty = await new CSharpInterpreter({virtualPing:[],virtualTcpListeners:[]}).createAsync(diagnostics);
+  try {
+    assert.equal(empty.invoke('Status','station.test',100),'TimedOut:0:0');
+    assert.equal(empty.invoke('Listeners'),'empty');
+  } finally { empty.dispose(); }
+});
+
+test('network fixtures and payloads are bounded and avoid host accessors', async () => {
+  let touched = false;
+  assert.throws(()=>new CSharpInterpreter({virtualPing:[{get host(){ touched=true; }}]}),TypeError);
+  assert.throws(()=>new CSharpInterpreter({virtualPing:new Array(257)}),TypeError);
+  assert.throws(()=>new CSharpInterpreter({virtualTcpListeners:[{address:'::',port:65536}]}),RangeError);
+  const data = Object.defineProperty([],0,{get(){ touched=true; }});
+  const app = await new CSharpInterpreter({virtualPing:[],globals:{data,large:new Array(65501)}})
+    .createAsync(`using System.Net.NetworkInformation;
+      class App {
+        object Unsafe() => new Ping().Send("station.test",1,data);
+        object Large() => new Ping().Send("station.test",1,large);
+      }`);
+  try {
+    assert.throws(()=>app.invoke('Unsafe'),/Invalid ping data/);
+    assert.throws(()=>app.invoke('Large'),/too large/);
+    assert.equal(touched,false);
+  } finally { app.dispose(); }
+});

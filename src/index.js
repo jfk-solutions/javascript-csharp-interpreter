@@ -1,5 +1,6 @@
 import { parse } from './parser.js';
 import { projectAnalysis } from './project/index.js';
+import { captureVirtualPing,captureVirtualTcpListeners } from './clr/network-fixtures.js';
 import { captureNetworkInterfaces } from './clr/network-profile.js';
 import { captureFileData } from './clr/virtual-file-data.js';
 import { captureEnvironment, loadNamespaces } from './clr/index.js';
@@ -63,6 +64,7 @@ function captureAliases(aliases,files) {
 export class CSharpInterpreter {
   constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
     hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
+    virtualPing, virtualTcpListeners,
     diagnostics = false, scriptAssembly, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives, virtualProcesses, virtualTcp,
     virtualWorkingDirectory, virtualPathAliases, virtualWritable = false, virtualHttpListener, virtualCertificate } = {}) {
     if (typeof virtualWritable !== 'boolean' || virtualWritable && virtualFiles === undefined)
@@ -78,6 +80,8 @@ export class CSharpInterpreter {
       throw new TypeError('Expected virtualFiles and an absolute virtual working directory');
     this.virtualWorkingDirectory = virtualWorkingDirectory;
     this.networkInterfaces = captureNetworkInterfaces(networkInterfaces);
+    this.virtualPing = captureVirtualPing(virtualPing);
+    this.virtualTcpListeners = captureVirtualTcpListeners(virtualTcpListeners);
     if (virtualTcp !== undefined && typeof virtualTcp !== 'function') throw new TypeError('Expected a virtual TCP callback');
     this.virtualTcp = virtualTcp;
     if (virtualHttpListener !== undefined && typeof virtualHttpListener !== 'function')

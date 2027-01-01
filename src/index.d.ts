@@ -239,6 +239,10 @@ export interface InterpreterOptions {
   virtualWorkingDirectory?: string;
   /** Map a leading relative path segment to an absolute directory in virtualFiles. */
   virtualPathAliases?: Readonly<Record<string, string>>;
+  /** Snapshot of ping responses. No DNS resolution or network traffic. */
+  virtualPing?: readonly {readonly host:string; readonly address?:string; readonly status?:number; readonly roundtripTime?:number}[];
+  /** Active listener snapshot for IPGlobalProperties. */
+  virtualTcpListeners?: readonly {readonly address:string; readonly port:number}[];
   /** Virtual network interfaces. Uses numeric .NET enum values. */
   networkInterfaces?: readonly {
     readonly id: string;

@@ -248,6 +248,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     call,formatValue:value=>p.format(value),constructScript:cls=>construct(fullName(cls),[],null,undefined,cls),
     scriptAssembly:options.scriptAssembly,
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,httpTransport:options.httpTransport,
+    virtualPing:options.virtualPing,virtualTcpListeners:options.virtualTcpListeners,
     networkInterfaces:options.networkInterfaces,virtualFiles:options.virtualFiles,virtualProcesses:options.virtualProcesses,
     virtualDrives:options.virtualDrives,virtualTcp:options.virtualTcp,
     virtualHttpListener:options.virtualHttpListener,

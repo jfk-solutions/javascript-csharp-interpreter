@@ -1,4 +1,5 @@
 import { ipAddress } from './ip-address.js';
+import { networkDiagnostics } from './network-diagnostics.js';
 import { Thrown } from '../runtime/errors.js';
 
 const OperationalStatus = Object.freeze({
@@ -9,8 +10,11 @@ const NetworkInterfaceType = Object.freeze({
   FastEthernetT: 62, FastEthernetFx: 69, GigabitEthernet: 117, Tunnel: 131
 });
 
-export function networkInformation({ networkInterfaces, tag, tick }) {
-  const { IPAddress } = ipAddress({ tag }).globals;
+export function networkInformation(runtime) {
+  const { networkInterfaces, tag, tick } = runtime;
+  const addresses = ipAddress({ tag });
+  const { IPAddress } = addresses.globals;
+  const diagnostics = networkDiagnostics(runtime,addresses);
   const physical = new WeakMap();
   function typed(value, type) {
     tag(value, type, 'System.Net.NetworkInformation.' + type);
@@ -74,7 +78,8 @@ export function networkInformation({ networkInterfaces, tag, tick }) {
       });
     }
   });
-  return {globals: {
+  return {...diagnostics,globals: {
+    ...diagnostics.globals,
     NetworkInterface, NetworkInterfaceType, OperationalStatus, PhysicalAddress: Object.freeze({None})
   }};
 }
