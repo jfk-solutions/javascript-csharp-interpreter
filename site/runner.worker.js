@@ -1,4 +1,4 @@
-import { CSharpInterpreter, parse } from '../src/index.js';
+import { CSharpInterpreter, parse } from '../src/runtime.js';
 
 const outputLimit = 32 * 1024;
 const echoPrefix = 'http://demo.invalid/echo/';

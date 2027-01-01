@@ -2,9 +2,14 @@
   "name": "@jfk-solutions/javascript-csharp-interpreter",
   "version": "0.1.0",
   "type": "module",
+  "sideEffects": false,
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
   "exports": {
+    "./runtime": {
+      "types": "./src/runtime.d.ts",
+      "default": "./src/runtime.js"
+    },
     "./managed": {
       "types": "./src/managed/index.d.ts",
       "default": "./src/managed/index.js"

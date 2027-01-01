@@ -11,7 +11,7 @@ const groups = {
   'Script execution': ['expressions','expression-render','nameof','objects','record-format','dispatch','statements','overloads','binding','partial-methods','parity','emit'],
   'Core runtime': ['system','dates','encoding','json','math','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address','processes'],
   'Collections & LINQ': ['arrays','collections','collections-decimal','collections-runtime','collections-namespaces','query','query-runtime'],
-  'Async & host APIs': ['api','async','async-exceptions','async-iterator','certificates','http','http-listener','locations','interpreter','host','host-types','references','timers','network-information','session','sockets'],
+  'Async & host APIs': ['runtime-entry','api','async','async-exceptions','async-iterator','certificates','http','http-listener','locations','interpreter','host','host-types','references','timers','network-information','session','sockets'],
   'Text & I/O': ['io-errors','xml','xml-serializer','virtual-files','virtual-overlay','compression','file-stream','memory-stream','stream-text','binary-reader','binary-writer']
 };
 const files = Object.values(groups).flat().map(name=>'test/'+name+'.test.js');

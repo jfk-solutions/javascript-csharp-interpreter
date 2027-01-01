@@ -6,7 +6,8 @@ import {prioritize} from './overload-priority.js';
 import {inferOutType,isReference} from './references.js';
 import {Thrown,makeException} from './errors.js';
 
-export const blocked = new Set(['constructor','prototype','__proto__','caller','callee','arguments']);
+import {blocked} from './blocked.js';
+export {blocked};
 export const own = (o,k) => o != null && !blocked.has(k) && Object.hasOwn(o,k);
 export const read = value => ({get:()=>value});
 // Constructor and init rights belong to one receiver and expire on return,

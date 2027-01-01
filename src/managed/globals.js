@@ -1,4 +1,4 @@
-import {blocked} from '../runtime/bindings.js';
+import {blocked} from '../runtime/blocked.js';
 
 const identifier = /^[_\p{L}\p{Nl}][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}]*$/u;
 function safeName(name) {

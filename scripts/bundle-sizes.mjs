@@ -7,6 +7,7 @@ import { build } from 'vite';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const entries = {
   interpreter: ['Interpreter', 'src/index.js'],
+  runtime: ['Runtime without project analysis', 'src/runtime.js'],
   parser: ['Parser', 'src/parser.js'],
   managed: ['Managed assemblies', 'src/managed/index.js'],
   providers: ['Browser providers', 'src/providers/index.js'],
@@ -84,6 +85,7 @@ export async function measureBundles() {
   for (const [name, path] of await namespaces()) add(name, 'optional', dependencies(path), engine);
   add('Virtual file storage', 'optional', dependencies(resolve(root, 'src/clr/virtual-files.js')), engine);
   add('File provider session', 'optional', dependencies(resolve(root, 'src/providers/session.js')), engine);
+  add('Cooperative call analysis', 'optional', dependencies(resolve(root, 'src/runtime/cooperative-analysis.js')), engine);
   for (const id of ['managed','providers']) {
     const [name,path] = entries[id];
     add(name, 'optional', dependencies(resolve(root,path)), engine);
