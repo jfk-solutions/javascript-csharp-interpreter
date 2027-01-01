@@ -574,7 +574,7 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Collections.Immutable` | `ImmutableDictionary<TKey,TValue>`, `ImmutableArray<T>` and its mutable builder. `MoveToImmutable` checks capacity and copies the backing data. |
 | `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 address literals, numeric scope IDs, address mapping, `IPEndPoint`, `AddressFamily`, virtual `TcpClient` and `NetworkStream`. No DNS queries or native sockets |
 | `System.Net.WebSockets` | Message and status enums, receive results and in-memory server buffers up to 100,000 bytes. No live connections |
-| `System.Runtime.InteropServices` | `Marshal.SizeOf` for fixed-width primitives and sequential structs, including literal `Pack` and `Size`. Virtual `RuntimeInformation`, `OSPlatform` and `Architecture` |
+| `System.Runtime.InteropServices` | `Marshal.SizeOf` and `Marshal.OffsetOf` for sequential and explicit structs, including literal `Pack`, `Size` and `FieldOffset`. Virtual `RuntimeInformation`, `OSPlatform` and `Architecture` |
 | `System.ComponentModel`, `System.Drawing` | Property change arguments, invalid enum exceptions and selected named colors |
 
 `Assembly.GetExecutingAssembly()` and `Assembly.GetAssembly(typeof(Example))` describe virtual assemblies. The script version comes from a literal `[assembly: AssemblyVersion("2.7.12.0")]` or defaults to `0.0.0.0`. The location is always an empty string. Scripts cannot load assemblies or discover host paths.
@@ -858,7 +858,9 @@ The writable overlay accepts up to 1 MiB per file and 16 MiB across active write
 
 `Task.WaitAsync` supports cancellation tokens, timeouts up to 2,147,483,647 milliseconds and combinations of both. Canceling a wait leaves the original task running. Custom time providers are unavailable.
 
-`RuntimeInformation` reads the supplied `environment` options only. For example, set `{ platform: 'Unix', osPlatform: 'Linux', osArchitecture: 'Arm64' }` to distinguish Linux from other Unix systems. Additional options include `processArchitecture`, `osDescription`, `runtimeIdentifier` and `frameworkDescription`. Unspecified details can throw on access. Layout calculations assume default packing of 8 bytes and ANSI characters. Explicit layouts and native memory operations are unavailable.
+`RuntimeInformation` reads the supplied `environment` options only. For example, set `{ platform: 'Unix', osPlatform: 'Linux', osArchitecture: 'Arm64' }` to distinguish Linux from other Unix systems. Additional options include `processArchitecture`, `osDescription`, `runtimeIdentifier` and `frameworkDescription`. Unspecified details can throw on access.
+
+Marshaled layouts assume default packing of 8 bytes and ANSI characters. Explicit offsets may overlap for size and offset calculations. Script fields still store independent values, so writing one field does not reinterpret bits in another. Native memory operations are unavailable.
 
 - Signed and unsigned 64-bit integer operations use exact integer arithmetic. Values inside the JavaScript safe integer range use `number`. Wider integers use `bigint`, including in host callbacks and literal syntax nodes. Supply a `bigint` for wide inputs because rounding that has already occurred in a JavaScript number cannot be undone. Native `JSON.stringify` requires a replacer for `bigint`. The interpreter's JSON module can write these values directly. Binary floating-point arithmetic uses JavaScript numbers.
 - The declared receiver type selects hidden methods and virtual calls follow overrides. Type checks, generic binding and overload resolution remain incomplete. `GetMethods` and `GetMethod` expose script metadata for inspection. Reflection cannot invoke methods or inspect arbitrary host objects.

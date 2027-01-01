@@ -24,7 +24,7 @@ function attributeName(attribute) {
 // Inspect the attribute AST directly. Layout settings may not execute script
 // methods, invoke getters or require a static initializer to run.
 function settings(type, tick, lookupType,invalid) {
-  let found = false;
+  let found = false, explicit = false;
   const length = inlineLength(type,lookupType);
   if (Number.isNaN(length)) invalid('Invalid inline array length');
   const options = new Map();
@@ -35,9 +35,10 @@ function settings(type, tick, lookupType,invalid) {
     if (found) invalid('Duplicate StructLayout');
     found = true;
     const [kind, ...args] = attr.args;
-    if (!(kind?.kind === 'member' && kind.name === 'Sequential' &&
+    if (!(kind?.kind === 'member' && ['Sequential','Explicit'].includes(kind.name) &&
       ['member','name'].includes(kind.target.kind) && kind.target.name === 'LayoutKind'))
-      invalid('Only LayoutKind.Sequential is supported');
+      invalid('Expected sequential or explicit layout');
+    explicit = kind.name==='Explicit';
     for (const arg of args) {
       tick();
       if (arg.kind !== 'assign' || arg.op !== '=' || arg.left.kind !== 'name' ||
@@ -52,7 +53,8 @@ function settings(type, tick, lookupType,invalid) {
   const pack = options.get('Pack') || 8;
   if (pack > 128 || (pack & (pack - 1))) invalid('Invalid packing size');
   if (length && options.get('Size')) invalid('Inline arrays cannot have an explicit size');
-  return {pack, size:options.get('Size') ?? 0,length};
+  if (length && explicit) invalid('Inline arrays require sequential layout');
+  return {pack, size:options.get('Size') ?? 0,length,explicit};
 }
 
 export function layouts({lookupType, tick},invalid,managed=false) {
@@ -76,13 +78,15 @@ export function layouts({lookupType, tick},invalid,managed=false) {
   function structure(type) {
     if (!(type?.kind==='struct' || managed && type?.recordStruct) ||
         type.generic.length && !(managed && type.closedTypes) || type.modifiers.includes('ref'))
-      invalid(managed ? 'Expected an unmanaged sequential struct' : 'Expected a non-generic sequential struct');
+      invalid(managed ? 'Expected an unmanaged struct' : 'Expected a non-generic struct');
     if (cache.has(type)) return cache.get(type);
     if (active.has(type)) invalid('Recursive struct layout');
     if (active.size >= 64) throw new RangeError('Struct layout nesting limit');
     active.add(type);
     try {
       const options = settings(type, tick, lookupType,invalid);
+      if (options.explicit && type.generic.length) invalid('Generic structs cannot use explicit layout');
+      const offsets = managed ? undefined : new Map();
       let offset = 0, alignment = 1;
       for (const field of type.fields) {
         tick();
@@ -90,11 +94,20 @@ export function layouts({lookupType, tick},invalid,managed=false) {
         if (options.length && (offset || field.property)) invalid('Inline arrays require one instance field');
         if (field.event || field.refReturn || !managed && (field.bufferSize || field.modifiers?.includes('fixed')))
           invalid('Unsupported field storage');
+        let declared;
         for (const attr of field.attributes) {
           tick();
-          if (['FieldOffset','MarshalAs','FixedBuffer'].includes(attributeName(attr)))
+          const name = attributeName(attr);
+          if (name==='FieldOffset') {
+            const [arg] = attr.args;
+            if (!options.explicit || declared!==undefined || attr.args.length!==1 ||
+                arg?.kind!=='literal' || !Number.isInteger(arg.value) || arg.value<0 || arg.value>intMax)
+              invalid('Expected one literal field offset on an explicit layout');
+            declared=arg.value;
+          } else if (['MarshalAs','FixedBuffer'].includes(name))
             invalid('Unsupported field layout attribute');
         }
+        if (options.explicit && declared===undefined) invalid('Missing field offset');
         const item = resolve(field.type, type, true);
         const boundary = Math.min(item.alignment, options.pack);
         alignment = Math.max(alignment, boundary);
@@ -104,7 +117,10 @@ export function layouts({lookupType, tick},invalid,managed=false) {
           if (field.bufferSize.kind!=='literal' || !Number.isSafeInteger(count) || count<=0)
             invalid('Expected a positive fixed buffer size');
         }
-        offset = align(offset, boundary) + item.size * count;
+        const start = declared ?? align(offset,boundary);
+        offsets?.set(field.property ? '<'+field.name+'>k__BackingField' : field.name,start);
+        // Explicit layouts can list overlapping fields in any order.
+        offset = Math.max(offset,start + item.size * count);
         if (offset > intMax) invalid('Struct size exceeds Int32');
       }
       if (options.length && !offset) invalid('Inline arrays require one instance field');
@@ -114,7 +130,7 @@ export function layouts({lookupType, tick},invalid,managed=false) {
       const count = options.length ?? 1;
       if (stride > Math.floor(intMax/count)) invalid('Struct size exceeds Int32');
       const size = stride * count;
-      const result = {size, alignment};
+      const result = {size, alignment, offsets};
       cache.set(type, result);
       return result;
     } finally { active.delete(type); }

@@ -562,6 +562,34 @@ foreach (var part in parts)
     if (part.EndOfMessage)
         Console.WriteLine($"Complete · {total} of {buffer.Count} bytes");
 }`
+  },
+  {
+    title: 'Struct layouts · find the padding',
+    file: 'Layout.cs',
+    source: `using System;
+using System.Runtime.InteropServices;
+
+int normal = Marshal.SizeOf<Reading>();
+int packed = Marshal.SizeOf<PackedReading>();
+Console.WriteLine($"Default layout   {normal} bytes");
+Console.WriteLine($"Packed layout    {packed} bytes");
+Console.WriteLine($"Padding saved    {normal - packed} bytes");
+Console.WriteLine();
+Console.WriteLine("Where does Value start?");
+Console.WriteLine($"Default   byte {Marshal.OffsetOf<Reading>("Value").ToInt32()}");
+Console.WriteLine($"Packed    byte {Marshal.OffsetOf<PackedReading>("Value").ToInt32()}");
+
+struct Reading {
+    public byte Tag;
+    public int Value;
+}
+
+// Try setting Pack to 2 or 4.
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+struct PackedReading {
+    public byte Tag;
+    public int Value;
+}`
   }
 ];
 

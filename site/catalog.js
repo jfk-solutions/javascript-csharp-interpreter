@@ -504,10 +504,10 @@ export const catalog = [
   },
   {
     name:'System.Runtime.InteropServices',
-    description:'Calculate sequential layout sizes and read virtual platform values supplied by the host.',
+    description:'Inspect struct sizes and field offsets and read virtual platform values supplied by the host.',
     types:[
-      type('Marshal','SizeOf','Computes layouts of fixed-width primitives, sequential structs and inline arrays without accessing native memory.'),
-      type('LayoutKind','Sequential Explicit Auto','Only sequential layouts support size calculations.'),
+      type('Marshal','SizeOf OffsetOf','Supports sequential and explicit layouts. Overlapping offsets affect layout calculations only.'),
+      type('LayoutKind','Sequential Explicit Auto','Automatic layout has no fixed offsets.'),
       type('RuntimeInformation','IsOSPlatform OSDescription OSArchitecture ProcessArchitecture FrameworkDescription RuntimeIdentifier',
         'Supply environment options when creating the interpreter. Missing platform details raise an error.'),
       type('OSPlatform','Create Linux Windows OSX FreeBSD Equals ToString'),

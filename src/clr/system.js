@@ -102,6 +102,14 @@ function member(value, key, tick, receiverType, newLine) {
       return readMember(key === 'ToString' ? scalarMember(value,key,receiverType)
         : stringMember(value,key,tick,newLine));
     case 'number': case 'bigint': case 'boolean':
+      if ((key==='ToInt32' || key==='ToInt64') && ['nint','IntPtr'].includes(simple(receiverType))) {
+        return {result:key==='ToInt32' ? 'int' : 'long',get:()=>()=>{
+          if (key==='ToInt64') return value;
+          if (value < -2147483648 || value > 2147483647)
+            throw new Thrown(makeException('OverflowException','Value does not fit in Int32'));
+          return Number(value);
+        }};
+      }
       if ((key === 'ToString' || key === 'Equals') && !guidType(receiverType))
         return readMember(scalarMember(value,key,receiverType));
       return;

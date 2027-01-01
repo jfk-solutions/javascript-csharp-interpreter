@@ -129,7 +129,7 @@ test('Marshal.SizeOf rejects unsupported layouts, recursion, oversized layouts a
   const fake = { get FullName() { throw new Error('Host getter ran'); } };
   const script = await new CSharpInterpreter({globals: {Fake:fake}}).createAsync(`
     using System.Runtime.InteropServices;
-    [StructLayout(LayoutKind.Explicit)] struct Explicit { [FieldOffset(0)] public int N; }
+    [StructLayout(LayoutKind.Explicit)] struct Explicit { public int N; }
     [StructLayout(LayoutKind.Sequential, Pack=3)] struct Odd { public int N; }
     [StructLayout(LayoutKind.Sequential, Size=2147483647)] struct Big { }
     struct TooBig { public Big First; public Big Second; }
@@ -148,6 +148,32 @@ test('Marshal.SizeOf rejects unsupported layouts, recursion, oversized layouts a
   for (const name of ['Fields','Pack','Oversized','Managed','Cycle','Host','Handle'])
     assert.throws(() => script.invoke(name), error => error.value?.Name === 'ArgumentException', name);
   assert.throws(() => script.invoke('Pointer'), /Unavailable/);
+});
+
+test('explicit offsets reject dynamic attributes and untrusted descriptors without evaluating them', async t=>{
+  let touched=0;
+  const fake={get FullName(){ touched++; },ToString(){ touched++; }};
+  const app=await new CSharpInterpreter({globals:{fake,Touch:()=>++touched}}).createAsync(`
+    using System.Runtime.InteropServices;
+    [StructLayout(LayoutKind.Explicit)] struct A { [FieldOffset(Touch())] public int Id; }
+    [StructLayout(LayoutKind.Explicit)] struct B { [FieldOffset(2147483647)] public int Id; }
+    [StructLayout(LayoutKind.Explicit)] struct C { [FieldOffset(0),FieldOffset(1)] public int Id; }
+    struct D { [FieldOffset(1)] public int Id; }
+    struct E { public int Id; public static int Other = Touch(); public int Value => Touch(); }
+    class Probe {
+      void Dynamic() => Marshal.OffsetOf<A>("Id");
+      void Huge() => Marshal.SizeOf<B>();
+      void Duplicate() => Marshal.SizeOf<C>();
+      void Sequential() => Marshal.SizeOf<D>();
+      void Static() => Marshal.OffsetOf<E>("Other");
+      void Computed() => Marshal.OffsetOf<E>("Value");
+      void Forged() => Marshal.OffsetOf(fake,"Id");
+      void Name() => Marshal.OffsetOf<E>(fake);
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  for (const name of ['Dynamic','Huge','Duplicate','Sequential','Static','Computed','Forged','Name'])
+    assert.throws(()=>app.invoke(name),error=>error.value?.Name==='ArgumentException',name);
+  assert.equal(touched,0);
 });
 
 test('Layout traversal shares the interpreter budget and caps nesting', async () => {
