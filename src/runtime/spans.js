@@ -41,7 +41,9 @@ export function managedSpan(p,items,element,type,initialized,arrayBacked = false
   function write(index,value,hint) {
     if (arrayBacked && !Object.getOwnPropertyDescriptor(items,index)?.writable)
       throw new TypeError('Expected writable array data');
-    items[index] = value;
+    // Each array slot owns its struct storage. Reference and boxed elements
+    // retain identity, even when Fill writes the same object many times.
+    items[index] = arrayBacked && p.copyValue ? p.copyValue(value,element) : value;
     if (boxes) markBox(items,index,hint?.boxedType ?? hint?.type);
   }
   function store(value) {
@@ -96,17 +98,42 @@ function spanViews(storage,readonly) {
             get boxedType() { return cell.boxedType; }
           };
         }
-        const ref = {type:element,get:()=>read(start+index)};
+        const ref = {type:element,readonly:readOnly,get:()=>{
+          const value = read(start+index);
+          // A mutating method on a readonly struct receiver runs on a
+          // defensive copy. Writable views still return the live location.
+          return readOnly && copyValue ? copyValue(value,element) : value;
+        }};
         if (storage.boxes) Object.defineProperty(ref,'boxedType',{
           get:()=>boxedAt(storage.boxes,start+index),
           set:readOnly ? undefined : type=>markBox(storage.boxes,start+index,type)
         });
-        if (!readOnly) ref.set = v=>write(start+index,store(v));
+        if (!readOnly) ref.set = (value,type,boxedType)=>{
+          const stored = store(value);
+          write(start+index,storage.boxes && copyValue && type ? copyValue(stored,type) : stored,{type,boxedType});
+        };
         return ref;
       }
       function fill(item,hint) {
-        const stored = store ? store(item) : item;
+        const value = store ? store(item) : item;
+        const stored = storage.boxes && copyValue && hint?.type ? copyValue(value,hint.type) : value;
         for (let i=0;i<length;i++) { tick?.(); write(start+i,stored,hint); }
+      }
+      function reverse() {
+        const boxed = ['object','dynamic'].includes(simple(element));
+        for (let i=0,j=length-1;i<j;i++,j--) {
+          tick?.();
+          const left = at(i), right = at(j);
+          const before = copyValue ? copyValue(left.get(),element) : left.get();
+          const after = right.get();
+          const beforeBox = boxed && left.boxedType, afterBox = boxed && right.boxedType;
+          left.set(after);
+          right.set(before);
+          if (boxed) {
+            left.boxedType = afterBox;
+            right.boxedType = beforeBox;
+          }
+        }
       }
       function toArray() {
         const copy = [];
@@ -181,6 +208,9 @@ function spanViews(storage,readonly) {
           case 'Length': return {type:'int',get:()=>length};
           case 'IsEmpty': return {type:'bool',get:()=>length===0};
           case 'Slice': return {result:type,get:()=>slice};
+          case 'Reverse':
+            if (readOnly) throw new TypeError('Read-only span');
+            return {result:'void',get:()=>reverse};
           case 'ToArray': return {result:element+'[]',get:()=>toArray};
           case 'CopyTo': case 'TryCopyTo': {
             const attempt = name==='TryCopyTo';

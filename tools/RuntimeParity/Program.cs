@@ -15,6 +15,7 @@ const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | Binding
 object[] fixtures = [
     new VirtualMarshal(),
     new EmittedMethods(),
+    new BufferOperations(),
     new UnionCases(),
     new IntegerArithmetic(), new IntegerConversions(), new IntegerLiterals(), new IntegerSources(),
     new DecimalArithmetic(), new DecimalConversions(), new DecimalFormatting(), new UserConversions(),

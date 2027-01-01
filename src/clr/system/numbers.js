@@ -1,5 +1,5 @@
 import { format, isWhiteSpace } from './strings.js';
-import { byteCodec, read, writeBuffer, bitString, byteArray } from './byte-codec.js';
+import { byteCodec, read, writeBuffer, bitString, bitView, byteArray } from './byte-codec.js';
 import { Thrown } from '../../runtime/errors.js';
 import { isReference } from '../../runtime/references.js';
 import { compact, fit64 } from '../../integer.js';
@@ -172,7 +172,7 @@ export function bitConverter(tick) {
 }
 export const BitConverter = {
   IsLittleEndian: true,
-  ToChar:(bytes,start=0)=>String.fromCharCode(read(bytes,start,2)),
+  ToChar:(bytes,start)=>String.fromCharCode(read(bytes,start,2)),
   SingleToInt32Bits:value=>BitConverter.ToInt32(getBytes(['float'],value)),
   SingleToUInt32Bits:value=>BitConverter.ToUInt32(getBytes(['float'],value)),
   DoubleToInt64Bits:value=>BitConverter.ToInt64(getBytes(['double'],value)),
@@ -182,22 +182,16 @@ export const BitConverter = {
   Int64BitsToDouble:value=>BitConverter.ToDouble(getBytes(['long'],value)),
   UInt64BitsToDouble:value=>BitConverter.ToDouble(getBytes(['ulong'],value)),
   GetBytes: withArgumentTypes(value => getBytes([], value), getBytes),
-  ToBoolean: (bytes, start = 0) => read(bytes, start, 1) !== 0,
-  ToSingle: (bytes, start = 0) => view(bytes, start, 4).getFloat32(0, true),
-  ToDouble: (bytes, start = 0) => view(bytes, start, 8).getFloat64(0, true),
-  ToInt64: (bytes, start = 0) => compact(view(bytes, start, 8).getBigInt64(0, true)),
-  ToUInt64: (bytes, start = 0) => compact(view(bytes, start, 8).getBigUint64(0, true)),
-  ToUInt16: (bytes, start = 0) => read(bytes, start, 2),
-  ToUInt32: (bytes, start = 0) => read(bytes, start, 4),
-  ToInt16: (bytes, start = 0) => read(bytes, start, 2) << 16 >> 16,
-  ToInt32: (bytes, start = 0) => read(bytes, start, 4) | 0,
+  ToBoolean: (bytes, start) => read(bytes, start, 1) !== 0,
+  ToSingle: (bytes, start) => bitView(bytes, start, 4).getFloat32(0, true),
+  ToDouble: (bytes, start) => bitView(bytes, start, 8).getFloat64(0, true),
+  ToInt64: (bytes, start) => compact(bitView(bytes, start, 8).getBigInt64(0, true)),
+  ToUInt64: (bytes, start) => compact(bitView(bytes, start, 8).getBigUint64(0, true)),
+  ToUInt16: (bytes, start) => read(bytes, start, 2),
+  ToUInt32: (bytes, start) => read(bytes, start, 4),
+  ToInt16: (bytes, start) => read(bytes, start, 2) << 16 >> 16,
+  ToInt32: (bytes, start) => read(bytes, start, 4) | 0,
 };
-function view(bytes, start, size) {
-  const result = new DataView(new ArrayBuffer(size));
-  result.setUint32(0, read(bytes, start, 4), true);
-  if (size === 8) result.setUint32(4, read(bytes, start + 4, 4), true);
-  return result;
-}
 
 export function conversions(tick) {
   const methods = Object.freeze({

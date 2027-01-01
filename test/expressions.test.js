@@ -132,6 +132,37 @@ function run(body,options) {
   return new CSharpInterpreter(options).create('class Demo { object Run() {' + body + '} }').invoke('Run');
 }
 
+test('qualified CLR static properties and factories retain the closed generic receiver without imports',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    class Demo {
+      string Run() {
+        var ints = System.Buffers.ArrayPool<int>.Shared.Rent(1);
+        var bytes = System.Buffers.ArrayPool<byte>.Create(16, 1).Rent(2);
+        return $"{ints.GetType().Name}/{bytes.GetType().Name}";
+      }
+    }`,'Demo');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'Int32[]/Byte[]');
+});
+
+test('namespace and closed type aliases select the same generic statics across mixed script and CLR namespaces',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using Pool = System.Buffers.ArrayPool<System.Int32>;
+    using Buffers = System.Buffers;
+    namespace System.Buffers { class LocalType {} }
+    class Demo {
+      string Run() {
+        var ints = Pool.Shared;
+        var bytes = Buffers::ArrayPool<byte>.Shared;
+        var sameInts = System.Buffers.ArrayPool<int>.Shared;
+        var sameBytes = global::System.Buffers.ArrayPool<byte>.Shared;
+        return $"{object.ReferenceEquals(ints,sameInts)}/{object.ReferenceEquals(bytes,sameBytes)}/{object.ReferenceEquals(ints,bytes)}";
+      }
+    }`,'Demo');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'True/True/False');
+});
+
 test('Index and Range indexers take precedence over implicit length-based access',t=>{
   const instance = new CSharpInterpreter().create(`
     using System;

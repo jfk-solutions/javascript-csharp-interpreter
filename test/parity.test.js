@@ -12,6 +12,7 @@ const expected = JSON.parse(read('expected.json'));
 const fixtures = [
   'VirtualMarshal',
   'EmittedMethods',
+  'BufferOperations',
   'UnionCases',
   'IntegerArithmetic', 'IntegerConversions', 'IntegerLiterals', 'IntegerSources',
   'DecimalArithmetic', 'DecimalConversions', 'DecimalFormatting',

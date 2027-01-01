@@ -51,6 +51,50 @@
     "Wrap": "-2147483648",
     "ZeroExtend": "4294967295/2147483648"
   },
+  "BufferOperations": {
+    "CrcWidths": "4007804514",
+    "FloatBits": "True",
+    "HighBits": [
+      0,
+      63,
+      20,
+      3,
+      63
+    ],
+    "IndependentRentals": "True",
+    "MixedByteOrder": [
+      52651,
+      -21555,
+      -16777217
+    ],
+    "NegativeRent": "True",
+    "PooledWindow": "1446253176",
+    "Powers": "True",
+    "ReverseOverlapping": [
+      1,
+      16777216,
+      33554432,
+      50331648
+    ],
+    "ReverseScalars": [
+      -32767,
+      32769,
+      1076895760
+    ],
+    "Rotate32": "1007229483",
+    "Rotate64": "13835058055282163712",
+    "RoundUpOverflow": "True",
+    "SharedPool": "True",
+    "ShortReadAndWrite": "True",
+    "SignedRoundTrip": "-9223372036854775791",
+    "UnsignedRoundTrip": "1167088121787636990",
+    "ZeroBits": [
+      32,
+      64,
+      0,
+      0
+    ]
+  },
   "UnionCases": {
     "ArrayCases": "int:1/long:2/ok/empty",
     "ArrayRelations": "True",

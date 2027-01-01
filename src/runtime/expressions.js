@@ -146,6 +146,10 @@ export function expressions(p) {
   function receiver(node,locals) {
     const hint = {chain:true,receiverNode:node};
     const target = evaluate(node,locals,undefined,hint);
+    // Namespace-qualified CLR types share a static object across all type
+    // arguments. Keep the closed receiver on this access, never on the object.
+    if (node.kind==='member' && node.typeArgs?.length && !hint.type && p.clrStaticName(target)===node.name)
+      hint.type = node.name+'<'+node.typeArgs.join(',')+'>';
     return {target,type:hint.type,conditional:hint.conditionalAccess,context:{
       receiverType:hint.boxedType ?? hint.type,
       initScope:node.receiver ? locals.initScope : undefined,

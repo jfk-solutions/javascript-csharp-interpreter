@@ -1,27 +1,43 @@
 import { Thrown, makeException } from '../../runtime/errors.js';
-import { isReference } from '../../runtime/references.js';
+import { inferOutType, isReference } from '../../runtime/references.js';
 import { spanAccess } from '../../runtime/spans.js';
 import { withArgumentTypes } from '../../runtime/host.js';
 
 const upper = '0123456789ABCDEF', lower = '0123456789abcdef';
 const limit = 1048576;
+const arrayType = Symbol.for('csharp.arrayType');
+const typedArray = Object.getPrototypeOf(Uint8Array.prototype);
+const typedLength = Object.getOwnPropertyDescriptor(typedArray,'length').get;
+const typedKind = Object.getOwnPropertyDescriptor(typedArray,Symbol.toStringTag).get;
+const byteTypes = new Set(['byte[]','Byte[]','System.Byte[]']);
+const charTypes = new Set(['char[]','Char[]','System.Char[]']);
 const fail = (name,message,param)=>{ throw new Thrown(makeException(name,message,null,param)); };
 const range = param=>fail('ArgumentOutOfRangeException','Invalid array range',param);
 const typed = fn=>withArgumentTypes((...args)=>fn([],...args),fn);
-export const byteArray = items=>Object.defineProperty(items,Symbol.for('csharp.arrayType'),{value:'byte[]'});
+export const byteArray = items=>Object.defineProperty(items,arrayType,{value:'byte[]'});
 
-function buffer(value,type,hint) {
+function buffer(value,type,hint,writing=false) {
   if (value == null) fail('ArgumentNullException','Missing buffer','value');
   const span = spanAccess(value,hint);
   if (span) {
     const expected = type === 'byte' ? /<(?:byte|(?:System\.)?Byte)>$/ : /<(?:char|(?:System\.)?Char)>$/;
     if (!expected.test(span.type)) throw new TypeError('Unexpected span type');
+    if (writing && span.type.startsWith('ReadOnlySpan<')) throw new TypeError('Read-only span');
     return {length:span.length,get:i=>span.at(i).get(),set:(i,v)=>span.at(i).set(v)};
   }
-  if (!Array.isArray(value) && !(type === 'byte' && value instanceof Uint8Array))
-    throw new TypeError('Expected an array or span');
+  // Host-provided typed arrays can shadow length or Symbol.toStringTag.
+  // Read their actual view bounds, including the offset of a subarray.
+  let length;
+  if (Array.isArray(value)) {
+    const declared = Object.getOwnPropertyDescriptor(value,arrayType)?.value;
+    if (declared !== undefined && !(type === 'byte' ? byteTypes : charTypes).has(declared))
+      throw new TypeError('Incompatible array element type');
+    length = Object.getOwnPropertyDescriptor(value,'length').value;
+  } else if (type === 'byte' && typedKind.call(value) === 'Uint8Array') {
+    length = typedLength.call(value);
+  } else throw new TypeError('Expected an array or span');
   return {
-    length:value.length,
+    length,
     get:i=>Object.getOwnPropertyDescriptor(value,i)?.value,
     set(i,v) {
       if (!Object.getOwnPropertyDescriptor(value,i)?.writable) throw new TypeError('Expected writable data');
@@ -39,14 +55,30 @@ function byte(value) {
   if (!Number.isInteger(value) || value<0 || value>255) throw new TypeError('Expected a byte');
   return value;
 }
+function bitInput(bytes,start,count) {
+  const source = buffer(bytes,'byte');
+  if (start === undefined) {
+    if (source.length < count) range('value');
+    return source;
+  }
+  if (!Number.isSafeInteger(start) || start < 0 || start >= source.length) range('startIndex');
+  if (count > source.length-start) fail('ArgumentException','Insufficient bytes for value','value');
+  return slice(source,start,count);
+}
 export function read(bytes,start,count) {
-  const source = slice(buffer(bytes,'byte'),start,count);
+  const source = bitInput(bytes,start,count);
   let value = 0;
   for (let i=count-1;i>=0;i--) value = value*256+byte(source.get(i));
   return value;
 }
+export function bitView(bytes,start,count) {
+  const source = bitInput(bytes,start,count);
+  const data = new DataView(new ArrayBuffer(count));
+  for (let i=0;i<count;i++) data.setUint8(i,byte(source.get(i)));
+  return data;
+}
 export function writeBuffer(tick,target,type,hint,items,offset=0) {
-  const dest = buffer(target,type,hint);
+  const dest = buffer(target,type,hint,true);
   if (!Number.isSafeInteger(offset) || offset < 0) range('offsetOut');
   if (items.length > dest.length-offset) return false;
   for (let i=0;i<items.length;i++) {
@@ -75,7 +107,8 @@ function chars(value) {
   return buffer(value,'char');
 }
 function decodeHex(tick,value) {
-  const input = typeof value === 'string' || /<(?:char|(?:System\.)?Char)>$/.test(spanAccess(value)?.type) ?
+  const input = typeof value === 'string' || /<(?:char|(?:System\.)?Char)>$/.test(spanAccess(value)?.type) ||
+    Array.isArray(value) && charTypes.has(Object.getOwnPropertyDescriptor(value,arrayType)?.value) ?
     chars(value) : buffer(value,'byte');
   if (input.length > limit) throw new RangeError('String limit');
   if (input.length%2) fail('FormatException','Expected an even number of hex digits');
@@ -125,8 +158,10 @@ function decode64(tick,input,attempt=false) {
 export function byteCodec(tick) {
   function attempt(target,type,hint,out,data) {
     if (!isReference(out) || out.modifier !== 'out') throw new TypeError('Expected an out argument');
+    if (out.type && !['var','int','Int32','System.Int32'].includes(out.type)) throw new TypeError('Expected out int');
+    inferOutType(out,'int');
     const success = data !== null && writeBuffer(tick,target,type,hint,data);
-    out.set(success ? data.length : 0);
+    out.set(success ? data.length : 0,'int');
     return success;
   }
   const hex = digits=>(bytes,...args)=>{

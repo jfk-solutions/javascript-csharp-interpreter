@@ -387,6 +387,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     deconstruct:clr.deconstruct,call,operator,statement:(...args)=>statement(...args)};
   p.clone = recordCloner(p,{objects,cloneStorage,withEntry,allocate,bodyValue,lifetime});
   p.scriptType = value=>objects.get(value)?.chain[0];
+  p.clrStaticName = clr.staticName;
   Object.assign(p,{imports,importPath,staticImports,methodsFor,expand,expressionTree:clr.expressionTree});
   p.argumentLevels = (fn,type,locals)=>{
     const declared = type && delegateLevels(type,locals,p);
@@ -847,6 +848,23 @@ export function createSession(unit,options,extra,perEntry=true) {
     const path = match?.expanded ?? key;
     const type = match?.type && lookupType(name,context);
     if (type) return read(staticObject(type));
+    if (match?.expanded) {
+      // An alias can name either a CLR namespace or a closed generic type.
+      // Dots in the argument list do not qualify the outer type.
+      const space = clr.namespace(path+'.');
+      if (space) return read(space);
+      const base = path.split('<',1)[0];
+      const dot = base.lastIndexOf('.');
+      if (dot>=0) {
+        const parent = clr.namespace(base.slice(0,dot+1));
+        const member = base.slice(dot+1);
+        if (parent && own(parent,member)) {
+          const ref = read(parent[member]);
+          if (path.length>base.length) ref.type = path;
+          return ref;
+        }
+      }
+    }
     const alias = path.split('.').pop();
     if (own(clr.globals,alias)) {
       const ref = read(clr.globals[alias]);

@@ -704,6 +704,61 @@ test('CLR numeric rounding, parsing, byte order and overflow', () => {
   assert.equal(format(1600.5,'n2'),'1,600.50');
 });
 
+test('Base64 and BitConverter share typed host view bounds without reading shadow accessors',t=>{
+  const bytes = new Uint8Array([99,0,0,0,0,99]);
+  const data = bytes.subarray(1,5);
+  let touched = false;
+  for (const key of ['length',Symbol.toStringTag]) Object.defineProperty(data,key,{get(){ touched=true; }});
+  const script = new CSharpInterpreter({globals:{Data:data}}).create(`
+    using System;
+    class Codec {
+      string RoundTrip() {
+        if (!Convert.TryFromBase64String("AQIDBA==",Data,out var n) || n != 4) return "";
+        var value = BitConverter.ToUInt32(Data,0);
+        if (!BitConverter.TryWriteBytes(Data, value + 1U)) return "";
+        return Convert.ToBase64String(Data);
+      }
+      bool TooLong() => Convert.TryFromBase64String("AQIDBAU=", Data, out _);
+    }`);
+  t.after(()=>script.dispose());
+  assert.equal(script.invoke('RoundTrip'),'AgIDBA==');
+  assert.equal(script.invoke('TooLong'),false);
+  assert.deepEqual([...bytes],[99,2,2,3,4,99]);
+  assert.equal(touched,false);
+});
+
+test('byte codecs reject mismatched C# element types and readonly destinations',t=>{
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Codec {
+      bool WrongArray() => Convert.TryFromBase64String("YQ==",new int[1],out int count);
+      bool WrongCount() => Convert.TryFromBase64String("YQ==",new byte[1],out long count);
+      bool WrongText() => Convert.TryToBase64Chars(new byte[1],new byte[4],out int count);
+      bool WrongBytes() => BitConverter.TryWriteBytes(new int[4],42);
+      bool ReadOnly() {
+        ReadOnlySpan<byte> dest = stackalloc byte[4];
+        return BitConverter.TryWriteBytes(dest,42);
+      }
+      string Decode() => Convert.ToHexString(Convert.FromHexString(new char[]{'0','a'}));
+    }`);
+  t.after(()=>script.dispose());
+  for (const name of ['WrongArray','WrongText','WrongBytes'])
+    assert.throws(()=>script.invoke(name),/Incompatible array element type/);
+  assert.throws(()=>script.invoke('WrongCount'),/Expected out int/);
+  assert.throws(()=>script.invoke('ReadOnly'),/Read-only span/);
+  assert.equal(script.invoke('Decode'),'0A');
+});
+
+test('BitConverter distinguishes a short span, an invalid index and insufficient array data',()=>{
+  const {BitConverter} = globals;
+  const failure = (name,param)=>error=>error.value.Name===name && error.value.ParamName===param;
+  for (const key of ['ToUInt16','ToInt32','ToSingle','ToDouble','ToUInt64']) {
+    assert.throws(()=>BitConverter[key]([0]),failure('ArgumentOutOfRangeException','value'));
+    assert.throws(()=>BitConverter[key]([0],1),failure('ArgumentOutOfRangeException','startIndex'));
+    assert.throws(()=>BitConverter[key]([0],0),failure('ArgumentException','value'));
+  }
+});
+
 test('Convert hex round trips byte arrays, slices and UTF-8 input', () => {
   const { Convert } = globals;
   const bytes = Uint8Array.from({length:256},(_,i)=>i);
