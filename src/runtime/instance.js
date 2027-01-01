@@ -496,7 +496,22 @@ export function createSession(unit,options,extra,perEntry=true) {
   p.hasExtensionOperators = extension.hasOperators;
   const compiledBody = options.diagnostics || p.hasExtensionOperators ? null : sourceBytecode(count=>{
     if ((budget.steps+=count)>maxSteps) throw new RangeError('Step limit exceeded');
-  });
+  },dispatch.field,bindHelper);
+  function bindHelper(owner,caller,key,compile) {
+    // Restrict early binding to a single nonvirtual declaration in the same
+    // class. All other calls go through ordinary lookup and overload ranking.
+    if (owner.kind!=='class' || owner.bases?.length || owner.generic?.length ||
+        p.omitCall || blocked.has(key) || dispatch.field(owner,key,caller.static)) return;
+    const group = methodsFor(owner,key,caller.static);
+    if (group?.length!==1) return;
+    const leaf = group[0];
+    if (leaf===caller || leaf.attributes?.length || leaf.constraints?.length ||
+        leaf.modifiers?.some(m=>m==='virtual' || m==='abstract' || m==='override')) return;
+    const compiled = compile(leaf);
+    if (!compiled) return;
+    return {inputs:leaf.parameters.map(p=>p.type),result:'int',
+      invoke:values=>resume(()=>withExceptionFrame(lifetime,leaf.name,()=>compiled(values)))};
+  }
   p.binaryOperator = (op,checked,a,b,left,right,scope)=>
     declaredOperator(op,checked,false,[a,b],[left,right]) ?? extension.operator(op,checked,[a,b],[left,right],scope);
   p.unaryOperator = (op,checked,value,type,scope)=>
@@ -517,11 +532,13 @@ export function createSession(unit,options,extra,perEntry=true) {
     // Selection has already checked overloads and the receiver. Bypass local
     // cells only for exact positional Int32 values, never defaults, converters
     // or references. The bytecode frame copies its inputs on every invocation.
-    const compiled = compiledBody?.(method);
+    const compiled = compiledBody?.(method,selection.owner);
     if (compiled && !context.requestReference && selection.defaults===false &&
         selection.values.length===method.parameters.length &&
         exactIntegers(selection.values,selection.sourceTypes)) {
-      return withExceptionFrame(lifetime,method.name,()=>compiled(selection.values));
+      if (!compiled.fields) return withExceptionFrame(lifetime,method.name,()=>compiled(selection.values));
+      const cells = directFields(compiled.fields,receiver,selection.owner);
+      if (cells) return withExceptionFrame(lifetime,method.name,()=>compiled(selection.values,cells));
     }
     const frame = scope(null,receiver);
     if (context.requestReference || method.refReturn && !method.readonlyReturn && context.receiverNode) {
@@ -538,6 +555,19 @@ export function createSession(unit,options,extra,perEntry=true) {
     currentMethod = method.name;
     try { return withExceptionFrame(lifetime,method.name,()=>bodyValue(method.body,frame,context)); }
     finally { currentMethod = previous; }
+  }
+  function directFields(fields,receiver,owner) {
+    const info = objects.get(receiver);
+    if (!info || info.static || info.initializing || info.nonVirtual || info.chain[0]!==owner) return;
+    const cells = [];
+    for (const field of fields) {
+      const cell = info.fields.get(field);
+      if (!cell?.direct || !cell.set) return;
+      const n = cell.get();
+      if (typeof n!=='number' || !Object.is(n,n|0)) return;
+      cells.push(cell);
+    }
+    return cells;
   }
   function exactIntegers(values,types) {
     for (let i=0;i<values.length;i++) {

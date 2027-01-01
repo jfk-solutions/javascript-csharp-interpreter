@@ -10,9 +10,11 @@ const ids = Object.freeze({
   And:17, Or:18, Xor:19, Shl:20, Shr:21, Shr_Un:22
 });
 
-export function lowerInt32(program,costs,arity,locals,charge) {
+export function lowerInt32(program,costs,arity,locals,charge,fieldCount=0) {
+  const firstField = arity-fieldCount;
   const initial = Array(arity+locals).fill(0);
   const literals = new Map(), offsets = [], code = [], stack = [];
+  const calls = [];
   for (const {op,arg} of program) {
     if (op==='Ldc_I4' && !literals.has(arg)) literals.set(arg,initial.push(arg)-1);
   }
@@ -24,6 +26,15 @@ export function lowerInt32(program,costs,arity,locals,charge) {
     if (op==='Ldarg') { stack.push(arg); continue; }
     if (op==='Ldloc') { stack.push(arity+arg); continue; }
     if (op==='Ldc_I4') { stack.push(literals.get(arg)); continue; }
+    if (op==='Call') {
+      const inputs = stack.splice(stack.length-arg.inputs.length);
+      const dest = initial.length+stack.length;
+      const left = calls.push({inputs,invoke:arg.invoke})-1;
+      code.push({id:24,left,right:0,dest,cost:pending});
+      stack.push(dest);
+      pending = 0;
+      continue;
+    }
     const id = ids[op];
     if (id===undefined) return;
     const jump = id>=3 && id<=9;
@@ -39,16 +50,18 @@ export function lowerInt32(program,costs,arity,locals,charge) {
       if (jump) dest = arg;
       if (id===1) dest = op==='Stloc' ? arity+arg : arg;
     }
-    code.push({id,left,right,dest,cost:pending});
+    const storeField = op==='Starg' && arg>=firstField;
+    code.push({id:storeField ? 23 : id,left,right,dest,cost:pending});
     pending = 0;
   }
   for (const ins of code) {
     if (ins.id>=3 && ins.id<=9) ins.dest = offsets[ins.dest];
   }
 
-  return function run(args) {
+  return function run(args,cells) {
     const r = initial.slice();
-    for (let i=0;i<arity;i++) r[i] = args[i];
+    for (let i=0;i<firstField;i++) r[i] = args[i];
+    for (let i=0;i<fieldCount;i++) r[firstField+i] = cells[i].get();
     let pc = 0;
     for (;;) {
       const {id,left,right,dest,cost} = code[pc++];
@@ -78,6 +91,15 @@ export function lowerInt32(program,costs,arity,locals,charge) {
         case 20: r[dest]=a<<b; break;
         case 21: r[dest]=a>>b; break;
         case 22: r[dest]=(a>>>b)|0; break;
+        // Publish immediately. A later fault must not roll back earlier writes.
+        case 23: cells[dest-firstField].set(a,'int'); r[dest]=a; break;
+        case 24: {
+          const call = calls[left];
+          const values = [];
+          for (const slot of call.inputs) values.push(r[slot]);
+          r[dest] = call.invoke(values);
+          break;
+        }
       }
     }
   };

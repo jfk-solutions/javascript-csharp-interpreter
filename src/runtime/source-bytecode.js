@@ -10,34 +10,41 @@ const arithmetic = new Map(Object.entries({
 const jumpFalse = new Map(Object.entries({
   '<':'Bge','<=':'Bgt','>':'Ble','>=':'Blt','==':'Bne_Un','!=':'Beq'
 }));
+const jumpTrue = new Map(Object.entries({
+  '<':'Blt','<=':'Ble','>':'Bgt','>=':'Bge','==':'Beq','!=':'Bne_Un'
+}));
 const unsupported = Symbol('unsupported source');
 const skip = ()=>{ throw unsupported; };
 const integer = n=>typeof n==='number' && n===(n|0);
 const warmup = 24;
+function eligible(method) {
+  return method.result==='int' && method.body && !method.refReturn &&
+    !method.body.async && !method.body.cooperative && !method.body.iterator &&
+    !method.generic?.length && method.parameters.length<=16 &&
+    method.parameters.every(p=>p.type==='int' && !p.modifier && !p.readonly);
+}
 
-export function sourceBytecode(charge) {
+export function sourceBytecode(charge,fieldFor,bindHelper) {
   const cache = new WeakMap();
-  return function lookup(method) {
+  return function lookup(method,owner) {
     const state = cache.get(method);
     if (state === undefined) {
-      cache.set(method,method.result==='int' && method.body && !method.refReturn &&
-        !method.body.async && !method.body.cooperative && !method.body.iterator &&
-        !method.generic?.length && method.parameters.length<=16 &&
-        method.parameters.every(p=>p.type==='int' && !p.modifier && !p.readonly)
-        ? {calls:1} : null);
+      cache.set(method,eligible(method) ? {calls:1} : null);
       return;
     }
     if (!state) return;
     if (state.run) return state.run;
     if (++state.calls<warmup) return;
-    state.run = compileIntMethod(method,charge);
+    state.run = compileIntMethod(method,charge,owner,fieldFor,bindHelper);
     if (!state.run) cache.set(method,null);
     return state.run;
   };
 }
 
-function compileIntMethod(method,charge) {
+function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
   const slots = new Map(), locals = [], code = [], costs = [];
+  const fields = new Map();
+  const helpers = new Map();
   let pending = 0, remaining = 256;
   function visit() {
     if (--remaining<0) skip();
@@ -52,11 +59,44 @@ function compileIntMethod(method,charge) {
   }
   function resolve(node) {
     if (node.kind!=='name' || node.global || node.receiver || node.aliasRoot || node.typeArgs?.length) skip();
-    return slots.get(node.name) ?? skip();
+    const local = slots.get(node.name);
+    if (local) return local;
+    if (!owner || method.static || !fieldFor) skip();
+    const existing = fields.get(node.name);
+    if (existing) return existing;
+    const field = fieldFor(owner,node.name,false);
+    if (!field || field.type!=='int' || field.event || field.refReturn || field.bufferSize ||
+        field.readonly || field.initOnly || field.parameters || field.get || field.set ||
+        field.property && !field.auto || fields.size>=16 ||
+        field.modifiers?.some(m=>m==='virtual' || m==='override' || m==='abstract')) skip();
+    const slot = {field,load:'Ldarg',store:'Starg',index:method.parameters.length+fields.size};
+    fields.set(node.name,slot);
+    return slot;
   }
   function expression(node) {
     visit();
     switch (node.kind) {
+      case 'call': {
+        const callee = node.callee;
+        if (!bindHelper || !owner || callee.kind!=='name' || callee.receiver || callee.global ||
+            callee.aliasRoot || callee.typeArgs?.length || node.types?.length || slots.has(callee.name) ||
+            node.args.length>16 || node.args.some(a=>a.argName || a.modifier)) skip();
+        visit(); // callee lookup
+        let target = helpers.get(callee.name);
+        if (!target) {
+          if (helpers.size>=4) skip();
+          target = bindHelper(owner,method,callee.name,leaf=>{
+            // Leaf plans cannot access a receiver or call other methods.
+            if (eligible(leaf)) return compileIntMethod(leaf,charge);
+          });
+          if (!target) skip();
+          helpers.set(callee.name,target);
+        }
+        if (target.inputs.length!==node.args.length) skip();
+        for (const arg of node.args) expression(arg);
+        emit('Call',target);
+        break;
+      }
       case 'name': {
         const slot = resolve(node);
         emit(slot.load,slot.index);
@@ -82,13 +122,36 @@ function compileIntMethod(method,charge) {
       default: skip();
     }
   }
-  function condition(test) {
-    if (test?.kind!=='binary') skip();
-    const jump = jumpFalse.get(test.op) ?? skip();
+  function patch(branches) {
+    for (const branch of branches) branch.arg = code.length;
+  }
+  // Branch on the requested truth value and fall through on its opposite.
+  // Every exit has an empty stack, including short-circuit paths.
+  function condition(test,when=false,branches=[]) {
+    if (!test) skip();
     visit();
-    expression(test.left);
-    expression(test.right);
-    return emit(jump);
+    if (test.kind==='literal' && typeof test.value==='boolean') {
+      // Even a fall-through literal consumes a source tick, which must not
+      // be charged on a path that skips this operand.
+      if (test.value===when) branches.push(emit('Br'));
+      else emit('Nop');
+    } else if (test.kind==='unary' && test.op==='!' && !test.postfix) {
+      condition(test.arg,!when,branches);
+    } else if (test.kind==='binary') {
+      if (test.op==='&&' || test.op==='||') {
+        const stop = test.op==='||';
+        const short = stop===when ? branches : [];
+        condition(test.left,stop,short);
+        condition(test.right,when,branches);
+        if (short!==branches) patch(short);
+      } else {
+        const jump = (when ? jumpTrue : jumpFalse).get(test.op) ?? skip();
+        expression(test.left);
+        expression(test.right);
+        branches.push(emit(jump));
+      }
+    } else skip();
+    return branches;
   }
   function assignment(expr) {
     visit();
@@ -149,7 +212,7 @@ function compileIntMethod(method,charge) {
         const yes = statement(node.yes);
         const end = node.no && !yes ? emit('Br') : null;
         if (pending) emit('Nop');
-        other.arg = code.length;
+        patch(other);
         const no = node.no && statement(node.no);
         if (pending) emit('Nop');
         if (end) end.arg = code.length;
@@ -165,7 +228,7 @@ function compileIntMethod(method,charge) {
           for (const update of node.update ?? []) assignment(update);
           emit('Br',head);
         }
-        exit.arg = code.length;
+        patch(exit);
         if (node.init) slots.delete(node.init.name);
         return false;
       }
@@ -180,11 +243,16 @@ function compileIntMethod(method,charge) {
       return 'int';
     });
     if (!statement(method.body)) return;
+    // Hidden argument slots are direct cells on the current receiver. Cache
+    // only their declarations, never a receiver or its current contents.
+    for (const _ of fields) parameters.push('int');
     // Verification is bounded by the source node cap and the small stack cap.
     // Charge source nodes at their first executed instruction, in evaluation
     // order, so a divide fault or a skipped branch keeps its original budget.
     const program = verify(code,parameters,locals,'int',()=>{},()=>false,64);
-    return lowerInt32(program,costs,parameters.length,locals.length,charge);
+    const run = lowerInt32(program,costs,parameters.length,locals.length,charge,fields.size);
+    if (run && fields.size) run.fields = Array.from(fields.values(),s=>s.field);
+    return run;
   } catch (error) {
     if (error!==unsupported && error.value?.Name!=='InvalidProgramException') throw error;
   }
