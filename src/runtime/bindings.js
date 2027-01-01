@@ -280,6 +280,38 @@ function argumentType(value,declared,scriptType,isType,owner) {
   if (registered?.includes('<')) return bindingType(registered);
 }
 
+// A ref or out argument names the storage type. Dynamic storage is object,
+// never a wildcard. Keep var reserved for script-side out inference.
+function referenceName(name,isType,owner) {
+  const expanded = isType.expand?.(name,owner) ?? name.replace(/^global::/,'');
+  return nullableSyntax(expanded).replace(/(^|[<,(])dynamic(?=$|[>,?[\]])/g,'$1object');
+}
+
+const clrRefNames = new Map([
+  ['System',new Set([...valueTypes,'Action','Func','Predicate','Comparison','Converter','EventHandler',
+    'Exception','Type','Array','Delegate','Tuple','IComparable','IEquatable','Span','ReadOnlySpan'])],
+  ['System.Collections.Generic',new Set(['List','IList','ICollection','IEnumerable','IEnumerator',
+    'IReadOnlyList','IReadOnlyCollection','Dictionary','IDictionary','IReadOnlyDictionary','HashSet',
+    'ISet','IReadOnlySet','KeyValuePair','Queue','Stack','Comparer','EqualityComparer','IComparer','IEqualityComparer'])],
+  ['System.Threading.Tasks',new Set(['Task','ValueTask'])]
+]);
+
+// Value dispatch can use simple CLR names as a fallback. With references
+// that would allow e.g. Vendor.Int32 to bind to writable System.Int32 storage.
+// Preserve unknown qualifiers even for array and constructed types.
+function referenceIdentity(name,isType,owner,cls = declaration(name,isType,owner)) {
+  const type = identity(name,isType,owner,cls);
+  if (cls || !name.includes('.') || name.startsWith('(')) return type;
+  const raw = name.replace(/(?:\[,*\])+\??$/,'');
+  const outer = raw.split('<',1)[0];
+  const key = outer.replace(/\?$/,'');
+  const dot = key.lastIndexOf('.');
+  if (dot<0 || canonical(key)!==key || raw!==name && declaration(raw,isType,owner) ||
+      clrRefNames.get(key.slice(0,dot))?.has(key.slice(dot+1)))
+    return type;
+  return key + type.slice(simple(key).length);
+}
+
 // Explicit lambda parameters and explicit return types require identity,
 // unlike the implicit conversions permitted for values returned by the body.
 function lambdaRank(lambda,signature,isType,owner,locals,targetOwner) {
@@ -468,7 +500,9 @@ export function candidate(method,args,names,isType,scriptType,owner) {
     let target = nullableSyntax(param.type);
     const byRef = isReference(value);
     const dynamicType = !byRef && hint?.type === 'dynamic' && !scriptType?.(value) && boxedType(hint.boxedType);
-    const declared = dynamicType || nullableSyntax(hint?.type ?? (byRef ? value.type : undefined));
+    const raw = hint?.type ?? (byRef ? value.type : undefined);
+    const declared = byRef && raw ? referenceName(raw,isType,hint?.typeOwner) : dynamicType || nullableSyntax(raw);
+    if (byRef) target = referenceName(param.type,isType,owner);
     const nullableSource = !!declared?.endsWith('?') && valueType(declared,isType);
     const mode = hint?.modifier ?? (byRef ? value.modifier : undefined);
     const readOnly = param.modifier === 'in' || param.readonly;
@@ -487,9 +521,11 @@ export function candidate(method,args,names,isType,scriptType,owner) {
         target = elementType(target,isType,owner);
       }
     }
-    const source = argumentType(value,declared,scriptType,isType,hint?.typeOwner);
+    const source = byRef && declared && declared!=='var'
+      ? referenceIdentity(declared,isType,hint?.typeOwner)
+      : argumentType(value,declared,scriptType,isType,hint?.typeOwner);
     const definition = declaration(target,isType,owner);
-    const type = identity(target,isType,owner,definition);
+    const type = byRef ? referenceIdentity(target,isType,owner,definition) : identity(target,isType,owner,definition);
     const nullableTarget = target.endsWith('?') && valueType(target,isType);
     if (byRef && source && (source !== type || nullableSource !== nullableTarget)) return;
     const signature = !byRef && hint?.lambda && delegateSignature(target,isType.lookupType,owner);

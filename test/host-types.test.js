@@ -121,6 +121,61 @@ test('untyped host scalars remain valid for compatible host reference cells',()=
   assert.throws(()=>createReference('char','xy'),/Expected a value/);
 });
 
+test('host ref and out arguments preserve signed and unsigned 64-bit C# values',t=>{
+  const script = new CSharpInterpreter().create(`
+    using System;
+    class Probe {
+      void Limits(out long min, out long max, out ulong top) {
+        min = long.MinValue;
+        max = long.MaxValue;
+        top = ulong.MaxValue;
+      }
+      bool Step(ref long signed, ref ulong unsigned) {
+        if (signed != long.MinValue || unsigned != ulong.MaxValue) return false;
+        signed++;
+        unsigned--;
+        return true;
+      }
+      void Small(ref ulong n) { n = unchecked(n + 2UL); }
+      void Fill(ref long? n) { n ??= long.MaxValue; }
+    }`,'Probe');
+  t.after(()=>script.dispose());
+  const min = createReference('long'), max = createReference('System.Int64'), top = createReference('ulong');
+  script.invoke('Limits',min,max,top);
+  assert.equal(min.get(),-9223372036854775808n);
+  assert.equal(max.get(),9223372036854775807n);
+  assert.equal(top.get(),18446744073709551615n);
+  const signed = createReference('Int64',min.get()), unsigned = createReference('System.UInt64',top.get());
+  assert.equal(script.invoke('Step',signed,unsigned),true);
+  assert.equal(signed.get(),-9223372036854775807n);
+  assert.equal(unsigned.get(),18446744073709551614n);
+  script.invoke('Small',unsigned);
+  assert.equal(unsigned.get(),0);
+  const optional = createReference('long?',null);
+  script.invoke('Fill',optional);
+  assert.equal(optional.get(),max.get());
+  assert.throws(()=>script.invoke('Small',signed),/wrong argument/);
+});
+
+test('wide host reference cells reject rounded, out-of-range and coercive values without changing state',()=>{
+  const signed = createReference('long',1n);
+  const unsigned = createReference('ulong',9007199254740993n);
+  assert.equal(signed.get(),1);
+  assert.equal(unsigned.get(),9007199254740993n);
+  for (const [ref,min,max] of [[signed,-(1n<<63n),1n<<63n],[unsigned,0n,1n<<64n]]) {
+    const saved = ref.get();
+    for (const value of [min-1n,max,2**53,-(2**53)]) assert.throws(()=>ref.set(value),RangeError);
+    for (const value of [null,undefined,1.5,NaN,true,'17',signed,{valueOf(){assert.fail('coercion');}}])
+      assert.throws(()=>ref.set(value),TypeError);
+    assert.equal(ref.get(),saved);
+  }
+  const nullable = createReference('System.Nullable<System.UInt64>',null);
+  nullable.set(5n);
+  assert.equal(nullable.get(),5);
+  assert.throws(()=>nullable.set(-1n),RangeError);
+  assert.throws(()=>createReference('int',5n),TypeError);
+});
+
 test('decimal host wrappers preserve precision through mixed operands and write-through updates', t=>{
   const box = {}, writes = [];
   let amount = createDecimal('9007199254740993.125');

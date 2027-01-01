@@ -2,6 +2,72 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter, createReference, isReference } from '../src/index.js';
 
+test('invokeWhere checks ref and out storage identity after filtering overloads',t=>{
+  const script = new CSharpInterpreter().create(`
+    using I = System.Int32;
+    class Sample {
+      int calls;
+      public string Take(out I n) { calls++; n = 2; return "int"; }
+      public string Take(out string n) { calls++; n = "ok"; return "string"; }
+      public string Next(ref int n) { calls++; n++; return "int"; }
+      public string Next(ref object n) { calls++; n = "changed"; return "object"; }
+      public void Dynamic(out dynamic n) { n = "ok"; }
+      public void Optional(out System.Nullable<int> n) { n = 7; }
+      public void OptionalAlias(out I? n) { n = null; }
+      public int Count() => calls;
+    }`,'Sample');
+  t.after(()=>script.dispose());
+  const run = (name,cell)=>script.invokeWhere(name,()=>true,cell);
+  for (const type of ['Other.Int32','Other.String','dynamic','int?','Unknown']) {
+    const cell = createReference(type);
+    assert.throws(()=>run('Take',cell),/wrong argument/i);
+    assert.throws(()=>cell.get(),/Unassigned/);
+  }
+  assert.throws(()=>script.invokeWhere('Take',m=>m.parameters[0].type==='string',createReference('int')),/wrong argument/i);
+  assert.equal(script.invoke('Count'),0);
+  const number = createReference('System.Int32');
+  assert.equal(run('Take',number),'int');
+  assert.equal(number.get(),2);
+  assert.equal(run('Take',createReference('System.String')),'string');
+  const input = createReference('dynamic',1);
+  assert.equal(run('Next',input),'object');
+  assert.equal(input.get(),'changed');
+  const output = createReference('object');
+  run('Dynamic',output);
+  assert.equal(output.get(),'ok');
+  const optional = createReference('int?');
+  run('Optional',optional);
+  assert.equal(optional.get(),7);
+  const alias = createReference('System.Nullable<System.Int32>');
+  run('OptionalAlias',alias);
+  assert.equal(alias.get(),null);
+});
+
+test('by-reference signatures retain script aliases and qualified opaque type names',async t=>{
+  const script = await new CSharpInterpreter().createAsync(`
+    using Item = Left.Record;
+    using System.Collections.Generic;
+    namespace Left { class Record {} }
+    namespace Right { class Record {} }
+    class Sample {
+      public int Read(out Item item) { item = null; return 1; }
+      public int Read(out Right.Record item) { item = null; return 2; }
+      public void Items(out List<int> items) { items = null; }
+      public void Numbers(out int[] values) { values = null; }
+      public void Opaque(out Vendor.Token item) { item = null; }
+    }`,'Sample');
+  t.after(()=>script.dispose());
+  const run = (name,type)=>script.invokeWhere(name,()=>true,createReference(type));
+  assert.equal(run('Read','Left.Record'),1);
+  assert.equal(run('Read','Right.Record'),2);
+  run('Items','System.Collections.Generic.List<System.Int32>');
+  run('Numbers','System.Int32[]');
+  run('Opaque','Vendor.Token');
+  for (const [name,type] of [['Read','Missing.Record'],['Items','Other.List<int>'],
+    ['Numbers','Other.Int32[]'],['Opaque','Other.Token'],['Opaque','Token']])
+    assert.throws(()=>run(name,type),/wrong argument/i);
+});
+
 test('ref struct copies duplicate bindings without copying or reading the referenced data',()=>{
   const instance = new CSharpInterpreter().create(`
     ref struct Slot {

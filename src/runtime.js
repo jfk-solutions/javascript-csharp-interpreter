@@ -68,7 +68,7 @@ function callback(provider,name,legacy) {
 
 export class CSharpInterpreter {
   constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
-    hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
+    hostTypes, hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
     virtualPing, virtualTcpListeners,
     diagnostics = false, scriptAssembly, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives, virtualProcesses, virtualTcp,
     providers = {}, virtualWorkingDirectory, virtualPathAliases, virtualWritable = false, virtualHttpListener, virtualCertificate } = {}) {
@@ -140,7 +140,8 @@ export class CSharpInterpreter {
     this.onMeasurement = onMeasurement;
     this.diagnostics = diagnostics === true;
     this.hostScalarTypes = hostScalarTypes;
-    this.hostTypes = hostTypes;
+    this.checkHostReferences = hostTypes !== undefined;
+    this.hostTypes = hostTypes ?? new WeakMap();
     this.hostConversions = hostConversions;
     this.onError = onError;
     if (sleep !== undefined && typeof sleep !== 'function') throw new TypeError('Expected a sleep callback');

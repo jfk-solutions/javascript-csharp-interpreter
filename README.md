@@ -507,6 +507,8 @@ try {
 
 Calling `createReference(type, initialValue)` supplies a `ref` argument. Omitting the initial value supplies an `out` argument. To populate an array, pass a flat, row-major iterable as the third argument to `createRectangularArray`.
 
+Use the same cells with `invokeWhere` and `invokeOnWhere`. When `hostTypes` is configured, register host wrappers for their declared reference type before use. The [typed output example](site/guides/host.md#approve-a-typed-output-parameter) demonstrates overload filtering and object identity. Use `bigint` for `long` or `ulong` values outside the safe JavaScript integer range.
+
 ### Pass decimal values without losing digits
 
 Use text for exact inputs. The interpreter represents C# `decimal` with a 96-bit magnitude, a sign and a scale from 0 to 28. Returned values are immutable objects. Use `decimalText` or `.toString()` to preserve trailing zeros.

@@ -174,6 +174,45 @@ try {
 }
 ```
 
+## Approve a typed output parameter
+
+Pass a fresh `createReference(type)` for each output. The predicate selects the declarations the host allows. Overload resolution then checks the reference type and modifier. Reading an unassigned output throws.
+
+```js
+import { CSharpInterpreter, createReference }
+  from '@jfk-solutions/javascript-csharp-interpreter';
+
+const id = { value: 42 };
+const engine = new CSharpInterpreter({
+  globals: { CurrentId: id },
+  hostTypes: new WeakMap([[id, ['DeviceId']]])
+});
+const script = await engine.createAsync(`
+  public class Lookup {
+    public bool Find(string key, out DeviceId result) {
+      result = CurrentId;
+      return key == "meter";
+    }
+    public bool Find(string key) => false;
+  }`, 'Lookup');
+try {
+  const result = createReference('DeviceId');
+  const allow = (method, owner) => owner === 'Lookup' &&
+    method.modifiers.includes('public') && method.parameters.length === 2 &&
+    method.parameters[0].type === 'string' &&
+    method.parameters[1].modifier === 'out' &&
+    method.parameters[1].type === 'DeviceId';
+  const found = await script.invokeWhere('Find', allow, 'meter', result);
+  console.log(found, result.get() === id); // true true
+} finally {
+  script.dispose();
+}
+```
+
+In TypeScript, use `createReference<typeof id>('DeviceId')` to type the result. For a `ref DeviceId` parameter, pass `createReference('DeviceId', id)`. An explicit initial `null` also selects `ref`. The same arguments work with `invokeOnWhere(receiver, name, allow, ...args)`.
+
+When you supply `hostTypes`, register each wrapper under the declared type or interface before passing it in or writing it back. The interpreter checks the value at the session boundary. Without this option, opaque application references retain their previous behavior. For exact 64-bit values outside JavaScript’s safe integer range, use `bigint`.
+
 ## Keep the host boundary small
 
 Every object a host method returns can expose more operations. Validate inputs and writes, return only the fields the script needs, and avoid handing out native constructors or raw application objects. For file or network operations, see [Providers](../providers/).

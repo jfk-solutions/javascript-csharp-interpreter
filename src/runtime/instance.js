@@ -1,7 +1,8 @@
 import { names } from './names.js';
+import {checkedHostArguments} from './references.js';
 import {hostOperands} from './host-operands.js';
 import {withExceptionFrame,captureExceptionFrames,matchesException} from './errors.js';
-import { canonical,generics } from './generics.js';
+import { canonical,generics,nullableSyntax } from './generics.js';
 import { hostBindings,hostCall } from './host.js';
 import { cooperativeCalls } from './cooperative.js';
 import { boxedAt, markBox } from './boxing.js';
@@ -236,6 +237,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   isType.hostTypes = hostTypes;
   isType.hostConversions = options.hostConversions;
   isType.lookupType = lookupType;
+  isType.expand = expand;
   isType.tick = tick;
   const userConversion = isType.userConversion = scriptConversions(unit.classes,objects,lookupType,isType,
     (owner,method,value,sourceType)=>{
@@ -1115,6 +1117,10 @@ export function createSession(unit,options,extra,perEntry=true) {
     clr.dispose();
     host.dispose();
   }
+  function referenceMatches(value,type) {
+    const declared = nullableSyntax(type);
+    return isType(value,declared,declared);
+  }
   // Never reuse a cached unfiltered method group or evaluate a property
   // getter while selecting candidates for an external callback.
   function approvedCall(receiver,name,allow,args,publicInstanceOnly) {
@@ -1134,6 +1140,7 @@ export function createSession(unit,options,extra,perEntry=true) {
           allow(method,owner)===true);
         if (!allowed.length) throw new Error('No approved overload: '+name);
         if (disposed) throw new Error('Instance disposed');
+        if (options.checkHostReferences) checkedHostArguments(args,referenceMatches,lifetime.signal);
         return invoke(isStatic ? staticObject(type) : receiver,allowed,args,undefined,undefined,type);
       }
     }
@@ -1176,6 +1183,7 @@ export function createSession(unit,options,extra,perEntry=true) {
         if (disposed) throw new Error('Instance disposed');
         const fn = scriptMember(info,name)?.get();
         if (!callbacks.has(fn)) throw new Error('Unknown method: ' + name);
+        if (options.checkHostReferences) checkedHostArguments(args,referenceMatches,lifetime.signal);
         return fn(...args);
       })
     };

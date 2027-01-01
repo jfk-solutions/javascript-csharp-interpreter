@@ -14,6 +14,25 @@ export function isReference(value) {
   return references.has(value);
 }
 
+// Host cells outlive a session. Bind checks only to the argument passed to
+// this call, so reusing a cell never retains an earlier session's grants.
+export function checkedHostArguments(args,isType,signal) {
+  for (let i=0;i<args.length;i++) {
+    const cell = args[i];
+    if (!isReference(cell)) continue;
+    const {type,modifier} = cell;
+    function check(value) {
+      // The public cell already checks scalar ranges and nullability.
+      // Script instances and opaque wrappers additionally need identity.
+      if (value!==null && !isType(value,type)) throw new TypeError('Expected a value of type '+type);
+      return value;
+    }
+    if (modifier!=='out') check(cell.get());
+    args[i] = referenceArgument(type,modifier,()=>check(cell.get()),
+      (value,...hints)=>cell.set(check(value),...hints),signal,cell);
+  }
+}
+
 export function referenceArgument(type, modifier, read, write, signal, location) {
   let assigned = modifier !== 'out';
   function check() {
