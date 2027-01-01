@@ -58,5 +58,8 @@
   },
   "overrides": {
     "dompurify": "^3.4.19"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.1"
   }
 }

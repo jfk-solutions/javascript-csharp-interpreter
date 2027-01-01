@@ -20,5 +20,5 @@ export default defineConfig({
   root: 'site',
   base: './',
   worker: { format: 'es' },
-  build: { outDir: '../dist', emptyOutDir: true, rolldownOptions:{input} },
+  build: { outDir: '../dist', emptyOutDir: true, license:{fileName:'licenses.md'}, rolldownOptions:{input} },
 });

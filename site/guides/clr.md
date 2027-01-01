@@ -19,6 +19,10 @@ For example, a script that builds a `List<int>` and calls `.Where(...)` needs bo
 
 For binary data, `System.Buffers.ArrayPool<T>` rents arrays from a session-local pool. Use `System.Buffers.Binary.BinaryPrimitives` to read and write either byte order and `System.Numerics.BitOperations` to count or rotate bits. The **Binary packets** example in the [playground](../../#playground) uses all three without external access.
 
+## SHA-2 hashes
+
+The **SHA-2** example in the [playground](../../#playground) compares a byte array with a stream. Importing `System.Security.Cryptography` loads a separate JavaScript module backed by `@noble/hashes`. It supports SHA-256, SHA-384 and SHA-512. Use `HashData` for one input or `Create()` and `ComputeHash` for repeated calls. Each stream read starts at the current position. Hashing does not grant filesystem access.
+
 ## Host access
 
 `System.IO` supports in-memory streams. File paths and ZIP archives use a virtual file tree. Network clients, process operations and certificate data depend on explicit host configuration. A `using` directive alone grants no access to the machine. See [providers](../providers/) to configure access for a deployment.

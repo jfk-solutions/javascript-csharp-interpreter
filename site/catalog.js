@@ -360,6 +360,13 @@ export const catalog = [
     types:[type('SslPolicyErrors','None RemoteCertificateNotAvailable RemoteCertificateNameMismatch RemoteCertificateChainErrors')],
   },
   {
+    name:'System.Security.Cryptography',
+    description:'Hash in-memory bytes and readable virtual streams. The optional module uses @noble/hashes. Key generation and signing are unavailable.',
+    types:['SHA256','SHA384','SHA512'].map(name=>type(name,
+      'Create HashData TryHashData HashSizeInBits HashSizeInBytes ComputeHash Hash HashSize Clear Dispose',
+      'HashData reads from the current stream position or a byte buffer. ComputeHash also accepts an offset and count.')),
+  },
+  {
     name:'System.Security.Cryptography.X509Certificates',
     description:'Read synthetic fixtures from a virtualCertificate callback. No certificate store, trust validation or key processing is available.',
     types:[

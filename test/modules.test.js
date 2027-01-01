@@ -4,6 +4,18 @@ import { parse } from '../src/parser.js';
 import { loadNamespaces } from '../src/clr/index.js';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('SHA-2 and X509 select independent modules, including qualified static access',async()=>{
+  async function selected(text) { return (await loadNamespaces(parse(text))).map(([name])=>name); }
+  assert.deepEqual(await selected('class A { string Name => "SHA256"; }'),[]);
+  assert.deepEqual(await selected('using System.Security.Cryptography.X509Certificates; class A {}'),
+    ['System.Security.Cryptography.X509Certificates']);
+  const source='class A { int Bits() => System.Security.Cryptography.SHA256.HashSizeInBits; }';
+  assert.deepEqual(await selected(source),['System.Security.Cryptography']);
+  const app = await new CSharpInterpreter().createAsync(source);
+  try { assert.equal(app.invoke('Bits'),256); }
+  finally { app.dispose(); }
+});
+
 test('SslProtocols flags load by using or qualified name without a transport',async()=>{
   const app = await new CSharpInterpreter().createAsync(`
     using System.Security.Authentication;

@@ -1,6 +1,8 @@
 # JavaScript C# Interpreter
 
-Run C# scripts in a browser, a Web Worker or Node.js. The interpreter starts with a syntax tree and compiles frequently called integer methods to verified bytecode when eligible. Both paths run in JavaScript. It needs no .NET installation and has no runtime dependencies. The host supplies application objects and decides which methods to call.
+Run C# scripts in a browser, a Web Worker or Node.js. The interpreter starts with a syntax tree and compiles frequently called integer methods to verified bytecode when eligible. Both paths run in JavaScript without a .NET installation. The host supplies application objects and decides which methods to call.
+
+Run `npm ci` in a fresh checkout. The optional SHA-2 module imports `@noble/hashes/sha2.js`. For browser deployments, use an ESM bundler or provide a browser import map for that package. The core interpreter and parser do not load it.
 
 [Project homepage](https://jfk-solutions.github.io/javascript-csharp-interpreter/) · [Developer guides](https://jfk-solutions.github.io/javascript-csharp-interpreter/docs/getting-started/) · [Bundle sizes](https://jfk-solutions.github.io/javascript-csharp-interpreter/#size) · [TypeScript declarations](src/index.d.ts) · [Examples and tests](test)
 
@@ -793,6 +795,8 @@ try { console.log(app.invoke('Run')) } finally { app.dispose() } // 49
 Each connection gets its own byte queue. The host receives a fresh copy on every write and may return more bytes. A read consumes up to the requested count and immediately returns zero for an empty queue. `ReadByte()` returns `-1` when empty. Timeout settings are stored for inspection. `BeginConnect` completes synchronously. A session permits 128 active clients and 1 MiB of queued bytes in total, with at most 4,096 pending chunks per client. Closing a stream also closes its client.
 
 ### Synthetic certificate fixtures
+
+`System.Security.Cryptography` provides `SHA256`, `SHA384` and `SHA512` through the JavaScript package `@noble/hashes`. Use `HashData` with byte data or a mounted stream, `TryHashData` with byte data and a destination, or `Create().ComputeHash(...)` for a byte range. Stream hashing reads from the current position through the end and leaves the stream open. This module does not provide key generation, signing or certificate verification.
 
 `System.Security.Cryptography.X509Certificates` accepts explicit test fixtures through `virtualCertificate`. Use synthetic data only. The script can read all returned metadata and any export bytes you supply. The callback receives the script's path, test password and numeric storage flags. Treat the path as an opaque fixture name. Return `null` to reject a lookup.
 

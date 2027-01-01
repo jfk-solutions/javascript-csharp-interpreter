@@ -55,6 +55,22 @@ function byte(value) {
   if (!Number.isInteger(value) || value<0 || value>255) throw new TypeError('Expected a byte');
   return value;
 }
+// Take an owned copy before handing bytes to an external codec. Apply the
+// same view bounds and element checks used by BitConverter and Convert.
+export function copyBytes(tick,value,offset=0,count) {
+  const input = buffer(value,'byte');
+  if (!Number.isSafeInteger(offset) || offset<0) range('offset');
+  if (count===undefined) count = input.length-offset;
+  if (!Number.isSafeInteger(count) || count<0 || offset>input.length-count)
+    fail('ArgumentException','Range exceeds the byte array.');
+  if (count>limit) throw new RangeError('Byte buffer limit');
+  const result = new Uint8Array(count);
+  for (let i=0;i<count;i++) {
+    tick();
+    result[i] = byte(input.get(offset+i));
+  }
+  return result;
+}
 function bitInput(bytes,start,count) {
   const source = buffer(bytes,'byte');
   if (start === undefined) {
@@ -76,6 +92,9 @@ export function bitView(bytes,start,count) {
   const data = new DataView(new ArrayBuffer(count));
   for (let i=0;i<count;i++) data.setUint8(i,byte(source.get(i)));
   return data;
+}
+export function byteDestinationLength(target) {
+  return buffer(target,'byte',undefined,true).length;
 }
 export function writeBuffer(tick,target,type,hint,items,offset=0) {
   const dest = buffer(target,type,hint,true);

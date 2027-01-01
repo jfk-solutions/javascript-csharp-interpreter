@@ -732,6 +732,25 @@ finally
 {
     pool.Return(buffer, clearArray: true);
 }`
+  },
+  {
+    title: 'SHA-2 · text and stream digests',
+    file: 'Digest.cs',
+    source: `using System;
+using System.IO;
+using System.Text;
+using System.Security.Cryptography;
+
+byte[] data = Encoding.UTF8.GetBytes("Hello, world!");
+byte[] digest = SHA256.HashData(data);
+
+using var stream = new MemoryStream(data);
+using var algorithm = SHA256.Create();
+byte[] fromStream = algorithm.ComputeHash(stream);
+
+Console.WriteLine(Convert.ToHexString(digest));
+Console.WriteLine($"Bytes read    {stream.Position}");
+Console.WriteLine($"Same digest   {Convert.ToHexString(fromStream) == Convert.ToHexString(digest)}");`
   }
 ];
 

@@ -15,6 +15,7 @@ const loaders = new Map([
   ['System.Diagnostics.Metrics', async () => (await import('./metrics.js')).metrics],
   ['System.Security.Authentication', async () => (await import('./authentication.js')).authentication],
   ['System.Net.Security', async () => (await import('./authentication.js')).networkSecurity],
+  ['System.Security.Cryptography', async () => (await import('./hashes.js')).hashes],
   ['System.Security.Cryptography.X509Certificates', async () => (await import('./certificates.js')).certificates],
   ['System.Reflection.Emit', async () => (await import('./emit.js')).emit],
   ['System.IO.Compression', async () => (await import('./compression/zip.js')).compression],
