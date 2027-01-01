@@ -8,6 +8,7 @@ export interface NodeConsoleOptions {
 
 export class NodeConsoleProvider implements ConsoleProvider {
   constructor(options?: NodeConsoleOptions);
+  /** Abort the pending read without disposing the shared input stream. */
   read(signal?: AbortSignal): Promise<string | null>;
   write(text: string): void;
   writeError(text: string): void;

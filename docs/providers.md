@@ -56,6 +56,20 @@ Ordinary methods can call the three live file readers and provider-backed TCP op
 
 Live file reads can also suspend inside script lambdas, local functions and single delegates called directly or through `Invoke`. Use a snapshot for constructors, lock and unsafe blocks, iterators, multicast delegates, dynamic delegate lookups and callbacks invoked by the host or a library. Those paths do not support cooperative live reads. For TCP providers, construct an empty `TcpClient` and call `Connect` or `ConnectAsync` directly. The host-and-port constructor and `BeginConnect` require the synchronous `virtualTcp` adapter.
 
+## Cancel one entry in a shared session
+
+Each entry has an `AbortSignal`. Call `entry.dispose()` to stop it. Call `session.dispose()` to close all entries. A provider can serve several entries at the same time, so use the signal supplied to each operation.
+
+| Resource | What happens when an entry closes |
+|---|---|
+| Live files and console input | Pending reads for that entry stop. Other entries keep their mount, pending file edits and console cursor. |
+| HTTP client | Closing the creator cancels all its requests. Closing another entry that borrowed the client cancels just that entry's requests. |
+| TCP client | Closing the creator closes the peer. A borrower can cancel its pending read or write independently. |
+| Client WebSocket | Closing the creator or an entry waiting on the socket aborts that socket. The peer API has no separate cancellation operation for one receive. |
+| Virtual HTTP listener | Closing its creator unregisters the listener. Closing a consumer ends its pending waits and unfinished responses. |
+
+Forward the provided signal to the underlying operation where possible. If a custom backend ignores cancellation, its work can continue after the interpreter stops waiting. A completed write may already have reached its destination. Disposing an entry never flushes the filesystem.
+
 ## Choose a filesystem
 
 | Provider | Backing storage | Changes |

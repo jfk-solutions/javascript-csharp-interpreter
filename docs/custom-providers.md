@@ -28,6 +28,51 @@ const filesystem: FileSystemProvider = {
 const providers = { filesystem } satisfies Providers;
 ```
 
+## Release pending operations
+
+Keep pending work separate for each request. When a provider instance is shared, closing one script entry should leave other entries usable. For a backend that supports abort signals, pass through the signal supplied by the interpreter. For a callback API, remove its handler when the operation settles or the signal aborts.
+
+This helper adapts a host's event source into a single console line. The source must return a function that unsubscribes the handler. It can deliver a line immediately during registration.
+
+```js
+function readLine(signal, subscribe) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    let done = false;
+    let unsubscribe;
+    function finish(settle, value) {
+      if (done) return;
+      done = true;
+      signal.removeEventListener('abort', abort);
+      settle(value);
+      unsubscribe?.();
+    }
+    function abort() { finish(reject, signal.reason); }
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      unsubscribe = subscribe(line => finish(resolve, line));
+      if (done) unsubscribe();
+    } catch (error) {
+      finish(reject, error);
+    }
+  });
+}
+
+const handlers = new Set();
+function subscribe(handler) {
+  handlers.add(handler);
+  return () => handlers.delete(handler);
+}
+const controller = new AbortController();
+const pending = readLine(controller.signal, subscribe);
+console.log(handlers.size); // 1
+controller.abort();
+await pending.catch(error => console.log(error.name)); // AbortError
+console.log(handlers.size); // 0
+```
+
+In your console provider, use `readLine: signal => readLine(signal, subscribe)`. Deliver an empty string for a blank line and `null` at EOF. Use `entry.signal` for additional work started by the host after construction.
+
 ## Implement a read-only FileSystemProvider
 
 Only `load()` is required. Return an iterable of file entries or a promise for one. The example exposes two records and one empty directory. The C# script sees virtual paths only.

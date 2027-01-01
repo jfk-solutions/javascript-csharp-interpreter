@@ -6,10 +6,10 @@ import {fileURLToPath} from 'node:url';
 
 const guide = readFileSync(new URL('../docs/custom-providers.md',import.meta.url),'utf8');
 const examples = [...guide.matchAll(/^```js\r?\n([\s\S]*?)^```/gm)].map(match=>match[1]);
-const outputs = ['Field notes','1\nfalse\nmkdir /out\nwrite /out/count.txt\n1\n1\n2',
+const outputs = ['1\nAbortError\n0','Field notes','1\nfalse\nmkdir /out\nwrite /out/count.txt\n1\n1\n2',
   '0\n1\nPublished\n0','Ada Lovelace','Status: ready','Hello, Ada','42','17'];
 
-test('the custom provider guide contains eight runnable ES modules',()=>{
+test('the custom provider guide contains nine runnable ES modules',()=>{
   assert.equal(examples.length,outputs.length);
 });
 

@@ -12,6 +12,7 @@ export class FetchProvider implements HttpProvider {
 export class HttpFileSystemProvider implements FileSystemProvider {
   constructor(baseURL: string, paths: Iterable<string>, options?: {
     readonly fetch?: typeof globalThis.fetch;
+    /** Host-supplied signal shared by every load. Once aborted, future loads need a new provider. */
     readonly signal?: AbortSignal;
   });
   readonly writable: false;

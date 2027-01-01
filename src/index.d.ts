@@ -137,6 +137,8 @@ export interface HttpTransportRequest {
   readonly url: string;
   readonly headers: Readonly<Record<string,string>>;
   readonly body?: string;
+  /** Per request. Aborts on CancelPendingRequests or disposal of the client,
+   * its owning entry, the caller, or the session while the request is pending. */
   readonly signal: AbortSignal;
 }
 export interface HttpTransportResponse {
@@ -195,6 +197,7 @@ export interface VirtualWebSocketFrame {
 }
 export interface VirtualWebSocketPeer {
   readonly protocol: string | null;
+  /** The peer signals the end of its connection, including normal closure. */
   readonly signal: AbortSignal;
   send(body: string | Uint8Array, type?: 'text' | 'binary', endOfMessage?: boolean): void;
   receive(): Promise<VirtualWebSocketFrame>;
@@ -203,6 +206,7 @@ export interface VirtualWebSocketPeer {
 }
 export interface VirtualHttpRegistration {
   readonly prefixes: readonly string[];
+  /** Aborts on listener stop, close, or owner disposal. Restarting creates a new registration. */
   readonly signal: AbortSignal;
   request(input: VirtualHttpRequest): Promise<VirtualHttpResponse>;
   openWebSocket(input: VirtualHttpRequest): Promise<VirtualWebSocketPeer>;

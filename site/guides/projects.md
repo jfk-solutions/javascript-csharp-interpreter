@@ -156,6 +156,12 @@ Entry factories take precedence over engine factories of the same name. The host
 
 Use `entry.signal` for work started after construction. For host resources created during construction, supply a synchronous `onDispose` hook as above. It runs once, even if construction fails. The runtime cannot stop arbitrary JavaScript work by itself. Handle exceptions from `invoke` and rejected promises at the call site. The entry's `onError` handles background errors such as a failing timer and falls back to the engine handler when omitted.
 
+## Keep callbacks valid across entries
+
+A delegate taken from a host method, a compiled expression or a dynamic method keeps its original entry. Once that entry closes, calling the delegate fails even from a sibling. This also applies to a deferred LINQ selector. Materialize the result with `ToArray()` while the entry is active if another entry will consume the data later.
+
+The session removes subscriptions to host events and field-like C# events when the subscribing entry closes. If you implement custom `add` and `remove` accessors, release any external resources they manage yourself. For file reads, shared sockets and requests, see [provider cancellation](../providers/).
+
 ## Choose who owns the lifetime
 
 - For one entry, `engine.create` or `await engine.createAsync` returns an instance that owns its lifetime. Call `instance.dispose()` in a `finally` block.
