@@ -4,6 +4,71 @@ import {parse,CSharpInterpreter} from '../src/index.js';
 
 const files = (...sources)=>sources.map((source,i)=>({path:i+'.cs',source}));
 
+test('required member checks precede initialization but never run for parse-only analysis',async()=>{
+  let touched=0;
+  const engine=new CSharpInterpreter({diagnostics:true,globals:{Host:{Started(){touched++;}}}});
+  const types = `namespace Model {
+    public class Base { public required string Name { get; init; } }
+    public class Item : Base { public required int Id; }
+  }`;
+  for (const body of ['Item Build()=>new Item { Name="a" };','Item Build()=>new() { Id=2 };',
+    'Item Build(){ Item value=new();return value; }','Item Value=new();',
+    'Item Build(bool flag)=>flag?new(){Name="ok",Id=1}:new();']) {
+    const project=files(types,`using Model;
+      class App {
+        static App(){Host.Started();}
+        ${body}
+      }`);
+    assert.doesNotThrow(()=>engine.parse(project));
+    const invalid = e=>e instanceof SyntaxError && e.code==='CS9035' && e.sourcePath==='1.cs';
+    assert.throws(()=>engine.create(project,'App'),invalid);
+    await assert.rejects(engine.createSessionAsync(project),invalid);
+  }
+  assert.equal(touched,0);
+});
+
+test('SetsRequiredMembers exempts the selected constructor only',()=>{
+  const model=`using System.Diagnostics.CodeAnalysis;
+    class Item {
+      public required int Id { get; init; } = 1;
+      [SetsRequiredMembers] public Item(int value) { Id=value; }
+      public Item(string label) { }
+    }`;
+  const engine=new CSharpInterpreter();
+  assert.throws(()=>engine.create(model+'class App { Item Make()=>new Item("x"); }','App'),/CS9035/);
+  const app=engine.create(model+`class App {
+      int Run(){Item a=new(5); Item b=new("x"){Id=6}; return a.Id+b.Id;}
+    }`,'App');
+  assert.equal(app.invoke('Run'),11);
+  app.dispose();
+});
+
+test('invalid required declarations report the problem during session creation',()=>{
+  for (const [member,code] of [['public required static int X;','CS0106'],
+    ['public required readonly int X;','CS9034'],['public required int X {get; private set;}','CS9032']])
+    assert.throws(()=>new CSharpInterpreter().createSession('public class C {'+member+'}'),e=>e.code===code);
+});
+
+test('ref return diagnostics distinguish local storage from caller-owned references',()=>{
+  const engine=new CSharpInterpreter();
+  for (const [method,code] of [
+    ['ref int Bad(){int x=1;return ref x;}','CS8168'],
+    ['ref int Bad(int x)=>ref x;','CS8166'],
+    ['ref int Bad(scoped ref int x)=>ref x;','CS9075'],
+    ['ref int Bad(out int x){x=1;return ref x;}','CS9075'],
+    ['ref int Bad(ref int x){scoped ref int alias=ref x;return ref alias;}','CS8157'],
+    ['ref int Bad(){int x=1;ref int alias=ref x;return ref alias;}','CS8157'],
+    ['ref int Bad(bool b,ref int z){int x=1;return ref (b?ref x:ref z);}','CS8168']
+  ]) assert.throws(()=>engine.create('class C {'+method+'}'),e=>e.code===code);
+  const app=engine.create(`class C {
+    ref int Keep(ref int n) { ref int alias=ref n; return ref alias; }
+    ref readonly int Read(in int n) { ref readonly int alias=ref n; return ref alias; }
+    int Run(){int value=2;Keep(ref value)=11;return value;}
+  }`);
+  assert.equal(app.invoke('Run'),11);
+  app.dispose();
+});
+
 test('namespace imports shadow outer aliases, imported types and static imports by scope',()=>{
   const declarations = `
     namespace A { class Item { public int Read()=>1; } }

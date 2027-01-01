@@ -38,6 +38,7 @@ import {isTuple,makeTuple,tupleReference,tupleFields} from './tuples.js';
 import {conditions} from './conditions.js';
 import {dispatchTable} from './dispatch.js';
 import {moduleInitializers,validateInitializers} from '../language/module-initializers.js';
+import {validateSemantics} from '../semantics/validate.js';
 
 export function createSession(unit,options,extra,perEntry=true) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
@@ -61,6 +62,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   if (unit.classes.some(c=>c.kind==='record' && c.base))
     unit = {...unit,classes:unit.classes.map(c=>c.kind==='record' && c.base ? {...c} : c)};
   const {root,binding,staticImports,namespaceMember,namespacePath,nested,declaring,expand,imports,importPath,fullName} = names(unit);
+  validateSemantics(unit,(name,owner)=>binding(name,owner)?.type);
   const generic = generics(tick,declaring);
   const linkedRecords = new WeakSet();
   function resolveType(name,owner) {
