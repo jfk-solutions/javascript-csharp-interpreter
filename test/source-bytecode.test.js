@@ -1,7 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CSharpInterpreter } from '../src/index.js';
+import { CSharpInterpreter, parse } from '../src/index.js';
 import { sourceBytecode } from '../src/runtime/source-bytecode.js';
+
+test('lambda plans cache pure expressions and charge only visited predicate branches',()=>{
+  let cost = 0;
+  const lookup = sourceBytecode(n=>cost+=n);
+  function plan(expression) {
+    const node = parse('class A { object Run() => x => '+expression+'; }').classes[0].methods[0].body.expr;
+    for (let i=1;i<24;i++) assert.equal(lookup.lambda(node),undefined);
+    const compiled = lookup.lambda(node);
+    assert.equal(lookup.lambda(node),compiled);
+    return compiled;
+  }
+  const predicate = plan('x != 0 && 12 / x > 2');
+  assert.equal(predicate.result,'bool');
+  assert.equal(predicate.run([0]),0);
+  assert.equal(cost,5);
+  cost = 0;
+  assert.equal(predicate.run([3]),1);
+  assert.equal(cost,10);
+  assert.equal(plan('x * 3').run([7]),21);
+  assert.equal(plan('x + offset'),undefined);
+  assert.equal(plan('Transform(x)'),undefined);
+});
 
 const source = `
   public class Arithmetic {

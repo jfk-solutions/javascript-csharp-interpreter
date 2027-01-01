@@ -119,8 +119,22 @@ function buildDelegate(node,locals,expectedType,context,p) {
   if (locals.declaring && context.lambdaOwner && !context.lambdaOwner.fields)
     context.lambdaOwner = {...locals.declaring,usings:context.lambdaOwner.usings,sourcePath:context.lambdaOwner.sourcePath};
   const original = signature(node,expectedType,p,locals.owner);
+  const planFor = !original.declared && !original.result && !locals.checked && !node.async &&
+    node.params.length===1 && !node.modifiers?.[0] && !node.defaults?.[0] &&
+    (!node.types?.[0] || node.types[0]==='int') && node.body.kind==='return' &&
+    node.body.expr && !node.body.async && !node.body.cooperative && !node.body.iterator && p.lambdaPlan;
   let lastType, lastOwner, lastContract;
   const body = p.bindEntry((args,types,names,call) => {
+    if (planFor && types && (types[0]?.declared ?? types[0])==='int' &&
+        args.length===1 && typeof args[0]==='number' && Object.is(args[0],args[0]|0)) {
+      const plan = planFor(node);
+      if (plan) {
+        const value = p.run(()=>plan.run(args));
+        const output = types[0]?.output;
+        if (output) output.declared = output.type = plan.result;
+        return plan.result==='bool' ? !!value : value;
+      }
+    }
     let contract = original;
     const target = call?.delegateType;
     if (target && target!==expectedType && target!=='var' && target!=='dynamic') {

@@ -497,6 +497,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   const compiledBody = options.diagnostics || p.hasExtensionOperators ? null : sourceBytecode(count=>{
     if ((budget.steps+=count)>maxSteps) throw new RangeError('Step limit exceeded');
   },dispatch.field,bindHelper);
+  p.lambdaPlan = compiledBody?.lambda;
   function bindHelper(owner,caller,key,compile) {
     // Restrict early binding to a single nonvirtual declaration in the same
     // class. All other calls go through ordinary lookup and overload ranking.

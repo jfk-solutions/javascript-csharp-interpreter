@@ -26,7 +26,7 @@ function eligible(method) {
 
 export function sourceBytecode(charge,fieldFor,bindHelper) {
   const cache = new WeakMap();
-  return function lookup(method,owner) {
+  function lookup(method,owner) {
     const state = cache.get(method);
     if (state === undefined) {
       cache.set(method,eligible(method) ? {calls:1} : null);
@@ -38,7 +38,26 @@ export function sourceBytecode(charge,fieldFor,bindHelper) {
     state.run = compileIntMethod(method,charge,owner,fieldFor,bindHelper);
     if (!state.run) cache.set(method,null);
     return state.run;
+  }
+  // A deferred query may rebind the same syntax to different input types.
+  // Callers check each invocation. Plans retain no delegate or captured cells.
+  lookup.lambda = node=>{
+    let state = cache.get(node);
+    if (state === undefined) {
+      state = {calls:0};
+      cache.set(node,state);
+    }
+    if (!state || state.run) return state?.run;
+    if (++state.calls<warmup) return;
+    const expr = node.body.expr;
+    const predicate = expr.kind==='binary' && (jumpFalse.has(expr.op) || expr.op==='&&' || expr.op==='||') ||
+      expr.kind==='unary' && expr.op==='!' || expr.kind==='literal' && typeof expr.value==='boolean';
+    const result = predicate ? 'bool' : 'int';
+    const run = compileIntMethod({body:node.body,parameters:[{name:node.params[0]}],result},charge);
+    if (run) return state.run = {run,result};
+    cache.set(node,null);
   };
+  return lookup;
 }
 
 function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
@@ -201,7 +220,13 @@ function compileIntMethod(method,charge,owner,fieldFor,bindHelper) {
       }
       case 'return':
         if (!node.expr || node.ref) skip();
-        expression(node.expr);
+        if (method.result==='bool') {
+          const other = condition(node.expr);
+          emit('Ldc_I4',1);
+          emit('Ret');
+          patch(other);
+          emit('Ldc_I4',0);
+        } else expression(node.expr);
         emit('Ret');
         return true;
       case 'expr':

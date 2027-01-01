@@ -6,6 +6,7 @@ import {resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {build} from 'vite';
+import {linqBatches,linqSource} from './benchmark-linq.mjs';
 
 const {values} = parseArgs({options:{
   compare:{type:'string'},
@@ -60,6 +61,7 @@ const workloads = [
   ['source-helper-loop',32,32 * (3 * 99 * 100 / 2 + 100)],
   ['script-calls',2,2 * (3 * 499 * 500 / 2 + 500)],
   ['host-access',2,2 * 500 + 1],
+  ...linqBatches,
   ['source-sum-100',100,505000],
   ['managed-sum-100',100,505000]
 ];
@@ -67,8 +69,9 @@ const workloads = [
 async function prepare(browser,code) {
   const page = await browser.newPage({offline:true,serviceWorkers:'block'});
   await page.addScriptTag({content:code});
-  await page.evaluate(base64=>{
+  await page.evaluate(async ({base64,linqSource,linqBatches})=>{
     const engine = new Bench.CSharpInterpreter();
+    const queries = await engine.createAsync(linqSource,'Queries');
     const field = engine.create('class Work { int Value; public int Run(int n) { Value=n+1; return Value; } }');
     const property = engine.create('class Work { int Value {get;set;} public int Run(int n) { Value=n+1; return Value; } }');
     const helper = engine.create(`
@@ -150,6 +153,7 @@ async function prepare(browser,code) {
       'source-sum-100':()=>sum.invoke('Run',100),
       'managed-sum-100':()=>managed(100)
     };
+    for (const [name,,,method] of linqBatches) cases[name] = ()=>queries.invoke(method);
     window.batch = ([name,count])=>{
       const run = cases[name];
       let checksum = 0;
@@ -157,7 +161,7 @@ async function prepare(browser,code) {
       for (let i=0;i<count;i++) checksum += run(i);
       return {elapsed:performance.now()-start,checksum};
     };
-  },fixture);
+  },{base64:fixture,linqSource,linqBatches});
   return page;
 }
 

@@ -96,6 +96,8 @@ Use the parsing and creation cases for startup changes, the session entry case f
 
 C# source starts on the syntax tree evaluator. Simple integer loops can bind directly to local variables. On the 24th call to a method the interpreter checks whether the entire body can run as bytecode. Reusing the same session lets calls share that compiled plan. Each call still has its own arguments and locals.
 
+LINQ counts calls to each lambda separately. For example, when you enumerate `Enumerable.Range(1, 1000).Where(x => x % 2 == 0).Select(x => x * 3)`, the predicate runs 1,000 times and the projection runs 500 times. Both can switch to verified bytecode during that enumeration. This optimization covers simple expressions over one `int` parameter. A predicate such as `x => x > threshold` that captures a variable keeps reading its current value through the syntax tree evaluator.
+
 For example, this method takes the bytecode path after warmup when called with two ordinary integers.
 
 ```csharp

@@ -5,6 +5,7 @@ import { existsSync,readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import {linqBatches,linqSource} from './benchmark-linq.mjs';
 
 const { values } = parseArgs({options:{
   root:{type:'string',default:fileURLToPath(new URL('../',import.meta.url))},
@@ -229,13 +230,10 @@ async function workloads(directory) {
     }
   `),2,2 * 500 + 1);
 
-  invoke('linq',await interpreter.createAsync(`
-    using System.Linq;
-    class Work {
-      public int Run(int seed) => Enumerable.Range(1,500)
-        .Where(x => x % 2 == 0).Select(x => x * 3).Sum() + seed;
-    }
-  `),2,2 * 3 * 250 * 251 + 1);
+  const queries = await interpreter.createAsync(linqSource,'Queries');
+  for (const [name,operations,checksum,method] of linqBatches) {
+    measure(name,operations,()=>queries.invoke(method),checksum,queries.dispose);
+  }
 
   invoke('linq-range-count',await interpreter.createAsync(`
     using System.Linq;
@@ -311,13 +309,16 @@ try {
     const {samples:samplesMs,operations} = work;
     const medianMs = median(samplesMs);
     const before = prior && median(prior.samples);
-    results.push({name,operations,medianMs,usPerOperation:1000*medianMs/operations,
+    results.push({name,operations,checksum:work.expected,medianMs,usPerOperation:1000*medianMs/operations,
       baselineUs:prior && 1000*before/operations,speedup:prior && before/medianMs,
       samplesMs,baselineSamplesMs:prior?.samples});
   }
 } finally {
-  for (const work of current.values()) work.dispose?.();
-  if (previous) for (const work of previous.values()) work.dispose?.();
+  // Several workloads can share one initialized instance.
+  const disposers = new Set();
+  for (const work of current.values()) disposers.add(work.dispose);
+  if (previous) for (const work of previous.values()) disposers.add(work.dispose);
+  for (const dispose of disposers) dispose?.();
 }
 
 if (values.json) {
