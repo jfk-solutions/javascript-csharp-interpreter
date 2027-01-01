@@ -109,10 +109,26 @@ public int Gcd(int a, int b) {
 }
 ```
 
-The compiler accepts small methods with by-value `int` parameters, local integers, arithmetic, shifts, branches and simple loops. It verifies the generated CIL, then maps the stack operations to registers for faster execution. The same source step limits apply. Diagnostics, extension operators, host calls, field access, reference parameters and checked expressions keep the regular evaluator. On Node.js 24, `--generic` disables both source optimizations in the benchmark process.
+The compiler accepts small methods with by-value `int` parameters, local integers, arithmetic, shifts, branches and simple loops. It verifies the generated CIL, then maps the stack operations to registers for faster execution. The same source step limits apply. Conditions using `&&` and `||` still skip unnecessary work.
+
+The next example updates an auto-property and calls a small helper. Each call uses the current object's storage. If execution stops partway through the loop, completed writes to `Total` remain visible.
+
+```csharp
+class Accumulator {
+    public int Total { get; set; }
+    int Scale(int value, int factor) => value * factor;
+
+    public int Add(int count) {
+        for (int i = 0; i < count; i++) Total += Scale(i, 2);
+        return Total;
+    }
+}
+```
+
+The fast path covers ordinary mutable `int` fields and auto-properties declared on the same class. A helper must have a single nonvirtual signature and use only its own arguments and locals. Calls still consume depth and steps. Custom getters, host calls, reference parameters and checked expressions use the general evaluator. Diagnostics and extension operators also disable source compilation. On Node.js 24, `--generic` disables both source optimizations in the benchmark process.
 
 The [managed assembly loader](../managed/) and `DynamicMethod` use a stack VM for Common Intermediate Language (CIL) bytecode. Both execution paths share the verifier. For managed code, every executed instruction consumes a step.
 
 Compare `source-sum-100` and `managed-sum-100` for repeated sums of 1 through 100. Source calls go through `invoke` and the managed VM uses an already bound method. The `managed-load-bind` case includes reading the assembly from memory, binding, one small call and disposal. A faster loop may still cost more for one-off use.
 
-With Playwright and Chromium installed locally, run `node scripts/benchmark-browser.mjs --compare ../baseline --rounds 41` for an offline comparison of minified builds. It checks polynomial evaluation, the Euclidean algorithm and both summation paths. Use `--json` to inspect individual samples.
+With Playwright and Chromium installed locally, run `node scripts/benchmark-browser.mjs --compare ../baseline --rounds 41` for an offline comparison of minified builds. Compare `source-helper-loop` with `script-calls` to see how a direct helper differs from calls across several classes. The suite also measures fields, auto-properties, host access, arithmetic and both summation paths. Use `--json` to inspect individual samples.

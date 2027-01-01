@@ -103,6 +103,40 @@ async function workloads(directory) {
     class Work { public int Run(int n) => n + 1; }
   `),1000,500500);
 
+  // Use the same assignment and read with either a field or an auto-property.
+  for (const [kind,declaration] of [['field','int Value;'],['property','int Value { get; set; }']]) {
+    invoke('source-' + kind,interpreter.create(`
+      class Work {
+        ${declaration}
+        public int Run(int n) { Value = n + 1; return Value; }
+      }
+    `),1000,500500);
+  }
+
+  // Check the setter's effect directly without a second interpreted host access.
+  let written;
+  const sink = {set Value(value) { written = value; }};
+  const writer = new CSharpInterpreter({globals:{Sink:sink}}).create(`
+    class Work { public void Run(int n) { Sink.Value = n + 1; } }
+  `);
+  measure('host-setter',1000,i=>{
+    written = undefined;
+    writer.invoke('Run',i);
+    return written;
+  },500500,writer.dispose);
+
+  if (interpreter.createSession) {
+    const session = interpreter.createSession(`
+      class Work { public int Run(int n) => Scale * n; }
+    `);
+    if (session.createWithGlobals) {
+      const entries = [3,5].map(Scale=>session.createWithGlobals({Scale},'Work'));
+      // Even inputs sum to 499*500, odd inputs to 500 squared.
+      measure('entry-globals',1000,i=>entries[i&1].invoke('Run',i),
+        3*499*500 + 5*500*500,session.dispose);
+    } else session.dispose();
+  }
+
   // Inputs -500..499 exercise all three returns in each batch.
   invoke('source-int-branch',interpreter.create(`
     class Work {
@@ -148,6 +182,17 @@ async function workloads(directory) {
   `),32,32 * (3 * 1499 * 1500 / 2 + 1500) + 31 * 32 / 2);
 
   invoke('script-calls',interpreter.create(files,'Example.Work'),2,2 * (3 * 499 * 500 / 2 + 500),()=>500);
+
+  invoke('source-helper-loop',interpreter.create(`
+    class Work {
+      int Step(int x, int scale) => scale * x + 1;
+      public int Run(int n) {
+        int sum = 0;
+        for (int i = 0; i < n; i++) sum += Step(i, 3);
+        return sum;
+      }
+    }
+  `),32,32 * (3 * 99 * 100 / 2 + 100),()=>100);
 
   invoke('conversion-operators',interpreter.create(`
     class Reading {

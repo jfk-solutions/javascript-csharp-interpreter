@@ -55,6 +55,11 @@ async function bundle(directory) {
 const workloads = [
   ['source-int-polynomial',1000,497337824000],
   ['source-int-gcd',840,11700],
+  ['source-field',1000,500500],
+  ['source-property',1000,500500],
+  ['source-helper-loop',32,32 * (3 * 99 * 100 / 2 + 100)],
+  ['script-calls',2,2 * (3 * 499 * 500 / 2 + 500)],
+  ['host-access',2,2 * 500 + 1],
   ['source-sum-100',100,505000],
   ['managed-sum-100',100,505000]
 ];
@@ -64,6 +69,17 @@ async function prepare(browser,code) {
   await page.addScriptTag({content:code});
   await page.evaluate(base64=>{
     const engine = new Bench.CSharpInterpreter();
+    const field = engine.create('class Work { int Value; public int Run(int n) { Value=n+1; return Value; } }');
+    const property = engine.create('class Work { int Value {get;set;} public int Run(int n) { Value=n+1; return Value; } }');
+    const helper = engine.create(`
+      class Work {
+        int Step(int x, int scale) => scale * x + 1;
+        public int Run(int n) {
+          int sum = 0;
+          for (int i = 0; i < n; i++) sum += Step(i, 3);
+          return sum;
+        }
+      }`);
     const polynomial = engine.create(`
       class Work {
         public int Run(int n) => ((2 * n - 5) * n + 3) * n - 7;
@@ -80,6 +96,39 @@ async function prepare(browser,code) {
           return a;
         }
       }`, 'Work');
+    const calls = engine.create([
+      {path:'Entry.cs',source:`namespace Example;
+        partial class Work {
+          int factor = 3;
+          public int Run(int n) {
+            int sum = 0;
+            for (int i = 0; i < n; i++) sum += Step(i);
+            return sum;
+          }
+        }`},
+      {path:'Step.cs',source:`namespace Example;
+        partial class Work {
+          int Step(int i) => Helper.Scale(i, factor);
+        }`},
+      {path:'Helper.cs',source:`namespace Example;
+        static class Helper {
+          public static int Scale(int value, int factor) => value * factor + 1;
+        }`}
+    ],'Example.Work');
+    let reading = 0;
+    const gauge = {
+      get Value() { return reading; },
+      set Value(value) { reading = value; },
+      Next(value) { return value + 1; }
+    };
+    const host = new Bench.CSharpInterpreter({globals:{Gauge:gauge}}).create(`
+      class Work {
+        public int Run(int seed) {
+          Gauge.Value = seed;
+          for (int i = 0; i < 500; i++) Gauge.Value = Gauge.Next(Gauge.Value);
+          return Gauge.Value;
+        }
+      }`);
     const sum = engine.create(`
       class Work {
         public int Run(int n) {
@@ -91,8 +140,13 @@ async function prepare(browser,code) {
     const assembly = Bench.loadAssembly(Uint8Array.from(atob(base64),c=>c.charCodeAt(0)));
     const managed = assembly.bind('Samples.Calculator','Sum',['int']);
     const cases = {
+      'source-field':i=>field.invoke('Run',i),
+      'source-property':i=>property.invoke('Run',i),
+      'source-helper-loop':()=>helper.invoke('Run',100),
       'source-int-polynomial':i=>polynomial.invoke('Run',i),
       'source-int-gcd':i=>gcd.invoke('Run',i+1),
+      'script-calls':()=>calls.invoke('Run',500),
+      'host-access':i=>host.invoke('Run',i),
       'source-sum-100':()=>sum.invoke('Run',100),
       'managed-sum-100':()=>managed(100)
     };

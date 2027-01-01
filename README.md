@@ -1043,7 +1043,9 @@ Marshaled layouts assume default packing of 8 bytes and ANSI characters. Explici
 
 On the 24th call, the interpreter checks whether it can compile the whole method. The first supported subset covers short methods with exact by-value `int` inputs, `int` locals and an `int` result. It handles integer arithmetic, bit operations, comparisons in conditions, `if`, `for` and `while`. The compiler verifies the generated CIL and maps stack operands to registers in a JavaScript VM. Each invocation gets fresh registers. Source step limits apply before and after compilation.
 
-Diagnostics, extension operators and unsupported bodies such as calls, field access, checked expressions and reference parameters keep the syntax tree evaluator. Run `npm run benchmark -- --generic --rounds 41` on Node.js 24 to disable both source bytecode and the simple integer loop optimization in the benchmark process. Managed DLL methods and `DynamicMethod` delegates use the CIL stack VM.
+Conditions can short-circuit with `&&`, `||` and `!`. Eligible methods can also read and update simple instance `int` fields and auto-properties. Each invocation resolves storage on the current object. The compiler can bind a single nonvirtual integer helper in the same class if its entire body can run using only its arguments and locals. The helper shares the caller's step and depth limits.
+
+Diagnostics, extension operators and unsupported bodies such as host calls, custom accessors, checked expressions and reference parameters keep the syntax tree evaluator. Run `npm run benchmark -- --generic --rounds 41` on Node.js 24 to disable both source bytecode and the simple integer loop optimization in the benchmark process. Managed DLL methods and `DynamicMethod` delegates use the CIL stack VM.
 
 For browser comparisons with a locally installed Playwright and Chromium, use `node scripts/benchmark-browser.mjs --compare ../baseline --rounds 41`. Pass `--playwright /path/to/playwright/index.mjs` to use an installation outside this checkout. The command bundles both versions in memory, runs offline and checks each batch.
 
