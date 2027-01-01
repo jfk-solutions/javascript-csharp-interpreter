@@ -86,7 +86,8 @@ export function liftedOperators(p,nullableType) {
     const op = node.op;
     const x = l ?? left ?? scalarType(a), y = r ?? right ?? scalarType(b);
     if (op==='+' && (simple(x)==='string' || simple(y)==='string'))
-      return {type:'string',value:arithmeticResult('+',a??'',b??'',p.format,undefined,locals)};
+      return {type:'string',value:arithmeticResult('+',p.formatEnum(a,undefined,x,locals.owner) ?? a ?? '',
+        p.formatEnum(b,undefined,y,locals.owner) ?? b ?? '',p.format,undefined,locals)};
     const comparison = comparisons.has(op);
     const inner = resultType(node,x ?? y,y ?? x);
     // Expression.Equal and related factories can request a nullable Boolean

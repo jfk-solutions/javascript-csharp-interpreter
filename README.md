@@ -647,6 +647,8 @@ The callback also receives headers, an optional text body and an abort signal. I
 
 For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ id: 'demo', name: 'Virtual', networkInterfaceType: 6, operationalStatus: 1, addresses: ['192.0.2.1'] }]`. The numbers represent Ethernet and Up. Use an empty array for a machine with no adapters. Omitting the option makes discovery throw `PlatformNotSupportedException`.
 
+`HttpResponseMessage.StatusCode` carries a `System.Net.HttpStatusCode` value. String concatenation prints the enum name, such as `Created`. Cast to `(int)response.StatusCode` for the numeric code `201`.
+
 ### Testing byte streams with a virtual peer
 
 Supply a synchronous `virtualTcp` callback to model an endpoint entirely in memory. Without one, connecting throws `PlatformNotSupportedException`. Returning `null` refuses an endpoint with `SocketException`. Treat the host and port as opaque keys.

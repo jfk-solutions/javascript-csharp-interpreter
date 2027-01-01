@@ -41,7 +41,7 @@ test('HTTP uses a frozen request snapshot and copies only supported response dat
     request = input;
     return { status: 201, body: 'ok', headers: { 'X-Reply': 'yes', 'Content-Type': 'text/plain' } };
   });
-  assert.equal(await instance.invoke('Send'), '201:ok:True:True');
+  assert.equal(await instance.invoke('Send'), 'Created:ok:True:True');
   assert.equal(request.method, 'POST');
   assert.equal(request.url, 'https://unit.invalid/api/say?q=1');
   assert.equal(request.body, 'hello');

@@ -1,6 +1,7 @@
 import { Thrown } from '../runtime/errors.js';
 import { isReference } from '../runtime/references.js';
 import { isArray, itemAt } from './sequence.js';
+import { HttpStatusCode, statusType } from './http-status.js';
 
 export const AddressFamily = Object.freeze({
   Unknown: -1, Unspecified: 0, InterNetwork: 2, InterNetworkV6: 23
@@ -110,7 +111,8 @@ function unsigned(value) {
   return value;
 }
 
-export function ipAddress({ tag } = {}) {
+export function ipAddress({ tag, registerEnum } = {}) {
+  registerEnum?.(statusType,HttpStatusCode);
   function create(bytes, scope = 0) {
     const v6 = bytes.length === 16;
     const mapped = v6 && bytes.slice(0, 10).every(n => !n) && bytes[10] === 255 && bytes[11] === 255;
@@ -244,5 +246,11 @@ export function ipAddress({ tag } = {}) {
       return value!==null;
     }
   });
-  return { globals: { IPAddress,IPEndPoint }, classes: { IPAddress: construct,IPEndPoint:endpoint } };
+  return {
+    globals: { IPAddress,IPEndPoint,HttpStatusCode }, classes: { IPAddress: construct,IPEndPoint:endpoint },
+    member(value,key) {
+      if (value===HttpStatusCode && Object.hasOwn(value,key))
+        return {type:statusType,constant:true,get:()=>value[key]};
+    }
+  };
 }

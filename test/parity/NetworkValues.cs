@@ -4,6 +4,32 @@ using System.Net.WebSockets;
 
 public class NetworkValues
 {
+    public string StatusAlias() => HttpStatusCode.TemporaryRedirect.ToString();
+    public string NullableCode()
+    {
+        HttpStatusCode? code = HttpStatusCode.Gone;
+        return "Response " + code;
+    }
+    public string StatusAppend()
+    {
+        var text = "Response ";
+        text += HttpStatusCode.Accepted;
+        return text;
+    }
+    public string BoxedStatus()
+    {
+        object code = HttpStatusCode.BadRequest;
+        return "Boxed " + code;
+    }
+    public string StatusNumber() => "Code " + (int)HttpStatusCode.Created;
+    public string StatusName() => HttpStatusCode.NotFound.ToString();
+    public int StatusCount() => Enum.GetNames(typeof(HttpStatusCode)).Length;
+    public string ResponseCode() => new System.Net.Http.HttpResponseMessage(HttpStatusCode.Created).StatusCode + ":ok";
+    public bool ChangeStatus() {
+        using var response = new System.Net.Http.HttpResponseMessage();
+        response.StatusCode = HttpStatusCode.NotFound;
+        return !response.IsSuccessStatusCode && (int)response.StatusCode == 404;
+    }
     public string Address() => IPEndPoint.Parse("127.0.0.1:8080").ToString();
     public string AddressV6() => IPEndPoint.Parse("[::1]:443").ToString();
     public string MissingPort() => IPEndPoint.Parse("::1").ToString();

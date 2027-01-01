@@ -89,6 +89,14 @@ export function expressions(p) {
   }
 
   const lifted = liftedOperators(p,nullableType);
+  const stringOperand = (value,type)=>(typeof value==='string' || value==null) && simple(type)==='string';
+  // An enum's underlying integer is shared with ordinary numeric values.
+  // Retain the operand type until string concatenation has formatted it.
+  function concatenate(a,b,left,right,locals) {
+    const operand = (value,hint)=>p.formatEnum(value,undefined,hint.boxedType ?? hint.type,
+      hint.typeOwner ?? locals.owner) ?? value ?? '';
+    return arithmeticResult('+',operand(a,left),operand(b,right),format,undefined,locals);
+  }
   function nullableMember(value,type,name,context) {
     if (name === 'HasValue') {
       context.type = 'bool';
@@ -716,7 +724,8 @@ export function expressions(p) {
         const b = typeof rhs === 'object' ? p.paired(rhs,a,right,left) : rhs;
         const type = commonType(integerType(a,left.type,b),integerType(b,right.type,a),node);
         context.type = left.type ?? type;
-        const value = arithmeticResult(op,a,b,format,type,locals);
+        const value = op==='+' && (stringOperand(a,left.type) || stringOperand(b,right.type))
+          ? concatenate(a,b,left,right,locals) : arithmeticResult(op,a,b,format,type,locals);
         return write(ref,narrow(value,left.type,locals));
       }
       case 'unary': {
@@ -826,6 +835,10 @@ export function expressions(p) {
         if (arithmetic.has(node.op)) {
           context.type = commonType(integerType(a,left.type,b),integerType(b,right.type,a),node);
           context.constant = left.constant && right.constant;
+        }
+        if (node.op==='+' && (stringOperand(a,left.type) || stringOperand(b,right.type))) {
+          context.type='string';
+          return concatenate(a,b,left,right,locals);
         }
         const result = arithmeticResult(node.op,a,b,format,context.type,locals);
         if (isDecimal(result)) context.type = 'decimal';

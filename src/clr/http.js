@@ -1,4 +1,5 @@
 import { Thrown, makeException } from '../runtime/errors.js';
+import { HttpStatusCode, statusType } from './http-status.js';
 
 const bodyLimit = 1048576;
 function httpError(message = 'The HTTP request failed.') {
@@ -76,7 +77,9 @@ function address(input, base) {
   return url.href;
 }
 
-export function http({ httpTransport, signal, capture, tag, tick }) {
+export function http({ httpTransport, signal, capture, tag, tick, registerEnum }) {
+  registerEnum(statusType,HttpStatusCode);
+  const responses = new WeakSet();
   const content = new WeakMap(), pending = new Set();
   function check(disposed) {
     if (disposed || signal.aborted) fail('ObjectDisposedException', 'HTTP object disposed.');
@@ -129,6 +132,7 @@ export function http({ httpTransport, signal, capture, tag, tick }) {
     });
     response.StatusCode = status;
     response.Content = initial;
+    responses.add(response);
     tag(response, 'HttpResponseMessage', 'System.Net.Http.HttpResponseMessage', 'IDisposable');
     return response;
   }
@@ -236,6 +240,10 @@ export function http({ httpTransport, signal, capture, tag, tick }) {
   return {
     classes: { HttpClient, StringContent, HttpResponseMessage: status => HttpResponseMessage(status),
       HttpRequestException: httpError },
+    member(value,key) {
+      if (key==='StatusCode' && responses.has(value))
+        return {type:statusType,get:()=>value.StatusCode,set:code=>{ value.StatusCode=code; }};
+    },
     dispose() { for (const cancel of pending) cancel(); }
   };
 }
