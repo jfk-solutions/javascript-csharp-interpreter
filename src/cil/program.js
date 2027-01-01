@@ -82,7 +82,7 @@ export function verify(code,parameters,locals,result,tick,assignable,maxStack=25
       if (typeof arg!=='number') invalid('Invalid double constant');
     } else if (!noOperand.has(op)) invalid('Unsupported instruction');
     else if (arg!==undefined) invalid('Unexpected operand');
-    program.push({op,arg});
+    program.push({op,arg,id:fast[op] ?? 0});
   }
   join(0,[]);
   while (pending.length) {
@@ -163,51 +163,103 @@ export function verify(code,parameters,locals,result,tick,assignable,maxStack=25
   // An unconditional branch may terminate the body, even if it loops.
   // Dead code must not provide a fallthrough path past the method boundary.
   if (!['Ret','Br'].includes(program.at(-1).op)) invalid('Invalid fallthrough or missing return');
-  for (const [pc,stack] of states)
-    program[pc].type = stack.at(shifts.has(program[pc].op) ? -2 : -1);
+  for (const [pc,stack] of states) {
+    const instruction = program[pc];
+    instruction.type = stack.at(shifts.has(instruction.op) ? -2 : -1);
+    // Specialize only after every incoming stack has been verified. These
+    // internal names are never accepted as input opcodes.
+    if (instruction.type==='int') {
+      switch (instruction.op) {
+        case 'Add': case 'Sub': case 'Mul':
+          instruction.id = fast[instruction.op+'_I4'];
+      }
+    }
+  }
   return program;
 }
+
+// Dense dispatch IDs for the hot instructions. Remaining operations use the
+// original opcode for the full numeric and reference semantics.
+const fast = Object.freeze({
+  Nop:1,
+  Ldarg:2,
+  Starg:3,
+  Ldstr:4,
+  Switch:5,
+  Ldloc:6,
+  Stloc:7,
+  Ldc_I4:8,
+  Ldc_I8:9,
+  Ldc_R8:10,
+  Ldnull:11,
+  Dup:12,
+  Pop:13,
+  Neg:14,
+  Not:15,
+  Br:16,
+  Add_I4:17,
+  Sub_I4:18,
+  Mul_I4:19,
+  Ble:20,
+  Blt:21,
+  Bge:22,
+  Bgt:23,
+  Brtrue:24,
+  Brfalse:25,
+  Call:26,
+  Callvirt:27,
+  Ret:28
+});
 
 export function execute(code,args,locals,tick) {
   const stack = [], slots = locals.map(t=>numeric(t) ? 0 : null);
   let pc = 0, privateArgs = false;
   for (;;) {
     tick();
-    const {op,arg,type} = code[pc++];
-    switch (op) {
-      case 'Nop': break;
-      case 'Ldarg': stack.push(args[arg]); break;
-      case 'Starg':
+    const {id,op,arg,type} = code[pc++];
+    switch (id) {
+      case fast.Nop: break;
+      case fast.Ldarg: stack.push(args[arg]); break;
+      case fast.Starg:
         if (!privateArgs) { args = args.slice(); privateArgs = true; }
         args[arg] = stack.pop();
         break;
-      case 'Ldstr': stack.push(arg.value); break;
-      case 'Switch': {
+      case fast.Ldstr: stack.push(arg.value); break;
+      case fast.Switch: {
         const index = stack.pop();
         if (index>=0 && index<arg.length) pc = arg[index];
         break;
       }
-      case 'Ldloc': stack.push(slots[arg]); break;
-      case 'Stloc': slots[arg] = stack.pop(); break;
-      case 'Ldc_I4': case 'Ldc_I8': case 'Ldc_R8': stack.push(arg); break;
-      case 'Ldnull': stack.push(null); break;
-      case 'Dup': stack.push(stack.at(-1)); break;
-      case 'Pop': stack.pop(); break;
-      case 'Neg': stack.push(type==='long' ? fit64(-BigInt(stack.pop()),'long') : type==='int' ? -stack.pop()|0 : -stack.pop()); break;
-      case 'Not': stack.push(type==='long' ? fit64(~BigInt(stack.pop()),'long') : ~stack.pop()); break;
-      case 'Br': pc = arg; break;
-      case 'Brtrue': case 'Brfalse': {
+      case fast.Ldloc: stack.push(slots[arg]); break;
+      case fast.Stloc: slots[arg] = stack.pop(); break;
+      case fast.Ldc_I4: case fast.Ldc_I8: case fast.Ldc_R8: stack.push(arg); break;
+      case fast.Ldnull: stack.push(null); break;
+      case fast.Dup: stack.push(stack.at(-1)); break;
+      case fast.Pop: stack.pop(); break;
+      case fast.Neg: stack.push(type==='long' ? fit64(-BigInt(stack.pop()),'long') : type==='int' ? -stack.pop()|0 : -stack.pop()); break;
+      case fast.Not: stack.push(type==='long' ? fit64(~BigInt(stack.pop()),'long') : ~stack.pop()); break;
+      case fast.Br: pc = arg; break;
+      case fast.Add_I4: stack.push((stack.pop()+stack.pop())|0); break;
+      case fast.Sub_I4: { const b=stack.pop(); stack.push((stack.pop()-b)|0); break; }
+      case fast.Mul_I4: stack.push(Math.imul(stack.pop(),stack.pop())); break;
+      // Signed comparisons also work directly for doubles and Int64 values.
+      // Pop the right operand first and reverse the relation.
+      case fast.Ble: if (stack.pop()>=stack.pop()) pc=arg; break;
+      case fast.Blt: if (stack.pop()>stack.pop()) pc=arg; break;
+      case fast.Bge: if (stack.pop()<=stack.pop()) pc=arg; break;
+      case fast.Bgt: if (stack.pop()<stack.pop()) pc=arg; break;
+      case fast.Brtrue: case fast.Brfalse: {
         const value = stack.pop();
         if ((integer(type) ? value!==0 && value!==0n : value!=null)===(op==='Brtrue')) pc = arg;
         break;
       }
-      case 'Call': case 'Callvirt': {
+      case fast.Call: case fast.Callvirt: {
         const actual = stack.splice(stack.length-arg.inputs.length);
         const value = arg.invoke(actual);
         if (arg.result!=='void') stack.push(value);
         break;
       }
-      case 'Ret': return stack.pop();
+      case fast.Ret: return stack.pop();
       default: {
         if (conversions.has(op)) { stack.push(convert(op,stack.pop(),type)); break; }
         const b = stack.pop(), a = stack.pop();

@@ -10,6 +10,36 @@ const check = (code,result='void',parameters=[],maxStack=undefined)=>
 const run = (program,args=[])=>execute(program,args,[],tick);
 const invalid = error=>error.value?.Name==='InvalidProgramException';
 
+test('verified Int32 dispatch wraps exactly and keeps internal instructions private',()=>{
+  for (const [name,a,b,expected] of [
+    ['Add',2147483647,1,-2147483648],
+    ['Sub',-2147483648,1,2147483647],
+    ['Mul',2147483647,2147483647,1]
+  ]) {
+    const code = [op('Ldarg',0),op('Ldarg',1),op(name),op('Ret')];
+    const program = check(code,'int',['int','int']);
+    let steps=0;
+    assert.equal(execute(program,[a,b],[],()=>steps++),expected);
+    assert.equal(steps,4);
+    assert.throws(()=>check([...code.slice(0,2),op(name+'_I4'),op('Ret')],'int',['int','int']),invalid);
+    assert.equal(run(check(code,'double',['double','double']),[a,b]),
+      name==='Add' ? a+b : name==='Sub' ? a-b : a*b);
+  }
+});
+
+test('signed branch dispatch preserves operand order, equality and unordered doubles',()=>{
+  for (const [name,compare] of Object.entries({
+    Ble:(a,b)=>a<=b, Blt:(a,b)=>a<b, Bge:(a,b)=>a>=b, Bgt:(a,b)=>a>b
+  })) {
+    const code = [op('Ldarg',0),op('Ldarg',1),op(name,5),op('Ldc_I4',0),op('Ret'),op('Ldc_I4',1),op('Ret')];
+    for (const [type,values] of [['int',[-1,0,1]],['double',[NaN,1,2]],['long',[1n,9007199254740992n,9007199254740993n]]]) {
+      const program = check(code,'int',[type,type]);
+      for (const a of values) for (const b of values)
+        assert.equal(run(program,[a,b]),Number(compare(a,b)));
+    }
+  }
+});
+
 test('declared maxStack limits reachable depth and cannot raise the runtime ceiling',()=>{
   assert.equal(run(check([op('Ret')],'void',[],0)),undefined);
   const sum = [op('Ldc_I4',3),op('Dup'),op('Add'),op('Ret')];
