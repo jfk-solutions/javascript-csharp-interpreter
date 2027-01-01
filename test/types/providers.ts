@@ -1,6 +1,7 @@
 // tsc --strict --noEmit --target es2022 --module nodenext test/types/providers.ts
 import {
-  CSharpInterpreter, type Providers, type ConsoleKeyInfo, type ScriptInstance, type ScriptSession
+  CSharpInterpreter, type Providers, type ConsoleKeyInfo, type ScriptInstance, type ScriptSession,
+  type ScriptBindings, type ScriptEntry
 } from '@jfk-solutions/javascript-csharp-interpreter';
 import {
   BrowserConsoleProvider, BufferedConsoleProvider, BrowserWebSocketProvider,
@@ -79,6 +80,32 @@ function adapters() {
   terminal.dispose();
 }
 
+function entries(session: ScriptSession) {
+  const errors: unknown[] = [];
+  const bindings: ScriptBindings = {
+    globals: {name:'example'},
+    classes: {Point: (x: number, y: number) => ({x, y})},
+    onError(error) { errors.push(error); },
+    onDispose() { errors.length = 0; }
+  };
+  const entries: ScriptEntry[] = [
+    session.create('Worker', 1),
+    session.createWithGlobals({name:'other'}, 'Worker', 2),
+    session.createWithBindings(bindings, 'Worker', 3),
+    session.createWithBindings({})
+  ];
+  for (const entry of entries) {
+    const signal: AbortSignal = entry.signal;
+    if (!signal.aborted) entry.dispose();
+    // @ts-expect-error The interpreter owns the entry's cancellation signal.
+    entry.signal = signal;
+  }
+  // @ts-expect-error Disposal callbacks receive no arguments.
+  session.createWithBindings({onDispose: (entry: ScriptEntry) => entry.dispose()});
+  // @ts-expect-error Only the interpreter can configure the execution limit.
+  session.createWithBindings({maxSteps: 42});
+}
+
 async function refresh(target: ScriptInstance | ScriptSession): Promise<number> {
   await target.flush();
   await target.refreshFiles({notify:true});
@@ -96,4 +123,4 @@ const badKey: ConsoleProvider = {readKey: () => ({key:'Enter'})};
 // @ts-expect-error Availability is synchronous.
 const badAvailability: ConsoleProvider = {keyAvailable: async () => true};
 
-void [transports, adapters, refresh, badChunk, badKey, badAvailability];
+void [transports, adapters, entries, refresh, badChunk, badKey, badAvailability];

@@ -40,7 +40,7 @@ export function withBudget(fn,invoke) {
 }
 
 export function hostBindings(budget) {
-  const handlers = [];
+  let handlers = [], subscribing = 0;
   const bound = new WeakMap();
   function bind(fn,receiver) {
     let cache = bound.get(receiver);
@@ -63,13 +63,29 @@ export function hostBindings(budget) {
       get() { throw new Error('Events only support += and -='); },
       event(op,fn) {
         if (typeof fn !== 'function') throw new TypeError('Expected event handler');
+        const owner = budget.entrySignal?.();
+        if (owner?.aborted) throw new Error('Instance disposed');
         if (op === '+=') {
-          if (handlers.length >= 1024) throw new RangeError('Event handler limit');
-          const remove = Reflect.apply(subscribe,target,[fn]);
+          if (handlers.length + subscribing >= 1024) throw new RangeError('Event handler limit');
+          // A shared delegate may belong to a different entry than the one
+          // subscribing. Give each registration a distinct, revocable listener.
+          function listener(...args) {
+            if (owner?.aborted) throw new Error('Instance disposed');
+            return Reflect.apply(fn,this,args);
+          }
+          let remove;
+          subscribing++;
+          try { remove = Reflect.apply(subscribe,target,[listener]); }
+          finally { subscribing--; }
           if (typeof remove !== 'function') throw new TypeError('Expected unsubscribe function');
-          handlers.push({token,target,fn,remove});
+          // Host code can dispose the entry synchronously inside subscribe.
+          if (owner?.aborted) {
+            remove();
+            throw new Error('Instance disposed');
+          }
+          handlers.push({owner,token,target,fn,remove});
         } else {
-          const index = handlers.findLastIndex(h=>h.token === token && h.target === target && h.fn === fn);
+          const index = handlers.findLastIndex(h=>h.owner === owner && h.token === token && h.target === target && h.fn === fn);
           if (index >= 0) {
             const [{remove}] = handlers.splice(index,1);
             remove();
@@ -78,10 +94,14 @@ export function hostBindings(budget) {
       }
     };
   }
-  function dispose() {
+  function dispose(owner) {
+    // Detach before invoking host code: an unsubscribe may dispose a sibling
+    // or the entire session. Cleanup must still run once, in reverse order.
+    const pending = owner ? handlers.filter(h=>h.owner===owner) : handlers;
+    handlers = owner ? handlers.filter(h=>h.owner!==owner) : [];
     const errors = [];
-    while (handlers.length) {
-      const {remove} = handlers.pop();
+    while (pending.length) {
+      const {remove} = pending.pop();
       try { remove(); } catch (e) { errors.push(e); }
     }
     if (errors.length) throw new AggregateError(errors,'Event cleanup failed');

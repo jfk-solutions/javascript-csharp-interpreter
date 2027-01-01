@@ -1,4 +1,4 @@
-import {referenceArgument} from './references.js';
+import {scriptReference} from './references.js';
 import {isTuple,tupleFields} from './tuples.js';
 
 // Positional patterns, declarations and assignments use the same user
@@ -30,7 +30,7 @@ export function deconstruction(p) {
     const slots = Array.from({length:count},(_,i)=>({type:method?.parameters[i].type ?? 'var'}));
     const outputs = slots.map(slot=>{
       let current;
-      const output = referenceArgument(slot.type,'out',()=>current,v=>{current=v;},p.signal,slot);
+      const output = scriptReference(p,slot.type,'out',()=>current,v=>{current=v;},slot);
       slot.get = output.get;
       return output;
     });

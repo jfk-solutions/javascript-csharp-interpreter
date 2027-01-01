@@ -4,7 +4,7 @@ import { asyncElement, asyncSequence } from './async-sequence.js';
 import { Thrown } from './errors.js';
 import { simple, typeArguments } from './types.js';
 import { preserveTask, resultBoxes, taskValue } from './tasks.js';
-import { referenceArgument } from './references.js';
+import { referenceArgument, scriptReference } from './references.js';
 import { itemType } from './patterns.js';
 import { markBox } from './boxing.js';
 import { tupleFields } from './tuples.js';
@@ -35,7 +35,7 @@ const taskResult = name => /^(?:System\.Threading\.Tasks\.)?(?:Value)?Task<(.+)>
 const boxes = type => ['object','dynamic'].includes(simple(type));
 
 // A host promise or custom awaiter may never complete. One listener per
-// instance releases all outstanding waits when the host disposes the script.
+// lifetime releases all outstanding waits when the host disposes an entry.
 const waiters = new WeakMap();
 function suspended(task,signal) {
   let pending = waiters.get(signal);
@@ -63,6 +63,9 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
   const execute = p.diagnostics ? locatedGenerator(executeNode) : executeNode;
   const expression = p.diagnostics ? locatedGenerator(expressionNode) : expressionNode;
   const {evaluate,statement,scope,tick,capture} = p;
+  // A continuation resumes after the invoking entry has left the stack.
+  // Keep the original lifetime across all awaits, including cooperative IO.
+  const signal = p.entrySignal?.() ?? p.signal;
   const handlers = asyncExceptions(p,execute,asynchronous,hostFailure);
 
   function* condition(node,frame) {
@@ -176,7 +179,7 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
     // Expose live arguments only when no suspension remains before the call.
     for (const {i,ref,modifier,implicit} of references) {
       const write = modifier === 'in' ? ()=>{ throw new TypeError('Read-only argument'); } : ref.set;
-      const location = referenceArgument(ref.type ?? 'var',modifier,ref.get,write,p.signal,ref);
+      const location = scriptReference(p,ref.type ?? 'var',modifier,ref.get,write,ref);
       if (implicit) hints[i].location = location;
       else args[i] = location;
     }
@@ -698,9 +701,9 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
         if (cell && boxes(type)) cell.boxedType = hint.boxedType ?? hint.type;
         break;
       }
-      case 'expr': yield* run(node.expr); break;
+      case 'expr': yield* expression(node.expr,frame,undefined,{discard:true}); break;
       case 'expressions':
-        for (const item of node.items) yield* run(item);
+        for (const item of node.items) yield* expression(item,frame,undefined,{discard:true});
         break;
       case 'return': {
         const hint = {};
@@ -734,7 +737,7 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
           if (result?.label && result.label !== node.label) return result;
           if (result?.flow === 'break') break;
           if (result && result.flow !== 'continue') return result;
-          for (const update of node.update ?? []) yield* expression(update,inner);
+          for (const update of node.update ?? []) yield* expression(update,inner,undefined,{discard:true});
         }
         break;
       }
@@ -833,8 +836,9 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
       if (step.value?.[yielded]) return step;
       if (!(step.value instanceof Promise)) throw new TypeError('Expected task');
       let value, method = 'next';
-      try { value = await suspended(step.value,p.signal); }
+      try { value = await suspended(step.value,signal); }
       catch (error) { value = error; method = 'throw'; }
+      if (signal.aborted) throw new Error('Instance disposed');
       step = resume(() => handlers.turn(iterator,method,value));
     }
     return step;
@@ -893,10 +897,16 @@ export function asyncBody(p, body, locals, {enumerating=false,releaseToken,conte
   // Both suspended returns and ordinary return statements inside this
   // body target T, even when the last await is in a preceding statement.
   const executionFrame = resultType ? {...locals,result:resultType} : locals;
+  // A discarded async void call has no observer. Host calls and timer
+  // callbacks keep their promise and report failures through their own path.
+  const report = context?.discard && locals.result==='void' && p.entryError?.();
   const task = drive(execute(body,executionFrame)).then(({value:result}) => {
     if (boxes(resultType) && result) resultBoxes.set(task,result.boxedType ?? result.type);
     return nested ? preserveTask(result?.value) : result?.value;
   });
-  task.catch(() => {});
+  if (report) task.catch(error => {
+    if (!signal.aborted) return report(error);
+  }).catch(() => {});
+  else task.catch(() => {});
   return task;
 }

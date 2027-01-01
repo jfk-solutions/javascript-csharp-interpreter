@@ -14,6 +14,12 @@ export function isReference(value) {
   return references.has(value);
 }
 
+// Capture the owner at argument creation. A retained cell may be called by
+// the host after control has returned or while another entry is active.
+export function scriptReference(p,type,modifier,read,write,location) {
+  return referenceArgument(type,modifier,read,write,p.entrySignal?.() ?? p.signal,location);
+}
+
 // Host cells outlive a session. Bind checks only to the argument passed to
 // this call, so reusing a cell never retains an earlier session's grants.
 export function checkedHostArguments(args,isType,signal) {
@@ -42,7 +48,10 @@ export function referenceArgument(type, modifier, read, write, signal, location)
   // properties, which are the only host members available to C# scripts.
   const methods = Object.freeze({
     type, modifier,
-    get boxedType() { return assigned ? location?.boxedType : undefined; },
+    get boxedType() {
+      check();
+      return assigned ? location?.boxedType : undefined;
+    },
     set boxedType(type) {
       check();
       if (location && modifier !== 'in') location.boxedType = type;

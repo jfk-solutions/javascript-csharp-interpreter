@@ -6,9 +6,23 @@ export const WatcherChangeTypes = Object.freeze({Created:1,Deleted:2,Changed:4,R
 
 // One subscription set per mounted tree. Deliver after the write commits,
 // inside the writer's invocation budget. No polling, timers or OS handles.
-export function virtualWatchers({tick=()=>{},signal,tag,run}) {
+export function virtualWatchers({tick=()=>{},signal,entrySignal,tag,run}) {
   const active = new Set();
+  const owners = new WeakMap();
   signal?.addEventListener('abort',()=>active.clear(),{once:true});
+  // Only enabled watchers need a strong reference. A disabled watcher kept
+  // in a static field still checks its original owner's signal on restart.
+  function track(owner,watcher) {
+    if (!owner || owner===signal) return;
+    let watchers = owners.get(owner);
+    if (!watchers) {
+      owners.set(owner,watchers=new Set());
+      owner.addEventListener('abort',()=>{
+        for (const item of watchers) item.Dispose();
+      },{once:true});
+    }
+    watchers.add(watcher);
+  }
   function notify(full,kind,old) {
     if (!active.size) return;
     const leaf = full.slice(full.lastIndexOf('/')+1);
@@ -20,10 +34,11 @@ export function virtualWatchers({tick=()=>{},signal,tag,run}) {
   function factory(Path,Directory) {
     return function FileSystemWatcher(...args) {
       if (args.length>2) throw new TypeError('Expected optional path and filter');
+      const owner = entrySignal?.();
       let disposed = false, path = '', prefix, filter = '*', nested = false;
       const listeners = {Changed:new Set(),Created:new Set(),Deleted:new Set(),Renamed:new Set()};
       function ensure() {
-        if (disposed || signal?.aborted)
+        if (disposed || signal?.aborted || owner?.aborted)
           throw new Thrown(makeException('ObjectDisposedException','FileSystemWatcher disposed.'));
       }
       function subscribe(kind) {
@@ -89,14 +104,20 @@ export function virtualWatchers({tick=()=>{},signal,tag,run}) {
         set EnableRaisingEvents(value) {
           ensure();
           if (typeof value!=='boolean') throw new TypeError('Expected Boolean');
-          if (!value) { active.delete(receive); return; }
+          if (!value) {
+            active.delete(receive);
+            owners.get(owner)?.delete(watcher);
+            return;
+          }
           if (!prefix) throw new Thrown(makeException('ArgumentException','Watcher path is required.'));
           if (!active.has(receive) && active.size>=1024) throw new RangeError('File watcher limit');
+          track(owner,watcher);
           active.add(receive);
         },
         Dispose() {
           disposed = true;
           active.delete(receive);
+          owners.get(owner)?.delete(watcher);
           for (const group of Object.values(listeners)) group.clear();
         }
       });

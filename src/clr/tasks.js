@@ -15,6 +15,29 @@ const TaskCreationOptions = Object.freeze({None:0, RunContinuationsAsynchronousl
 const boxes = type => ['object','dynamic'].includes(simple(type));
 const maxTimer = 2147483647;
 
+// Record ownership at registration. Timer and promise callbacks usually run
+// without a current entry, and the same session can have many active entries.
+function ownerSignal(context) {
+  const owner = context.entrySignal?.() ?? context.signal;
+  if (owner.aborted) throw new Error('Instance disposed');
+  return owner;
+}
+
+// Keep one abort listener per entry even for a batch of many delays.
+const cleanups = new WeakMap();
+function onDispose(owner,release) {
+  let active = cleanups.get(owner);
+  if (!active) {
+    cleanups.set(owner,active = new Set());
+    owner.addEventListener('abort',()=>{
+      for (const cancel of active) cancel();
+      active.clear();
+    },{once:true});
+  }
+  active.add(release);
+  return ()=>active.delete(release);
+}
+
 function taskItem(hints,types) {
   if (types?.[0]) return types[0];
   const type = hints[0]?.type ?? '';
@@ -85,10 +108,12 @@ export function threading(context) {
     if (first.canceled || second.canceled) return {token:token({canCancel:true,canceled:true})};
     if (signal.aborted) throw new Error('Instance disposed');
     if (links.size >= 256) throw new RangeError('Linked iterator token limit');
+    const owner = ownerSignal(context);
     const source = CancellationTokenSource();
     const value = source.Token;
     function release() {
       if (!links.delete(release)) return;
+      detach();
       first.subscriptions.delete(cancel);
       second.subscriptions.delete(cancel);
       source.Dispose();
@@ -97,22 +122,25 @@ export function threading(context) {
       try { source.Cancel(); }
       finally { release(); }
     }
+    const detach = onDispose(owner,release);
     links.add(release);
     first.subscriptions.add(cancel);
     second.subscriptions.add(cancel);
     return {token:value,release};
   });
   function CancellationTokenSource(delay) {
+    const owner = ownerSignal(context);
     const state = {canCancel:true,canceled:false,subscriptions:new Set()};
     const value = token(state);
-    let disposed = false, handle;
+    let disposed = false, handle, detach;
     function check() {
-      if (disposed || signal.aborted) throw new Error('CancellationTokenSource disposed');
+      if (disposed || owner.aborted) throw new Error('CancellationTokenSource disposed');
     }
     function clear() {
       if (handle === undefined) return;
       clearTimeout(handle);
-      timers.delete(handle);
+      timers.delete(clear);
+      detach();
       handle = undefined;
     }
     function Cancel() {
@@ -131,7 +159,8 @@ export function threading(context) {
       if (ms === -1) return;
       if (timers.size >= 64) throw new RangeError('Outstanding cancellation timer limit');
       handle = setTimeout(Cancel,ms);
-      timers.add(handle);
+      detach = onDispose(owner,clear);
+      timers.add(clear);
     }
     if (delay !== undefined) CancelAfter(delay);
     const source = Object.freeze({
@@ -148,9 +177,10 @@ export function threading(context) {
   // is rejected instead of simulating a timeout.
   function AutoResetEvent(initial) {
     if (typeof initial !== 'boolean') throw new TypeError('Expected initial event state');
+    const owner = ownerSignal(context);
     let ready = initial, disposed = false;
     function check() {
-      if (disposed || signal.aborted) throw new Error('AutoResetEvent disposed');
+      if (disposed || owner.aborted) throw new Error('AutoResetEvent disposed');
     }
     const value = Object.freeze({
       Set() { check(); ready = true; return true; },
@@ -192,16 +222,21 @@ export function threading(context) {
       if (result !== undefined) throw new TypeError('Thread.Sleep callback must return void');
     }
   });
-  let indefinite = 0;
   registerSleep?.(Thread,delay=>{
     tick();
     const ms = milliseconds(delay,true);
-    if (timers.size+indefinite>=64) throw new RangeError('Outstanding timer limit');
-    return new Promise(resolve=>{
-      // The async driver rejects outstanding waits on disposal, including -1.
-      if (ms===-1) { indefinite++; return; }
-      const handle = setTimeout(()=>{ timers.delete(handle); resolve(); },ms);
-      timers.add(handle);
+    const owner = ownerSignal(context);
+    if (timers.size>=64) throw new RangeError('Outstanding timer limit');
+    return new Promise((resolve,reject)=>{
+      const handle = ms===-1 ? undefined : setTimeout(()=>{ release(); resolve(); },ms);
+      function release() {
+        detach();
+        timers.delete(cancel);
+        if (handle!==undefined) clearTimeout(handle);
+      }
+      function cancel() { release(); reject(new Error('Instance disposed')); }
+      const detach = onDispose(owner,cancel);
+      timers.add(cancel);
     });
   });
   return {
@@ -212,7 +247,7 @@ export function threading(context) {
       canceled ? token({canCancel:true,canceled:true}) : None},
     dispose() {
       for (const release of links) release();
-      for (const handle of timers) clearTimeout(handle);
+      for (const cancel of timers) cancel();
       timers.clear();
     }
   };
@@ -361,11 +396,13 @@ export function tasks(context) {
   // the JS promise and user continuations resume on the microtask queue.
   function deferredTask(release) {
     if (pending.size >= 256) throw new RangeError('Pending task continuation limit');
+    const owner = ownerSignal(context);
     let resolve, reject;
     const task = new Promise((ok,fail) => { resolve = ok; reject = fail; });
     const state = track(task);
     function finish(status,value,boxedType) {
       if (!pending.delete(cancel)) return false;
+      detach();
       release?.();
       state.status = status;
       if (status === TaskStatus.RanToCompletion) {
@@ -381,9 +418,11 @@ export function tasks(context) {
     }
     function cancel() {
       if (!pending.delete(cancel)) return;
+      detach();
       release?.();
       reject(new Error('Instance disposed'));
     }
+    const detach = onDispose(owner,cancel);
     pending.add(cancel);
     return {task,state,finish};
   }
@@ -498,22 +537,31 @@ export function tasks(context) {
       if (states.get(task).status >= TaskStatus.RanToCompletion) queue.push(task);
       else remaining.set(task,(remaining.get(task) ?? 0) + 1);
     }
-    let claimed = false, index = 0, wake;
+    const owner = ownerSignal(context);
+    let claimed = false, index = 0, wake, detach;
     function release() {
+      detach?.();
       pending.delete(release);
       for (const task of remaining.keys()) states.get(task).listeners.delete(done);
+      // Another entry may have started a move on this sequence. Its own
+      // signal stays live when the producing entry goes away.
+      if (owner.aborted) wake?.();
       remaining.clear();
       queue.length = 0;
     }
     function done(task) {
       const count = remaining.get(task);
       remaining.delete(task);
-      if (!remaining.size) pending.delete(release);
+      if (!remaining.size) {
+        detach();
+        pending.delete(release);
+      }
       for (let i=0; i<count; i++) queue.push(task);
       wake?.();
     }
     if (remaining.size) {
       if (pending.size >= 256) throw new RangeError('Pending task continuation limit');
+      detach = onDispose(owner,release);
       pending.add(release);
       for (const task of remaining.keys()) (states.get(task).listeners ??= new Set()).add(done);
     }
@@ -531,7 +579,7 @@ export function tasks(context) {
         queue[index++] = undefined;
       }
       function MoveNextAsync() {
-        if (signal.aborted) throw new Error('Instance disposed');
+        if (owner.aborted) throw new Error('Instance disposed');
         if (closed || !active && claimed) return FromResult(false);
         if (wake) throw new Thrown({Name:'InvalidOperationException',Message:'A move is already pending.'});
         claimed = active = true;
@@ -557,6 +605,10 @@ export function tasks(context) {
         }
         source?.subscriptions?.add(cancel);
         wake = ()=>{
+          if (owner.aborted) {
+            move.finish(TaskStatus.Faulted,new Error('Instance disposed'));
+            return;
+          }
           consume();
           move.finish(TaskStatus.RanToCompletion,true);
         };
@@ -626,18 +678,22 @@ export function tasks(context) {
       if (typeof callback !== 'function') throw new TypeError('Expected callback');
       if (pending.size >= 256) throw new RangeError('Pending task continuation limit');
       const resume = capture();
+      const owner = ownerSignal(context);
+      const report = context.entryError?.() ?? onError;
       function cancel() {
+        detach();
         pending.delete(cancel);
         state.listeners?.delete(ready);
       }
       function ready() {
         Promise.resolve().then(() => {
           cancel();
-          if (!signal.aborted) return resume(callback);
+          if (!owner.aborted) return resume(callback);
         }).catch(error => {
-          if (onError && !signal.aborted) return onError(error);
+          if (!owner.aborted) return report?.(error);
         }).catch(() => {});
       }
+      const detach = onDispose(owner,cancel);
       pending.add(cancel);
       if (state.status >= TaskStatus.RanToCompletion) ready();
       else (state.listeners ??= new Set()).add(ready);
@@ -668,9 +724,11 @@ export function tasks(context) {
       if (source?.canceled) return canceled(token);
       if (ms === 0) return Task.CompletedTask;
       if (timers.size >= 64) throw new RangeError('Outstanding timer limit');
+      const owner = ownerSignal(context);
       const task = new Promise((resolve,reject) => {
         let handle;
         function release() {
+          detach();
           if (handle !== undefined) clearTimeout(handle);
           timers.delete(release);
           source?.subscriptions?.delete(cancel);
@@ -694,8 +752,10 @@ export function tasks(context) {
             resolve();
           },slice);
         }
+        function dispose() { release(); reject(new Error('Instance disposed')); }
+        const detach = onDispose(owner,dispose);
         if (ms !== -1) schedule(ms);
-        timers.set(release,() => { release(); reject(new Error('Instance disposed')); });
+        timers.set(release,dispose);
         source?.subscriptions?.add(cancel);
       });
       track(task);
@@ -707,10 +767,18 @@ export function tasks(context) {
       const source = control(token);
       if (source?.canceled) return canceled(token);
       const resume = capture();
-      const task = Promise.resolve().then(() => {
+      const owner = ownerSignal(context);
+      const work = Promise.resolve().then(() => {
+        if (owner.aborted) throw new Error('Instance disposed');
         if (source?.canceled) throw cancellation(tag,token);
         state.status = TaskStatus.Running;
         return resume(() => callback());
+      });
+      // A host callback may return a promise which never settles. Disposal
+      // rejects the script task even if the host cannot cancel its operation.
+      const task = new Promise((resolve,reject)=>{
+        const detach = onDispose(owner,()=>reject(new Error('Instance disposed')));
+        work.then(value=>{ detach(); resolve(value); },error=>{ detach(); reject(error); });
       });
       const state = track(task,TaskStatus.WaitingToRun);
       return task;

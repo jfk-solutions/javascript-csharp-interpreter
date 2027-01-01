@@ -1,5 +1,5 @@
 import {candidate} from './bindings.js';
-import {referenceArgument} from './references.js';
+import {scriptReference} from './references.js';
 
 const hints = Symbol.for('csharp.hints');
 const handlerAttribute = /^(?:global::)?(?:System\.Runtime\.CompilerServices\.)?InterpolatedStringHandler(?:Attribute)?$/;
@@ -34,7 +34,7 @@ export function interpolationHandlers(p) {
     let flag;
     if (gated.length) {
       let enabled;
-      flag = referenceArgument('bool','out',()=>enabled,value=>{ enabled = value; },p.signal);
+      flag = scriptReference(p,'bool','out',()=>enabled,value=>{ enabled = value; });
       args.push(flag);
       args[hints].push({type:'bool',modifier:'out'});
       // Check applicability without running either overload. A constructor

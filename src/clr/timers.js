@@ -14,9 +14,24 @@ function boolean(value) {
 
 // Schedule the next tick only after the current handlers have returned. This
 // bounds outstanding work when a script awaits something slower than Interval.
-export function timers({tick,run,signal,onError,getInvocationList,tag}) {
-  const events = new WeakMap(), active = new Set();
-  let pending = 0;
+export function timers({tick,run,signal,onError,entrySignal,entryError,getInvocationList,tag}) {
+  const events = new WeakMap(), active = new Map(), pending = new Map();
+  const watching = new WeakSet();
+
+  // Keep the limits session-wide, with one abort listener per owning entry.
+  // A one-shot timer can still have an outstanding handler after Stop().
+  function watch(owner) {
+    if (owner===signal || watching.has(owner)) return;
+    watching.add(owner);
+    owner.addEventListener('abort',()=>{
+      for (const [timer,scope] of active) if (scope===owner) timer.Dispose();
+      for (const [timer,scope] of pending) {
+        if (scope!==owner) continue;
+        timer.Dispose();
+        pending.delete(timer);
+      }
+    },{once:true});
+  }
   function ElapsedEventHandler(callback) {
     if (typeof callback !== 'function') throw new TypeError('Expected timer delegate');
     return callback;
@@ -24,11 +39,13 @@ export function timers({tick,run,signal,onError,getInvocationList,tag}) {
 
   function Timer(delay = 100) {
     tick();
+    const owner = entrySignal?.() ?? signal;
+    const report = entryError?.() ?? onError;
     let period = interval(delay), autoReset = true, elapsed = null;
     let disposed = false, busy = false, handle;
 
     function check() {
-      if (disposed || signal.aborted) throw new Error('Timer disposed');
+      if (disposed || signal.aborted || owner.aborted) throw new Error('Timer disposed');
     }
 
     function cancel() {
@@ -45,7 +62,8 @@ export function timers({tick,run,signal,onError,getInvocationList,tag}) {
       check();
       if (active.has(timer)) return;
       if (active.size >= timerLimit) throw new RangeError('Active timer limit exceeded');
-      active.add(timer);
+      watch(owner);
+      active.set(timer,owner);
       schedule();
     }
 
@@ -62,34 +80,35 @@ export function timers({tick,run,signal,onError,getInvocationList,tag}) {
 
     function fail(error) {
       Stop();
-      if (!disposed && !signal.aborted && onError) {
+      if (!disposed && !signal.aborted && !owner.aborted && report) {
         try {
-          const result = onError(error);
+          const result = report(error);
           if (result instanceof Promise) result.catch(() => {});
         } catch { /* A host reporting error must not restart the timer. */ }
       }
     }
 
     function finish() {
-      pending--;
+      pending.delete(timer);
       busy = false;
       schedule();
     }
 
     function fire() {
       handle = undefined;
-      if (!active.has(timer) || signal.aborted) return;
+      if (!active.has(timer) || signal.aborted || owner.aborted) return;
       if (!autoReset) Stop();
       if (!elapsed) return schedule();
-      if (pending >= timerLimit) return fail(new RangeError('Pending timer limit exceeded'));
+      if (pending.size >= timerLimit) return fail(new RangeError('Pending timer limit exceeded'));
       busy = true;
-      pending++;
+      pending.set(timer,owner);
       try {
         const tasks = [];
         const args = Object.freeze({SignalTime:new Date()});
         tag(args,'ElapsedEventArgs','System.Timers.ElapsedEventArgs','EventArgs');
         run(() => {
           for (const handler of getInvocationList(elapsed)) {
+            if (owner.aborted || signal.aborted) break;
             tick();
             const result = handler(timer,args);
             if (result instanceof Promise) {
@@ -131,6 +150,10 @@ export function timers({tick,run,signal,onError,getInvocationList,tag}) {
   return {
     classes:{Timer,ElapsedEventHandler},
     member(value,key) { if (key === 'Elapsed') return events.get(value); },
-    dispose() { for (const timer of active) timer.Dispose(); }
+    dispose() {
+      for (const timer of active.keys()) timer.Dispose();
+      for (const timer of pending.keys()) timer.Dispose();
+      pending.clear();
+    }
   };
 }

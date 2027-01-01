@@ -244,7 +244,7 @@ export interface InterpreterOptions {
   virtualDrives?: Iterable<readonly [root: string, type: 'Unknown'|'NoRootDirectory'|'Removable'|'Fixed'|'Network'|'CDRom'|'Ram']>;
   /** Absolute directory from virtualFiles for resolving relative script paths. Defaults to '/'. */
   virtualWorkingDirectory?: string;
-  /** Map a leading relative path segment to an absolute directory in virtualFiles. */
+  /** Map a leading relative segment or absolute path prefix to a directory in virtualFiles. */
   virtualPathAliases?: Readonly<Record<string, string>>;
   /** Snapshot of ping responses. No DNS resolution or network traffic. */
   virtualPing?: readonly {readonly host:string; readonly address?:string; readonly status?:number; readonly roundtripTime?:number}[];
@@ -306,7 +306,14 @@ export interface InterpreterOptions {
   maxSteps?: number;
   maxDepth?: number;
 }
+export interface ScriptBindings extends Pick<InterpreterOptions, 'globals' | 'classes' | 'onError'> {
+  /** Called when this entry is disposed. */
+  onDispose?: () => void;
+}
 export interface ScriptEntry {
+  /** Aborted when the entry or its session is disposed. */
+  readonly signal: AbortSignal;
+  dispose(): void;
   /** Filter entry candidates before overload resolution. Only synchronous true permits a candidate. */
   invokeWhere(name: string, allow: (method: MethodDeclaration, declaringType: string) => boolean, ...args: unknown[]): unknown;
   /** Only public instance methods of objects created by this script are candidates. */
@@ -318,7 +325,6 @@ export interface ScriptInstance extends ScriptEntry {
   refreshFiles(options?: {readonly notify?: boolean}): Promise<number>;
   /** Persist pending provider edits and return the number of changes. */
   flush(): Promise<number>;
-  dispose(): void;
 }
 export interface ScriptSession {
   /** Refresh the shared filesystem snapshot. Set notify to true to raise FileSystemWatcher events. */
@@ -326,6 +332,7 @@ export interface ScriptSession {
   flush(): Promise<number>;
   create(className?: string, ...constructorArgs: unknown[]): ScriptEntry;
   createWithGlobals(entryGlobals: Record<string, unknown>, className?: string, ...constructorArgs: unknown[]): ScriptEntry;
+  createWithBindings(bindings: ScriptBindings, className?: string, ...constructorArgs: unknown[]): ScriptEntry;
   dispose(): void;
 }
 export class CSharpInterpreter {

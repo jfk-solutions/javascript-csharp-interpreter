@@ -80,10 +80,11 @@ export function consoleInput(runtime,output,newLine) {
   const {consoleProvider:provider,signal,registerCooperative,tick=()=>{}} = runtime;
   const input = provider?.read ?? provider?.readLine;
   const keys = new WeakSet();
-  const pending = new Set();
-  let chunk = '', cursor = 0, skipLF = false, eof = false, tail, queued = 0;
-  function check() {
-    if (signal?.aborted) throw new Error('Instance disposed');
+  const pending = new WeakMap();
+  const backlog = new Set();
+  let chunk = '', cursor = 0, skipLF = false, eof = false, reading = false, queued = 0;
+  function check(owner) {
+    if (signal?.aborted || owner?.aborted) throw new Error('Instance disposed');
   }
   function request(fn,...args) {
     check();
@@ -94,38 +95,53 @@ export function consoleInput(runtime,output,newLine) {
   }
   if (provider) signal?.addEventListener('abort',()=>{
     chunk = '';
-    for (const reject of pending) reject(new Error('Instance disposed'));
-    pending.clear();
   },{once:true});
 
-  function wait(task) {
+  // An entry owns its outstanding operations, while buffered text belongs
+  // to the session. Share one abort listener across concurrent reads.
+  function waitersFor(owner) {
+    let waiters = owner && pending.get(owner);
+    if (!waiters) {
+      waiters = new Set();
+      if (owner) {
+        pending.set(owner,waiters);
+        owner.addEventListener('abort',()=>{
+          for (const reject of waiters) reject(new Error('Instance disposed'));
+          waiters.clear();
+        },{once:true});
+      }
+    }
+    return waiters;
+  }
+  function wait(task,owner) {
+    const waiters = waitersFor(owner);
     return new Promise((resolve,reject)=>{
-      pending.add(reject);
+      waiters.add(reject);
       try {
         Promise.prototype.then.call(task,value=>{
-          if (pending.delete(reject)) resolve(value);
+          if (waiters.delete(reject)) resolve(value);
         },()=>{
-          if (pending.delete(reject)) reject(providerFailure());
+          if (waiters.delete(reject)) reject(providerFailure());
         });
       } catch {
-        pending.delete(reject);
+        waiters.delete(reject);
         reject(providerFailure());
       }
-      if (signal?.aborted && pending.delete(reject)) reject(new Error('Instance disposed'));
+      if (owner?.aborted && waiters.delete(reject)) reject(new Error('Instance disposed'));
     });
   }
 
   // All text operations share one UTF-16 cursor. Delay the LF check after
   // a trailing CR so an interactive line never blocks waiting for more input.
-  function* text(mode,target) {
+  function* text(mode,target,owner) {
     let result = '', empty = 0, written = 0;
     for (;;) {
       if (cursor===chunk.length) {
         if (eof && target) return written;
         if (eof) return mode==='Read' || mode==='Peek' ? -1 : mode==='ReadLine' && !result ? null : result;
-        const reply = request(input,signal);
+        const reply = request(input,owner);
         const data = reply instanceof Promise ? yield reply : reply;
-        check();
+        check(owner);
         if (data===null) { eof=true; continue; }
         if (typeof data!=='string') throw new TypeError('Expected console input text or null');
         if (data.length>limit) throw new RangeError('Console input limit exceeded');
@@ -171,18 +187,19 @@ export function consoleInput(runtime,output,newLine) {
     }
   }
 
-  function* key(intercept=false) {
+  function* key(owner,intercept=false) {
     if (typeof intercept!=='boolean') throw new TypeError('Expected boolean intercept');
-    const reply = request(provider?.readKey,intercept,signal);
+    const reply = request(provider?.readKey,intercept,owner);
     const result = keyInfo(reply instanceof Promise ? yield reply : reply);
-    check();
+    check(owner);
     keys.add(result);
     runtime.tag?.(result,'ConsoleKeyInfo','System.ConsoleKeyInfo');
     return result;
   }
 
   function read(mode,cooperative,args) {
-    check();
+    const owner = runtime.entrySignal?.() ?? signal;
+    check(owner);
     const isText = mode!=='ReadKey';
     const block = mode==='ReadBuffer' || mode==='ReadBlock';
     if (block ? args.length!==3 : args.length>(isText ? 0 : 1))
@@ -190,7 +207,7 @@ export function consoleInput(runtime,output,newLine) {
     const target = block ? destination(args,tick) : null;
     if (target?.count===0) return 0;
     if (queued>=256) throw new RangeError('Pending console input limit exceeded');
-    const iterator = isText ? text(mode,target) : key(...args);
+    const iterator = isText ? text(mode,target,owner) : key(owner,...args);
     const resume = runtime.capture?.() ?? (fn=>fn());
     function advance(reply) {
       const {value,done} = iterator.next(reply);
@@ -199,21 +216,48 @@ export function consoleInput(runtime,output,newLine) {
         Promise.prototype.then.call(value,undefined,()=>{});
         throw new TypeError('Asynchronous console input requires createAsync');
       }
-      return wait(value).then(data=>resume(()=>advance(data)));
+      return wait(value,owner).then(data=>resume(()=>advance(data)));
     }
     // Serialize pending text reads so one chunk can satisfy multiple calls.
     // Keys are independent and never consume the buffered characters.
-    if (isText && tail && !cooperative) throw new TypeError('Console input is pending');
-    const start = ()=>resume(()=>advance());
-    const result = isText && tail ? tail.then(start,start) : advance();
+    let ownsCursor = false, result;
+    if (isText && reading) {
+      if (!cooperative) throw new TypeError('Console input is pending');
+      // Remove canceled entries even when the head of the queue never
+      // settles. A canceled waiter must not release another reader's turn.
+      const waiters = waitersFor(owner);
+      result = new Promise((resolve,reject)=>{
+        function cancel(error) {
+          backlog.delete(grant);
+          reject(error);
+        }
+        function grant() {
+          waiters.delete(cancel);
+          ownsCursor = true;
+          resolve();
+        }
+        waiters.add(cancel);
+        backlog.add(grant);
+      }).then(()=>{
+        check(owner);
+        return resume(()=>advance());
+      });
+    } else {
+      result = advance();
+      if (isText && result instanceof Promise) reading = ownsCursor = true;
+    }
     if (!(result instanceof Promise)) return result;
     queued++;
-    const task = result.finally(()=>{
-      if (task===tail) tail=undefined;
+    return result.finally(()=>{
       queued--;
+      if (ownsCursor) {
+        const next = backlog.values().next().value;
+        if (next) {
+          backlog.delete(next);
+          next();
+        } else reading = false;
+      }
     });
-    if (isText) tail = task;
-    return task;
   }
   const direct = mode=>(...args)=>read(mode,false,args);
   const cooperative = mode=>(...args)=>read(mode,true,args);

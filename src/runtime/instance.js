@@ -4,6 +4,7 @@ import {hostOperands} from './host-operands.js';
 import {withExceptionFrame,captureExceptionFrames,matchesException} from './errors.js';
 import { canonical,generics,nullableSyntax } from './generics.js';
 import { hostBindings,hostCall } from './host.js';
+import { entryLifetime,cleanup } from './entry-lifetime.js';
 import { cooperativeCalls } from './cooperative.js';
 import { boxedAt, markBox } from './boxing.js';
 import { itemType } from './patterns.js';
@@ -71,8 +72,12 @@ class BoxedArrayCell {
 export function createSession(unit,options,extra,perEntry=true) {
   const {globals,classes:factories,maxSteps,maxDepth,write} = options;
   let currentEntry;
+  const liveEntries = new Set();
+  const entrySignal = ()=>currentEntry?.signal ?? lifetime.signal;
+  const entryError = ()=>currentEntry?.onError ?? options.onError;
   const entryMethods = new WeakMap();
   function withEntry(entry,fn) {
+    if (disposed || entry?.disposed) throw new Error('Instance disposed');
     if (entry === currentEntry) return fn();
     const saved = currentEntry;
     currentEntry = entry;
@@ -83,7 +88,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     // Standalone scripts can never switch globals during a callback.
     if (!perEntry) return fn;
     const entry = currentEntry;
-    return (...args)=>entry === currentEntry ? fn(...args) : withEntry(entry,()=>fn(...args));
+    return (...args)=>withEntry(entry,()=>fn(...args));
   }
   // The linker replaces member lists on session-local declarations only.
   // Open generic types can otherwise point directly into the parsed unit.
@@ -103,7 +108,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (type?.kind === 'record' && type.base && !linkedRecords.has(type)) hierarchy(type);
     return type;
   }
-  const host = hostBindings({tick,resume});
+  const host = hostBindings({tick,resume,entrySignal});
   const cooperative = cooperativeCalls(host);
 
   const objects = new WeakMap(), statics = new Map(), callbacks = new WeakMap();
@@ -116,7 +121,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   }
   let disposed = false, budget = {steps:0}, depth = 0, currentMethod;
   function tick() {
-    if (disposed) throw new Error('Instance disposed');
+    if (disposed || currentEntry?.disposed) throw new Error('Instance disposed');
     if (++budget.steps > maxSteps) throw new RangeError('Step limit exceeded');
   }
   function resume(fn) {
@@ -247,7 +252,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     },(owner,args)=>construct(fullName(owner),args,null,undefined,owner));
   const {copyValue,structKey,clone:cloneStorage,valueEquals} = scriptValues(objects,lookupType,coerce,tick,()=>inline);
   const inline = inlineArrays({objects,lookupType,tick,coerce,copyValue,defaultValue});
-  const execution = {tick,run,resume,capture,bindEntry,copyValue,structKey,valueEquals,extraLevels:new WeakMap(),running:()=>depth>0,signal:lifetime.signal};
+  const execution = {tick,run,resume,capture,bindEntry,entrySignal,entryError,copyValue,structKey,valueEquals,extraLevels:new WeakMap(),running:()=>depth>0,signal:lifetime.signal};
   if (userConversion) execution.collectionParameters = new WeakMap();
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,consoleProvider:options.consoleProvider,
     environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
@@ -275,7 +280,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       if (!info || !!info.static !== !!method.static) throw new TypeError('Invalid bound method receiver');
       // Expression trees and CIL select the overload ahead of time. A CIL
       // call can explicitly target the base implementation of a virtual slot.
-      return withEntry(info.entry ?? currentEntry,()=>run(()=>{
+      return withEntry(info.static ? currentEntry : info.entry,()=>run(()=>{
         const selected = dispatch.selectMethod(info,[{owner,methods:[method]}],args,[],types,virtual);
         return execute(receiver,selected,{});
       }));
@@ -449,7 +454,7 @@ export function createSession(unit,options,extra,perEntry=true) {
 
   function bodyValue(body,locals,context) {
     if (!body) throw new Error('Missing method implementation');
-    if (body.async) return asyncBody(p,body,locals);
+    if (body.async) return asyncBody(p,body,locals,{context});
     if (body.cooperative) return asyncBody(p,body,locals,{context});
     if (body.iterator) return iteratorBody(p,body,locals);
     const result = statement(body,locals);
@@ -923,7 +928,7 @@ export function createSession(unit,options,extra,perEntry=true) {
       const parentRef = scriptMember(objects.get(staticObject(outer)),key);
       if (parentRef) return parentRef;
     }
-    const global = (currentEntry && hostReference(currentEntry,key,host,'entry')) ??
+    const global = (currentEntry?.globals && hostReference(currentEntry.globals,key,host,'entry')) ??
       hostReference(globals,key,host,true);
     if (global) return global;
     if (discard && key === '_') return {set() {}};
@@ -1094,7 +1099,8 @@ export function createSession(unit,options,extra,perEntry=true) {
       return info.receiver;
     }
     const key = simple(expand(name,owner));
-    if (own(factories,key)) return hostCall(host.bind(factories[key],factories),args,typeArguments(name));
+    const source = currentEntry?.classes && own(currentEntry.classes,key) ? currentEntry.classes : factories;
+    if (own(source,key)) return hostCall(host.bind(source[key],source),args,typeArguments(name));
     if (own(clr.classes,key)) {
       const types = typeArguments(name);
       const value = hostCall(clr.classes[key],args,types,{types});
@@ -1114,8 +1120,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     if (disposed) return;
     disposed = true;
     lifetime.abort();
-    clr.dispose();
-    host.dispose();
+    cleanup([...Array.from(liveEntries,entry=>entry.dispose),()=>clr.dispose(),()=>host.dispose()]);
   }
   function referenceMatches(value,type) {
     const declared = nullableSyntax(type);
@@ -1123,7 +1128,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   }
   // Never reuse a cached unfiltered method group or evaluate a property
   // getter while selecting candidates for an external callback.
-  function approvedCall(receiver,name,allow,args,publicInstanceOnly) {
+  function approvedCall(receiver,name,allow,args,publicInstanceOnly,caller=currentEntry) {
     if (disposed) throw new Error('Instance disposed');
     if (typeof allow !== 'function') throw new TypeError('Expected method predicate');
     const info = objects.get(receiver);
@@ -1135,12 +1140,15 @@ export function createSession(unit,options,extra,perEntry=true) {
           !!m.static===isStatic && m.body);
         if (!group.length) continue;
         const owner = fullName(type);
-        const allowed = group.filter(method=>
-          (!publicInstanceOnly || method.modifiers?.includes('public') && !method.explicitInterface) &&
-          allow(method,owner)===true);
+        const allowed = group.filter(method=>{
+          if (publicInstanceOnly && (!method.modifiers?.includes('public') || method.explicitInterface)) return false;
+          const approved = allow(method,owner)===true;
+          if (disposed || caller?.disposed || currentEntry?.disposed) throw new Error('Instance disposed');
+          return approved;
+        });
         if (!allowed.length) throw new Error('No approved overload: '+name);
         if (disposed) throw new Error('Instance disposed');
-        if (options.checkHostReferences) checkedHostArguments(args,referenceMatches,lifetime.signal);
+        if (options.checkHostReferences) checkedHostArguments(args,referenceMatches,entrySignal());
         return invoke(isStatic ? staticObject(type) : receiver,allowed,args,undefined,undefined,type);
       }
     }
@@ -1173,32 +1181,45 @@ export function createSession(unit,options,extra,perEntry=true) {
     const instance = construct(fullName(entry),constructorArgs);
     const info = objects.get(instance);
     return {
+      signal:entrySignal(),
+      dispose:currentEntry?.dispose ?? dispose,
       invokeWhere:bindEntry((name,allow,...args)=>{
         return approvedCall(instance,name,allow,args,false);
       }),
-      invokeOnWhere(receiver,name,allow,...args) {
-        return withEntry(objects.get(receiver)?.entry,()=>approvedCall(receiver,name,allow,args,true));
-      },
+      invokeOnWhere:bindEntry((receiver,name,allow,...args)=>{
+        const caller = currentEntry;
+        return withEntry(objects.get(receiver)?.entry,()=>approvedCall(receiver,name,allow,args,true,caller));
+      }),
       invoke:bindEntry((name,...args)=>{
         if (disposed) throw new Error('Instance disposed');
         const fn = scriptMember(info,name)?.get();
         if (!callbacks.has(fn)) throw new Error('Unknown method: ' + name);
-        if (options.checkHostReferences) checkedHostArguments(args,referenceMatches,lifetime.signal);
+        if (options.checkHostReferences) checkedHostArguments(args,referenceMatches,entrySignal());
         return fn(...args);
       })
     };
   }
   function create(className,...args) {
-    return withEntry(undefined,()=>open(className,args));
+    return perEntry ? createWithBindings({},className,...args) : open(className,args);
+  }
+  function createWithBindings(bindings,className,...args) {
+    if (disposed) throw new Error('Instance disposed');
+    const entry = entryLifetime(bindings,liveEntries,host);
+    try { return withEntry(entry,()=>open(className,args)); }
+    catch (error) {
+      try { entry.dispose(); }
+      catch (failure) { throw new AggregateError([error,failure],'Entry creation and cleanup failed',{cause:error}); }
+      throw error;
+    }
   }
   function createWithGlobals(entryGlobals,className,...args) {
     if (!entryGlobals || typeof entryGlobals !== 'object' || Array.isArray(entryGlobals))
       throw new TypeError('Expected an entry globals object');
-    return withEntry(entryGlobals,()=>open(className,args));
+    return createWithBindings({globals:entryGlobals},className,...args);
   }
   async function noFiles() {
     if (disposed) throw new Error('Instance disposed');
     return 0;
   }
-  return {create,createWithGlobals,dispose,flush:noFiles,refreshFiles:noFiles};
+  return {create,createWithGlobals,createWithBindings,dispose,flush:noFiles,refreshFiles:noFiles};
 }

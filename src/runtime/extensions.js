@@ -1,5 +1,5 @@
 import {read,candidate,choose} from './bindings.js';
-import {referenceArgument} from './references.js';
+import {scriptReference} from './references.js';
 import {scalarType} from './generics.js';
 import {extensionTypes,extensionBlockTypes} from './extension-types.js';
 
@@ -129,7 +129,7 @@ export function extensions(classes,p,callback,execute,fullName,imports) {
           if (param.modifier==='ref' && !param.readonly) {
             const ref = context.receiverRef;
             if (!ref?.set) { missingRef = true; continue; }
-            receiver = referenceArgument(type,'ref',ref.get,ref.set,p.signal);
+            receiver = scriptReference(p,type,'ref',ref.get,ref.set);
             hint.modifier = 'ref';
           }
           // A reduced extension call supplies its receiver as argument zero.

@@ -12,7 +12,8 @@ const groups = {
   'Script execution': ['bytecode-branches','conditional-results','null-operators','member-cache','source-bytecode','expressions','expression-render','nameof','objects','record-format','dispatch','statements','overloads','binding','partial-methods','parity','emit'],
   'Core runtime': ['sha256','system','dates','encoding','json','math','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address','processes'],
   'Collections & LINQ': ['linq-callbacks','linq-defaults','linq-lambdas','linq-delegates','linq-extrema','linq-sums','arrays','collections','collections-decimal','collections-runtime','collections-namespaces','query','query-runtime'],
-  'Async & host APIs': ['runtime-entry','api','async','async-exceptions','async-iterator','certificates','http','http-listener','locations','interpreter','host','host-types','host-reference','references','timers','network-information','session','sockets'],
+  'Async & host APIs': ['runtime-entry','api','async','async-exceptions','async-iterator','certificates','http','http-listener','locations','interpreter','host','host-types','host-reference','references','timers','network-information','session','sockets',
+    'session-await','session-bindings','session-console','session-events','session-receivers','session-references','session-tasks','session-timers','session-watchers'],
   'Text & I/O': ['io-errors','xml','xml-serializer','virtual-files','virtual-overlay','compression','file-stream','memory-stream','stream-text','binary-reader','binary-writer']
 };
 const files = Object.values(groups).flat().map(name=>'test/'+name+'.test.js');

@@ -3,7 +3,7 @@ import { layouts } from './layout.js';
 import { boxedAt, markBox } from './boxing.js';
 import { itemType, patterns } from './patterns.js';
 import { lambda } from './lambdas.js';
-import { referenceArgument } from './references.js';
+import { scriptReference } from './references.js';
 import { composite } from './composites.js';
 import {isTuple,makeTuple,tupleFields} from './tuples.js';
 import { Thrown, makeException } from './errors.js';
@@ -315,12 +315,12 @@ export function expressions(p) {
     if (node.callerText !== undefined) hint.callerText = node.callerText;
     hint.typeOwner = locals.owner ?? p.scriptType(locals.receiver);
     if (node.kind !== 'out' && !['ref','out'].includes(node.modifier)) return evaluate(node,locals,type,hint);
-    if (node.name === '_') return referenceArgument(node.type ?? 'var',node.modifier,()=>null,()=>{},p.signal);
+    if (node.name === '_') return scriptReference(p,node.type ?? 'var',node.modifier,()=>null,()=>{});
     if (node.kind === 'out') declare(locals,node.name,null,node.type);
     const ref = reference(node.kind === 'out' ? {kind:'name',name:node.name} : node,locals);
     if (!ref.set) throw new Error('Expected writable argument');
     hint.type = ref.type;
-    return referenceArgument(ref.type ?? 'var',node.modifier,ref.get,ref.set,p.signal,ref);
+    return scriptReference(p,ref.type ?? 'var',node.modifier,ref.get,ref.set,ref);
   }
 
   function makeArray(node,locals,name) {
