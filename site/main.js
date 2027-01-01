@@ -32,7 +32,8 @@ initPlayground().catch(error=>{ $('status').textContent='Editor unavailable'; $(
 const counts = Object.values(__CHECKS__);
 const total = counts.reduce((sum,n)=>sum+n,0);
 $('total').textContent = total;
-for (const [key,n] of [['syntax',counts[0]],['execution',total-counts[0]]]) {
+const syntaxCount = __CHECKS__['Language syntax'];
+for (const [key,n] of [['syntax',syntaxCount],['execution',total-syntaxCount]]) {
   $(key).textContent=n;
   $(key).parentElement.nextElementSibling.firstElementChild.style.width=n/total*100+'%';
 }

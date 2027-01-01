@@ -95,10 +95,15 @@
     <section class="wrap block" id="embed">
       <div class="label">04 / Integration</div>
       <h2>Bring your own objects<span>.</span></h2>
-      <p>Expose a meter through <code>globals</code> and register a factory in <code>classes</code>. C# can then read the meter, construct a scale and write the result back to JavaScript.</p>
+      <div class="integration-switch" role="group" aria-label="Integration example">
+        <button aria-pressed="true" aria-controls="objects-intro host"><i data-icon="code"></i>Host objects</button>
+        <button aria-pressed="false" aria-controls="provider-intro host"><i data-icon="terminal"></i>File provider</button>
+      </div>
+      <p id="objects-intro">Expose a meter through <code>globals</code> and register a factory in <code>classes</code>. C# can then read the meter, construct a scale and write the result back to JavaScript.</p>
+      <p id="provider-intro" hidden>C# writes a reading to <code>/meter.txt</code>. JavaScript calls <code>flush()</code> to save changes in memory. Run twice with the same value to see the second write skipped. Reloading clears the file. <a href="https://github.com/jfk-solutions/javascript-csharp-interpreter/blob/main/docs/providers.md">Provider guide ↗</a></p>
       <div class="snippet"><div class="tools"><span class="file"><b>JS</b> host.mjs</span><button id="copy-host"><i data-icon="copy"></i><span>Copy</span></button></div>
         <pre id="host"></pre>
-        <div class="demo"><label>Meter.Value <input type="number" value="12" min="-10000" max="10000" id="meter"></label><button class="primary" id="execute"><i data-icon="play"></i> Run example</button><output id="result"></output></div>
+        <div class="demo"><label><span id="meter-label">Meter.Value</span> <input type="number" value="12" min="-10000" max="10000" id="meter"></label><button class="primary" id="execute"><i data-icon="play"></i> Run example</button><output id="result" for="meter" aria-live="polite"></output></div>
       </div>
       <p class="note">The example imports the local checkout’s ESM entry point. Copy it into <code>host.mjs</code> at the repository root and run <code>node host.mjs</code>. Only expose trusted wrappers. The interpreter is not a security sandbox.</p>
     </section>

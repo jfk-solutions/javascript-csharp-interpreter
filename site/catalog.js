@@ -514,8 +514,10 @@ export const catalog = [
   },
   {
     name:'System.Net.WebSockets',
-    description:'Accept an in-memory upgrade from a virtual HTTP listener and exchange text and binary fragments. No external socket is opened.',
+    description:'Accept virtual HTTP upgrades or connect a client through a host provider. Exchange text and binary messages.',
     types:[
+      type('ClientWebSocket','Options ConnectAsync State SubProtocol CloseStatus CloseStatusDescription ReceiveAsync SendAsync CloseAsync CloseOutputAsync Abort Dispose'),
+      type('ClientWebSocketOptions','AddSubProtocol'),
       type('WebSocket','CreateServerBuffer State SubProtocol CloseStatus CloseStatusDescription ReceiveAsync SendAsync CloseAsync CloseOutputAsync Abort Dispose'),
       type('HttpListenerWebSocketContext','WebSocket RequestUri Headers IsLocal'),
       type('WebSocketReceiveResult','Count MessageType EndOfMessage CloseStatus CloseStatusDescription'),
@@ -542,13 +544,13 @@ export const catalog = [
   },
   {
     name:'System.Net.Sockets',
-    description:'Exchange byte arrays with a virtual peer in memory. The host supplies virtualTcp. No DNS resolution or operating system sockets are used.',
+    description:'Exchange bytes with an in-memory peer or an explicit TCP provider. The Node.js adapter accepts approved IP and port pairs.',
     types:[
       type('AddressFamily','Unknown Unspecified InterNetwork InterNetworkV6'),
-      type('TcpClient','Connect BeginConnect EndConnect GetStream Connected Available NoDelay ReceiveTimeout SendTimeout Close Dispose',
+      type('TcpClient','Connect ConnectAsync BeginConnect EndConnect GetStream Connected Available NoDelay ReceiveTimeout SendTimeout Close Dispose',
         'Virtual connections complete synchronously. An unregistered endpoint can be refused by returning null.'),
-      type('NetworkStream','Read ReadByte Write WriteByte Flush CanRead CanWrite CanSeek CanTimeout ReadTimeout WriteTimeout DataAvailable Close Dispose',
-        'Reads drain queued bytes. An empty queue returns zero immediately. Timeout settings do not block the caller.'),
+      type('NetworkStream','Read ReadAsync ReadByte Write WriteAsync WriteByte Flush CanRead CanWrite CanSeek CanTimeout ReadTimeout WriteTimeout DataAvailable Close Dispose',
+        'In-memory reads return immediately. Provider reads can suspend the script until data arrives.'),
     ],
   },
   {
