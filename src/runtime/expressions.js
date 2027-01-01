@@ -1,4 +1,5 @@
 import { located } from './locations.js';
+import { layouts } from './layout.js';
 import { boxedAt, markBox } from './boxing.js';
 import { itemType, patterns } from './patterns.js';
 import { lambda } from './lambdas.js';
@@ -62,6 +63,7 @@ function offset(key,length) {
 }
 
 export function expressions(p) {
+  let managedLayout;
   const evaluate = p.diagnostics ? located(evaluateNode) : evaluateNode;
   const {tick,reference,scope,construct,convert,isType,declare,member,format,defaultValue} = p;
   const rowTypes = new WeakMap();
@@ -603,9 +605,8 @@ export function expressions(p) {
         return node.utf8 ? Array.from(new TextEncoder().encode(text),b=>{tick(); return b;}) : text;
       }
       case 'sizeof': {
-        const sizes = {bool:1,sbyte:1,byte:1,char:2,short:2,ushort:2,int:4,uint:4,float:4,long:8,ulong:8,double:8,decimal:16};
-        if (!Object.hasOwn(sizes,node.name)) throw new Error('Unsupported sizeof type');
-        return sizes[node.name];
+        managedLayout ??= layouts(p,message=>{ throw new TypeError('sizeof: '+message); },true);
+        return managedLayout(node.name,locals.owner ?? p.scriptType(locals.receiver)).size;
       }
       case 'is': {
         const source = {};

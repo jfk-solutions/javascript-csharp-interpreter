@@ -192,5 +192,57 @@ export function ipAddress({ tag } = {}) {
     },
     Equals: (a, b) => a === b || equals(a, b)
   });
-  return { globals: { IPAddress }, classes: { IPAddress: construct } };
+  const endpoints = new WeakSet();
+  function endpoint(address,port) {
+    function setAddress(value) {
+      if (value==null) fail('ArgumentNullException','Missing IP address');
+      if (!addresses.has(value)) fail('ArgumentException','Expected an IP address');
+      address = value;
+    }
+    function setPort(value) {
+      if (!Number.isInteger(value) || value<0 || value>65535)
+        fail('ArgumentOutOfRangeException','Port must be between 0 and 65535');
+      port = value;
+    }
+    setAddress(typeof address==='number' || typeof address==='bigint' ? construct(address) : address);
+    setPort(port);
+    const result = Object.freeze({
+      get Address(){ return address; }, set Address(value){ setAddress(value); },
+      get Port(){ return port; }, set Port(value){ setPort(value); },
+      get AddressFamily(){ return address.AddressFamily; },
+      Equals:other=>endpoints.has(other) && other.Port===port && equals(address,other.Address),
+      ToString:()=>address.AddressFamily===AddressFamily.InterNetworkV6 ?
+        '['+address.ToString()+']:'+port : address.ToString()+':'+port
+    });
+    endpoints.add(result);
+    tag?.(result,'IPEndPoint','System.Net.IPEndPoint','EndPoint','System.Net.EndPoint');
+    return result;
+  }
+  function parseEndpoint(text) {
+    if (typeof text!=='string' || text.length>140 || /\s/.test(text)) return null;
+    const colon = text.lastIndexOf(':');
+    let port = 0;
+    if (colon>=0 && (text.indexOf(':')===colon || text[colon-1]===']')) {
+      const suffix = text.slice(colon+1);
+      if (!/^\d+$/.test(suffix) || Number(suffix)>65535) return null;
+      port = Number(suffix);
+      text = text.slice(0,colon);
+    }
+    const data = parse(text);
+    return data ? endpoint(create(data.bytes,data.scope),port) : null;
+  }
+  const IPEndPoint = Object.freeze({
+    MinPort:0,MaxPort:65535,
+    Parse(text) {
+      if (text==null) fail('ArgumentNullException','Missing endpoint');
+      return parseEndpoint(text) ?? fail('FormatException','Invalid IP endpoint');
+    },
+    TryParse(text,output) {
+      if (!isReference(output) || output.modifier!=='out') throw new TypeError('Expected an out argument');
+      const value = parseEndpoint(text);
+      output.set(value);
+      return value!==null;
+    }
+  });
+  return { globals: { IPAddress,IPEndPoint }, classes: { IPAddress: construct,IPEndPoint:endpoint } };
 }

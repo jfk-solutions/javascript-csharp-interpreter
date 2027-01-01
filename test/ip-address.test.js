@@ -2,6 +2,29 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('endpoint and frame values keep transport disabled and enforce buffer limits', async () => {
+  let touched = false;
+  const fake = {toString(){ touched = true; return '127.0.0.1'; }};
+  const app = await new CSharpInterpreter({globals:{fake}}).createAsync(`
+    using System.Net;
+    using System.Net.WebSockets;
+    class Protocol {
+      object Endpoint() => new IPEndPoint(fake, 80);
+      bool Resolve() => IPEndPoint.TryParse("localhost:80", out var ep);
+      object Client() => new ClientWebSocket();
+      int Buffer(int n) => WebSocket.CreateServerBuffer(n).Count;
+    }`, 'Protocol');
+  try {
+    assert.throws(()=>app.invoke('Endpoint'), /Expected an IP address/);
+    assert.equal(touched,false);
+    assert.equal(app.invoke('Resolve'),false);
+    assert.throws(()=>app.invoke('Client'), /Unavailable class: ClientWebSocket/);
+    assert.throws(()=>app.invoke('Buffer',100001), /array limit/);
+    assert.throws(()=>app.invoke('Buffer',0), /Invalid size/);
+    assert.equal(app.invoke('Buffer',16),16);
+  } finally { app.dispose(); }
+});
+
 const script = await new CSharpInterpreter().createAsync(`
   using System;
   using System.Net;

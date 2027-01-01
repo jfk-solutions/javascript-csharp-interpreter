@@ -988,6 +988,32 @@
     "ThisInitializer": ".ctor/2 * 3",
     "UnaryOperatorName": "op_UnaryNegation"
   },
+  "NetworkValues": {
+    "Address": "127.0.0.1:8080",
+    "AddressV6": "[::1]:443",
+    "ChangeAddress": "True",
+    "CloseFrame": "True",
+    "FrameBuffer": "73",
+    "Invalid": "True",
+    "InvalidPort": "True",
+    "MissingPort": "[::1]:0",
+    "Rejected": "count",
+    "TextFrame": "Text:5:True",
+    "ValueFrame": "7"
+  },
+  "ManagedSizes": {
+    "BooleanChar": "4",
+    "Empty": "1",
+    "FixedBuffer": "13",
+    "Flags": "2",
+    "GenericStorage": "16",
+    "InlineStorage": "24",
+    "MarshalDifference": "4",
+    "Nested": "12",
+    "Packed": "9",
+    "Positional": "8",
+    "Vector": "8"
+  },
   "TreeConstruction": {
     "BindField": "4",
     "BindProperty": "27",

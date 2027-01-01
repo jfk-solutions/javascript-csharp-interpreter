@@ -4,6 +4,20 @@ import { CSharpInterpreter } from '../src/index.js';
 import { virtualFiles } from '../examples/virtual-files.js';
 import { virtualFiles as snapshot } from '../src/clr/virtual-files.js';
 
+test('virtual path utilities generate names without creating files',async t=>{
+  const instance = await new CSharpInterpreter({virtualFiles:[]}).createAsync(`
+    using System.IO;
+    class App {
+      string Run() {
+        var name = Path.GetRandomFileName();
+        if (File.Exists(name) || !Path.HasExtension(name)) return "bad";
+        return name + "/" + Path.ChangeExtension("data.v1/a.tmp","csv");
+      }
+    }`,'App');
+  t.after(()=>instance.dispose());
+  assert.match(instance.invoke('Run'),/^[a-z0-5]{8}\.[a-z0-5]{3}\/data\.v1\/a\.csv$/);
+});
+
 test('virtual drives enumerate only explicit mounts and resolve roots against the same file tree',async t=>{
   const mount = ['/share/','Network'];
   const engine = new CSharpInterpreter({

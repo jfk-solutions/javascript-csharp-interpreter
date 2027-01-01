@@ -453,6 +453,24 @@ export function virtualFiles(entries,context = {}) {
     EnumerateFileSystemEntries: (path,...args) => listing(path,undefined,args,false,true)
   });
   const Path = Object.freeze({
+    GetRandomFileName() {
+      const bytes = globalThis.crypto.getRandomValues(new Uint8Array(11));
+      const alphabet = 'abcdefghijklmnopqrstuvwxyz012345';
+      const name = Array.from(bytes,b=>alphabet[b & 31]).join('');
+      return name.slice(0,8)+'.'+name.slice(8);
+    },
+    HasExtension:path=>!!Path.GetExtension(path),
+    ChangeExtension(value,extension) {
+      if (value==null || value==='') return value;
+      const path = pathText(value);
+      const last = path.lastIndexOf('.');
+      const stem = last>path.lastIndexOf('/') ? path.slice(0,last) : path;
+      if (extension==null) return stem;
+      const suffix = pathText(extension);
+      const result = stem+(suffix.startsWith('.') ? '' : '.')+suffix;
+      if (result.length>limit) throw new RangeError('Virtual path too long');
+      return result;
+    },
     GetFullPath:resolve,
     DirectorySeparatorChar:'/',
     AltDirectorySeparatorChar:'/',

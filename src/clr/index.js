@@ -17,6 +17,7 @@ const loaders = new Map([
   ['System.Runtime.InteropServices', async () => (await import('./interop.js')).interop],
   ['System.Net', async () => (await import('./ip-address.js')).ipAddress],
   ['System.Net.Sockets', async () => (await import('./ip-address.js')).sockets],
+  ['System.Net.WebSockets', async () => (await import('./websockets.js')).websockets],
   ['System.Threading', async () => (await import('./tasks.js')).threading],
   ['System.Diagnostics', async () => (await import('./diagnostics.js')).diagnostics],
   ['System.ComponentModel', async () => (await import('./component-model.js')).componentModel],
