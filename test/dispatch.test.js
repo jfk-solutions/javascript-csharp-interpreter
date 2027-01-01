@@ -2,6 +2,28 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CSharpInterpreter} from '../src/index.js';
 
+test('public int calls recheck untyped inputs and preserve overload ranking',t=>{
+  const instance = new CSharpInterpreter().create(`
+    class Work {
+      public int Read(int n) => n;
+      public int Pair(int a, int b = 3) => a + b;
+      public string Pick(int n) => "int";
+      public string Pick(long n) => "long";
+      public string Pick(double n) => "double";
+    }
+  `);
+  t.after(()=>instance.dispose());
+  for (const n of [-2147483648,0,2147483647]) assert.equal(instance.invoke('Read',n),n);
+  for (const invalid of [undefined,null,1.5,NaN,Infinity,-2147483649,2147483648,1n,false,'1',{}])
+    assert.throws(()=>instance.invoke('Read',invalid),/Unknown method/);
+  assert.equal(instance.invoke('Pair',2,5),7);
+  assert.throws(()=>instance.invoke('Pair',2,null),/Unknown method/);
+  assert.equal(instance.invoke('Pair',2),5);
+  assert.equal(instance.invoke('Pick',1),'int');
+  assert.equal(instance.invoke('Pick',2147483648),'long');
+  assert.equal(instance.invoke('Pick',1.25),'double');
+});
+
 test('repeated positional calls preserve virtual receivers, static defaults and named arguments',t=>{
   const instance = new CSharpInterpreter().create(`
     class Base {

@@ -6,6 +6,45 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('integer loops preserve step boundaries and checked arithmetic with and without diagnostics',()=>{
+  const body = `int Run(int n) {
+    int total=0;
+    for (int i=0;i<n;++i) { total += 3*i+1; total ^= i; }
+    for (int j=n;j>0;j--) total -= j;
+    return total;
+  }`;
+  function run(diagnostics,maxSteps) {
+    const app = script(body,{diagnostics,maxSteps});
+    try { return app.invoke('Run',3); }
+    catch (e) { if (/Step limit/.test(e.message)) return 'limit'; throw e; }
+    finally { app.dispose(); }
+  }
+  let first = 0;
+  for (let steps=20;steps<150;steps++) {
+    const result = run(false,steps);
+    assert.equal(result,run(true,steps),'budget '+steps);
+    if (result!=='limit') { first=steps; break; }
+  }
+  assert.ok(first>20);
+  for (const diagnostics of [false,true]) {
+    const instance=script(`
+      int Checked() {
+        int x=int.MaxValue;
+        try { checked { for (int i=0;i<2;i++) x+=1; } }
+        catch (System.OverflowException) { return x; }
+        return 0;
+      }
+      int Wrap(int start) {
+        int x=start;
+        for (int i=1;i<=2;++i) x*=3;
+        return x;
+      }`,{diagnostics});
+    assert.equal(instance.invoke('Checked'),2147483647);
+    for (const seed of [0,1,-1,2147483647]) assert.equal(instance.invoke('Wrap',seed),Math.imul(seed,9));
+    instance.dispose();
+  }
+});
+
 test('catch filters use the declaring namespace aliases through await, finally and rethrow',async()=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;

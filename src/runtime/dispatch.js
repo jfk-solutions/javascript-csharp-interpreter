@@ -1,5 +1,5 @@
 import {bind,candidate,cell,choose} from './bindings.js';
-import {canonical} from './generics.js';
+import {canonical,scalarType} from './generics.js';
 import {scriptAssignable} from './assignability.js';
 
 const hintsTag = Symbol.for('csharp.hints');
@@ -15,8 +15,12 @@ function positionalScalars(method,args,names) {
   const hints = args[hintsTag], sourceTypes = [];
   for (let i=0;i<args.length;i++) {
     const param = method.parameters[i], hint = hints?.[i];
-    if (names?.[i] || param.modifier || param.readonly || hint?.type!==param.type || hint?.modifier) return;
-    if (scalarKinds.get(param.type)!==typeof args[i]) return;
+    if (names?.[i] || param.modifier || param.readonly || hint?.modifier) return;
+    if (!hints) {
+      // Public invoke has no C# type hints. Accept only the same exact Int32
+      // identity as candidate(), with no coercion of host values.
+      if (param.type!=='int' || typeof args[i]!=='number' || scalarType(args[i])!=='int') return;
+    } else if (hint?.type!==param.type || scalarKinds.get(param.type)!==typeof args[i]) return;
     sourceTypes.push(param.type);
   }
   return {method,values:args,sourceTypes,defaults:false};

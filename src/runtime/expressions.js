@@ -19,6 +19,7 @@ import {delegateSignature} from './generics.js';
 
 import {fromEnd,range,makeIndex,makeRange,startIndex} from './range.js';
 const skipped = Symbol('null chain');
+const argumentHints = Symbol.for('csharp.hints');
 const dimensions = Symbol.for('csharp.dimensions');
 const arrayType = Symbol.for('csharp.arrayType');
 const dictionaryTypes = new Set(['Dictionary','SortedList','ConcurrentDictionary']);
@@ -289,7 +290,7 @@ export function expressions(p) {
   function argumentsList(nodes,locals,node,fn,delegateType,indexTargets) {
     const hints = nodes.map(()=>({}));
     const values = [];
-    Object.defineProperty(values,Symbol.for('csharp.hints'),{value:hints});
+    values[argumentHints] = hints;
     const plan = fn && p.handlerArguments?.(fn,nodes,locals,node?.types);
     const targets = indexTargets ?? (fn && p.argumentTargets(fn,nodes,locals,node?.types,delegateType));
     const collection = p.collectionParameters?.get(fn)?.();

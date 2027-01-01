@@ -26,7 +26,7 @@ export function replaceCell(ref,value,boxedType) {
   ref.boxedType = boxedType;
 }
 export function cell(value,type,convertValue = convert) {
-  const ref = {type,get:()=>value,set:(v,sourceType)=>{
+  const ref = {type,direct:true,get:()=>value,set:(v,sourceType)=>{
     const next = sourceType === storedValue ? v : convertValue(v,ref.type,'implicit',false,sourceType);
     if (value && typeof value === 'object' && convertValue.overwrite?.(value,next,ref.type)) return;
     value = next;

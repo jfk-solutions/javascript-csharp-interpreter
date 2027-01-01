@@ -9,6 +9,7 @@ import { spanAccess } from './spans.js';
 import { deconstruction } from './deconstruction.js';
 import { disposal } from './disposal.js';
 import { boxedAt } from './boxing.js';
+import {runIntLoop} from './int-loop.js';
 
 // A statement returns undefined for ordinary fall-through. All other results
 // travel up the statement tree until consumed by their matching construct.
@@ -228,6 +229,7 @@ export function statements(p) {
   function* loop(node, locals) {
     if (node.init) yield* execute(node.init,locals);
     const direct = simpleBody(node.body);
+    if (direct && !p.hasExtensionOperators && runIntLoop(node,locals,tick)) return;
     let first = node.kind === 'do';
     for (;;) {
       const iteration = scope(locals);

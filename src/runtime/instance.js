@@ -310,6 +310,10 @@ export function createSession(unit,options,extra,perEntry=true) {
     return inlineSpan(access,simple(type)==='ReadOnlySpan');
   }
   function coerce(value,type,mode = 'implicit',checked=false,sourceType,owner) {
+    // Arithmetic already narrowed this value. An exact Int32 needs neither
+    // conversion dispatch nor a defensive struct copy.
+    if (type==='int' && (sourceType===undefined || sourceType==='int') &&
+        typeof value==='number' && value===(value|0)) return value|0;
     const view = asSpan(value,type);
     if (view) return view;
     if (type && !['var','object','dynamic','System.Object'].includes(type)) {
@@ -800,8 +804,10 @@ export function createSession(unit,options,extra,perEntry=true) {
       return member(target,key,{...context,types:node.typeArgs});
     }
     if (node.kind !== 'name') throw new Error('Unavailable member: ' + key);
-    for (let frame=locals;!node.receiver && !node.global && !node.aliasRoot && frame;frame=frame.parent)
-      if (frame.bindings.has(key)) return frame.bindings.get(key);
+    for (let frame=locals;!node.receiver && !node.global && !node.aliasRoot && frame;frame=frame.parent) {
+      const local = frame.bindings.get(key);
+      if (local) return local;
+    }
     if (blocked.has(key)) throw new Error('Unavailable member: ' + key);
     if (node.global || node.aliasRoot) return typeReference(node,locals.owner ?? p.scriptType(locals.receiver));
     if (node.receiver && key === 'this') return {get:()=>locals.receiver,type:locals.declaring && fullName(locals.declaring)};
