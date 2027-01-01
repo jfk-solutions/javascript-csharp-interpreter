@@ -10,12 +10,13 @@ const { values } = parseArgs({options:{
   root:{type:'string',default:fileURLToPath(new URL('../',import.meta.url))},
   compare:{type:'string'},
   rounds:{type:'string',default:'5'},
+  generic:{type:'boolean'},
   json:{type:'boolean'},
   help:{type:'boolean',short:'h'}
 }});
 const warmups = 3;
 if (values.help) {
-  console.log('Usage: node scripts/benchmark.mjs [--root checkout] [--compare baseline] [--rounds N] [--json]');
+  console.log('Usage: node scripts/benchmark.mjs [--root checkout] [--compare baseline] [--rounds N] [--generic] [--json]');
   console.log(`Runs ${warmups} warm-up batches per workload. Each measured batch checks its result.`);
   process.exit(0);
 }
@@ -25,6 +26,18 @@ if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 1000)
 const root = resolve(values.root);
 const results = [];
 const baseline = values.compare && resolve(values.compare);
+
+// Keep the control out of the shipped interpreter. Disable exactly one loop
+// specialization in the benchmark process, with identical source and budgets.
+if (values.generic) {
+  const {registerHooks} = await import('node:module');
+  const targets = new Set([root,baseline].filter(Boolean).map(directory=>
+    pathToFileURL(resolve(directory,'src/runtime/int-loop.js')).href));
+  registerHooks({load(url,context,next) {
+    if (!targets.has(url)) return next(url,context);
+    return {format:'module',shortCircuit:true,source:'export function runIntLoop(){return false}'};
+  }});
+}
 
 async function workloads(directory) {
   const { CSharpInterpreter } = await import(pathToFileURL(resolve(directory,'src/index.js')).href);
@@ -96,7 +109,7 @@ async function workloads(directory) {
         return sum;
       }
     }
-  `),2,2 * (3 * 1499 * 1500 / 2 + 1500) + 1);
+  `),32,32 * (3 * 1499 * 1500 / 2 + 1500) + 31 * 32 / 2);
 
   invoke('script-calls',interpreter.create(files,'Example.Work'),2,2 * (3 * 499 * 500 / 2 + 500),()=>500);
 
@@ -164,7 +177,7 @@ async function workloads(directory) {
     }
   `),2,2 * 149 * 150 / 2 + 1);
 
-  invoke('source-sum-100',interpreter.create(`
+  invoke(values.generic ? 'generic-source-sum-100' : 'source-sum-100',interpreter.create(`
     class Work {
       public int Run(int n) {
         int total = 0;
@@ -172,7 +185,7 @@ async function workloads(directory) {
         return total;
       }
     }
-  `),20,20*5050,()=>100);
+  `),100,100*5050,()=>100);
   const managed = resolve(directory,'src/managed/index.js');
   if (existsSync(managed)) {
     const {loadAssembly} = await import(pathToFileURL(managed).href);

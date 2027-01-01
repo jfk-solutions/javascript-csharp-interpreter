@@ -6,6 +6,27 @@ function script(body, options) {
   return new CSharpInterpreter(options).create('class Sample {' + body + '}');
 }
 
+test('prebound Int32 operations agree with the general evaluator at signed boundaries',()=>{
+  for (const op of ['+','-','*','/','%','&','|','^','<<','>>','>>>']) {
+    const body = `int Run(int x, int n) {
+      for (int i=0;i<2;++i) x ${op}= n ${op} (i+1);
+      return x;
+    }`;
+    const fast = script(body), general = script(body,{diagnostics:true});
+    const run = (app,x,n)=>{
+      try { return app.invoke('Run',x,n); }
+      catch (error) {
+        assert.match(error.message,/zero|overflow/i);
+        return error.message;
+      }
+    };
+    try {
+      for (const x of [-2147483648,0,2147483647]) for (const n of [-1,0,1,32,2147483647])
+        assert.equal(run(fast,x,n),run(general,x,n),[op,x,n].join(' '));
+    } finally { fast.dispose(); general.dispose(); }
+  }
+});
+
 test('integer loops preserve step boundaries and checked arithmetic with and without diagnostics',()=>{
   const body = `int Run(int n) {
     int total=0;
