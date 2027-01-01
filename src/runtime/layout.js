@@ -1,4 +1,5 @@
 import {simple} from './types.js';
+import {constantInteger} from '../language/constant-integer.js';
 import {inlineLength} from '../language/inline-layout.js';
 
 // Compute sizes from declarations only. Managed storage and marshaled
@@ -114,8 +115,8 @@ export function layouts({lookupType, tick},invalid,managed=false) {
         alignment = Math.max(alignment, boundary);
         let count = 1;
         if (field.bufferSize) {
-          count = field.bufferSize.value;
-          if (field.bufferSize.kind!=='literal' || !Number.isSafeInteger(count) || count<=0)
+          count = constantInteger(field.bufferSize,type,{nodes:128,lookupType});
+          if (!Number.isSafeInteger(count) || count<=0)
             invalid('Expected a positive fixed buffer size');
         }
         let size = item.size * count;

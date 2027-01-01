@@ -18,6 +18,7 @@ import { simple, defaultValue as primitiveDefault, convert, primitiveMatch, type
 import { blocked, own, read, scope, withInitScope, cell, aliasCell, declare, hostReference, select, bind } from './bindings.js';
 
 import {Thrown,makeException} from './errors.js';
+import {constantInteger} from '../language/constant-integer.js';
 import { delegateMethod } from './delegates.js';
 import {scriptConversions} from './conversions.js';
 import {collectionAssignable,scriptAssignable} from './assignability.js';
@@ -891,8 +892,8 @@ export function createSession(unit,options,extra,perEntry=true) {
         continue;
       }
       if (f.bufferSize) {
-        const n = f.bufferSize.value;
-        if (f.bufferSize.kind!=='literal' || !Number.isSafeInteger(n) || n<=0 || n>1048576 ||
+        const n = constantInteger(f.bufferSize,cls,{nodes:128,lookupType});
+        if (!Number.isSafeInteger(n) || n<=0 || n>1048576 ||
             !/^(?:byte|sbyte|short|ushort|int|uint|long|ulong|float|double|bool|char)$/.test(simple(f.type)))
           throw new RangeError('Invalid fixed buffer');
         const data = Array.from({length:n},()=>{tick();return primitiveDefault(f.type);});

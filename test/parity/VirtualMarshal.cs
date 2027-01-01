@@ -44,6 +44,12 @@ public class VirtualMarshal {
         var copy = Deserialize<WireFrame>(bytes);
         return $"{Convert.ToHexString(bytes)}/{copy.Ready}/{copy.Value.Index}/{copy.Value.Offset}";
     }
+    public unsafe string ConstantBuffer() {
+        WireConstant record = default;
+        record.Body[5] = 123;
+        var data = Serialize(record);
+        return $"{sizeof(WireConstant)}/{Marshal.SizeOf(record)}/{Convert.ToHexString(data)}";
+    }
     public unsafe string FixedBytes() {
         WireFixed value = default;
         value.Tag = 9;
@@ -71,6 +77,12 @@ public class VirtualMarshal {
             return result.Index+result.Offset;
         } finally { Marshal.FreeHGlobal(ptr); }
     }
+}
+public static class WireLimits { public const int Blocks = 3; }
+[StructLayout(LayoutKind.Sequential, Pack=1)]
+public unsafe struct WireConstant {
+    public const int Width = 2;
+    public fixed byte Body[WireLimits.Blocks * Width];
 }
 [System.Runtime.CompilerServices.InlineArray(3)]
 public struct WireInline {

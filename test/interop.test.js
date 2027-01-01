@@ -35,6 +35,21 @@ test('virtual memory handles are opaque and revocable and cannot cross sessions'
   assert.throws(()=>a.invoke('Free',token),/address/);
 });
 
+test('fixed buffer dimensions inspect only constant expressions and never run calls',async t=>{
+  let called = false;
+  const instance = await new CSharpInterpreter({globals:{Length:()=>{ called = true; return 3; }}}).createAsync(`
+    using System.Runtime.InteropServices;
+    unsafe struct Buffer { public fixed byte Data[Length()]; }
+    class Probe {
+      int Size() => Marshal.SizeOf<Buffer>();
+      int Instantiate() { Buffer b = default; return b.Data[0]; }
+    }`,'Probe');
+  t.after(()=>instance.dispose());
+  assert.throws(()=>instance.invoke('Size'),/fixed buffer size/);
+  assert.throws(()=>instance.invoke('Instantiate'),/Invalid fixed buffer/);
+  assert.equal(called,false);
+});
+
 const source = `
   using System.Runtime.InteropServices;
   [StructLayout(LayoutKind.Sequential, Pack = 1)]

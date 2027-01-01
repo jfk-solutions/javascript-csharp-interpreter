@@ -1,6 +1,7 @@
 {
   "VirtualMarshal": {
     "BoxedInt32": "78563412/305419896",
+    "ConstantBuffer": "6/6/00000000007B",
     "FixedBytes": "14/09000000007F0000000001020304/127/18",
     "InlineBytes": "00002A/42",
     "Nested": "010000000A00E9FF/True/10/-23",
