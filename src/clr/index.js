@@ -13,6 +13,7 @@ const loaders = new Map([
   ['System.Security.Authentication', async () => (await import('./authentication.js')).authentication],
   ['System.Net.Security', async () => (await import('./authentication.js')).networkSecurity],
   ['System.Security.Cryptography.X509Certificates', async () => (await import('./certificates.js')).certificates],
+  ['System.IO.Compression', async () => (await import('./compression/zip.js')).compression],
   ['System.IO', async () => (await import('./io-errors.js')).ioErrors],
   ['System.Net.NetworkInformation', async () => (await import('./network-information.js')).networkInformation],
   ['System.Net.Http', async () => (await import('./http.js')).http],
@@ -52,15 +53,15 @@ export async function loadNamespaces(unit,hasFiles = false) {
     if (best) selected.add(best);
   }
   const modules = await Promise.all([...selected].map(async name => [name,await loaders.get(name)()]));
-  // XML-only scripts can read mounted text without exposing the IO namespace.
-  // When both are imported, IO owns the one writable index for this session.
-  if (hasFiles && selected.has('System.Xml.Linq') && !selected.has('System.IO')) {
+  // Share a single virtual tree without exposing System.IO to XML or ZIP-only scripts.
+  if (hasFiles && (selected.has('System.Xml.Linq') || selected.has('System.IO.Compression')) && !selected.has('System.IO')) {
     const {virtualFiles} = await import('./virtual-files.js');
-    const entry = modules.find(([name])=>name==='System.Xml.Linq');
-    const xml = entry[1];
+    const entry = modules.find(([name])=>name==='System.Xml.Linq' || name==='System.IO.Compression');
+    const factory = entry[1];
     entry[1] = context=>{
-      context.readVirtualText = virtualFiles(context.virtualFiles,context).File.ReadAllText;
-      return xml(context);
+      const tree = virtualFiles(context.virtualFiles,{...context,attachArchive:storage=>context.archiveStorage=storage});
+      context.readVirtualText = tree.File.ReadAllText;
+      return factory(context);
     };
   }
   return modules;

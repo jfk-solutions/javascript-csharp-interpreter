@@ -413,6 +413,17 @@ export const catalog = [
     ],
   },
   {
+    name:'System.IO.Compression',
+    description:'Open ZIP files in virtual memory. Read stored or DEFLATE entries and write uncompressed archives. Updates and extraction require virtualWritable.',
+    types:[
+      type('ZipFile','Open OpenRead ExtractToDirectory','Up to 1 MiB of archive data and 1 MiB of expanded content.'),
+      type('ZipArchive','Mode Entries GetEntry CreateEntryFromFile Dispose','Dispose commits changes to the virtual tree.'),
+      type('ZipArchiveEntry','Name FullName Length','Read entry names and expanded sizes.'),
+      type('ZipArchiveMode','Read Create Update'),
+      type('CompressionLevel','Optimal Fastest NoCompression SmallestSize','All levels use stored entries.')
+    ]
+  },
+  {
     name:'System.IO',
     description:'Read and write memory buffers. Host-supplied virtual files are read-only by default. Optional writes stay in session memory. No operating system access.',
     types:[

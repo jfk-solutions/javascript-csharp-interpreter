@@ -26,6 +26,7 @@ export function ioErrors(context = {}) {
     const watchers = virtualWatchers(context);
     const fromStream = text.StreamReader;
     const {DirectoryInfo,FileInfo,FileStream,openText,...globals} = virtualFiles(context.virtualFiles,{
+      attachArchive:storage=>context.archiveStorage=storage,
       virtualPathAliases:context.virtualPathAliases,
       virtualWritable:context.virtualWritable,
       newLine:context.environment?.newLine,

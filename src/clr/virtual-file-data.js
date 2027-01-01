@@ -2,6 +2,10 @@
 // Never access metadata through a getter or retain the caller's object.
 export function captureFileData(value) {
   if (value === undefined || typeof value === 'string') return value;
+  if (value instanceof Uint8Array) {
+    if (value.byteLength>1048576) throw new RangeError('Virtual file too large');
+    return new Uint8Array(value);
+  }
   if (!value || typeof value !== 'object' ||
       ![null,Object.prototype].includes(Object.getPrototypeOf(value)))
     throw new TypeError('Expected file text or byte length metadata');

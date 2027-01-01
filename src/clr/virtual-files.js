@@ -111,6 +111,7 @@ export function virtualFiles(entries,context = {}) {
     reserve(path);
     directory(parent).files.push(path);
     files.set(path,data);
+    if (data instanceof Uint8Array) encoded.set(path,data);
   }
   cwd = resolve(context.virtualWorkingDirectory ?? '/');
   directory(cwd);
@@ -551,5 +552,8 @@ export function virtualFiles(entries,context = {}) {
     if (extra.length) throw new TypeError('Expected path, FileMode.Open and FileAccess.Read');
     return openRead(path);
   }
+  context.attachArchive?.({File,Path,Directory,mutableFile,
+    read:path=>fileBytes(resolve(path)),
+    write:(path,bytes)=>writeBytes(mutableFile(path),bytes)});
   return {File,Path,Directory,DirectoryInfo,FileInfo,FileAttributes,SearchOption,FileStream,FileAccess,FileMode,openText};
 }

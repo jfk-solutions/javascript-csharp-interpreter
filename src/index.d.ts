@@ -230,7 +230,7 @@ export interface InterpreterOptions {
   };
   /** Omit data for names only, or provide byteLength for size metadata without readable content.
    * A trailing slash declares a directory. The supplied tree is captured at construction. */
-  virtualFiles?: Iterable<readonly [path: string, data?: string | { readonly byteLength: number } | undefined]>;
+  virtualFiles?: Iterable<readonly [path: string, data?: string | Uint8Array | { readonly byteLength: number } | undefined]>;
   /** Enable session-local in-memory changes. Requires virtualFiles. Defaults to false. */
   virtualWritable?: boolean;
   /** Explicit virtual drive roots and kinds. Requires virtualFiles. */

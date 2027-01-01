@@ -883,6 +883,20 @@ Both `XDocument.Load(path)` and `XElement.Load(path)` use the same mounted text 
 
 Supply `virtualFiles` to enable the virtual `System.IO` file and directory APIs. The interpreter captures the iterable once. Each session gets its own index, released on disposal. There is no operating system fallback.
 
+Binary mounts accept a copied `Uint8Array`, for example `virtualFiles: [['/in/archive.zip', bytes]]`. A `{ byteLength }` entry still exposes only its size. With `createAsync`, importing `System.IO.Compression` enables ZIP access to the same virtual tree.
+
+```cs
+using System.IO.Compression;
+
+using (var zip = ZipFile.Open("/report.zip", ZipArchiveMode.Update))
+{
+    zip.CreateEntryFromFile("/notes.txt", "docs/notes.txt");
+}
+ZipFile.ExtractToDirectory("/report.zip", "/out");
+```
+
+Set `virtualWritable: true` to create, update or extract archives. Changes are saved on disposal. `ZipFile.OpenRead` also works on read-only mounts. ZIP input supports UTF-8 names, stored entries and raw DEFLATE. The writer emits uncompressed entries for all compression levels. Archives and their combined expanded contents are each limited to 1 MiB and 2,048 entries. Encrypted archives, ZIP64 and multi-volume files are unsupported. Extraction checks paths, collisions and checksums before writing.
+
 To expose selected roots through `DriveInfo.GetDrives()`, add `virtualDrives: [['/media', 'Removable']]` alongside `virtualFiles: [['/media/report.txt', 'Ready']]`. Each root must be an existing absolute virtual directory. This option labels the directory and grants no additional access.
 
 Use `File.ReadLines` to enumerate lines lazily or `File.ReadAllLines` for a string array. `File.ReadAllBytes` returns a fresh byte array. Mounted text uses UTF-8. `File.OpenRead` and `FileInfo.OpenRead` open independent read-only streams. Use `new StreamReader(path)`, `File.OpenText(path)` or `FileInfo.OpenText()` to read text. These operations require supplied content or data written by the current session.
