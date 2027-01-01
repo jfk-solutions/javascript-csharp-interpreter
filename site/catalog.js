@@ -407,7 +407,7 @@ export const catalog = [
       type('SearchOption','TopDirectoryOnly AllDirectories'),
       type('FileNotFoundException','Message InnerException ToString'),
       type('DirectoryNotFoundException','Message InnerException ToString'),
-      type('Path','DirectorySeparatorChar AltDirectorySeparatorChar IsPathRooted GetPathRoot GetFullPath Exists Combine GetDirectoryName GetFileName GetFileNameWithoutExtension GetExtension'),
+      type('Path','DirectorySeparatorChar AltDirectorySeparatorChar IsPathRooted GetPathRoot GetFullPath Exists Combine GetDirectoryName GetFileName GetFileNameWithoutExtension GetExtension ChangeExtension HasExtension GetRandomFileName'),
       type('Directory','Exists Delete CreateDirectory GetCurrentDirectory GetParent GetFiles EnumerateFiles GetDirectories EnumerateDirectories GetFileSystemEntries EnumerateFileSystemEntries','CreateDirectory returns existing directories. New directories require virtualWritable.'),
       type('FileSystemInfo','FullName Name Exists Extension Attributes ToString'),
       type('DirectoryInfo','FullName Name Exists Extension Attributes Parent GetFileSystemInfos GetFiles GetDirectories EnumerateFiles EnumerateDirectories EnumerateFileSystemInfos ToString'),
@@ -449,6 +449,21 @@ export const catalog = [
     types:[
       type('IPAddress', 'Any None Loopback Broadcast IPv6Any IPv6None IPv6Loopback Parse TryParse IsLoopback Equals GetAddressBytes MapToIPv4 MapToIPv6 Address AddressFamily ScopeId IsIPv4MappedToIPv6 IsIPv6LinkLocal IsIPv6SiteLocal IsIPv6Multicast IsIPv6Teredo IsIPv6UniqueLocal ToString',
         'Use numeric scope IDs for IPv6. Interface names require an operating system lookup.'),
+      type('IPEndPoint','MinPort MaxPort Parse TryParse Address Port AddressFamily Equals ToString'),
+    ],
+  },
+  {
+    name:'System.Net.WebSockets',
+    description:'Inspect simulated messages and allocate buffers in memory. Opening a connection is unavailable.',
+    types:[
+      type('WebSocket','CreateServerBuffer'),
+      type('WebSocketReceiveResult','Count MessageType EndOfMessage CloseStatus CloseStatusDescription'),
+      type('ValueWebSocketReceiveResult','Count MessageType EndOfMessage'),
+      type('WebSocketMessageType','Text Binary Close'),
+      type('WebSocketMessageFlags','None EndOfMessage DisableCompression'),
+      type('WebSocketState','None Connecting Open CloseSent CloseReceived Closed Aborted'),
+      type('WebSocketError','Success InvalidMessageType Faulted NativeError NotAWebSocket UnsupportedVersion UnsupportedProtocol HeaderError ConnectionClosedPrematurely InvalidState'),
+      type('WebSocketCloseStatus','NormalClosure EndpointUnavailable ProtocolError InvalidMessageType Empty InvalidPayloadData PolicyViolation MessageTooBig MandatoryExtension InternalServerError'),
     ],
   },
   {

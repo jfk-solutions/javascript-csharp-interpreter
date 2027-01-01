@@ -537,6 +537,31 @@ File.Delete("/reports/orders.csv");
 
 Console.WriteLine();
 Console.Write(File.ReadAllText("/reports/archive.csv"));`
+  },
+  {
+    title: 'Network values · inspect a simulated message',
+    file: 'Message.cs',
+    source: `using System;
+using System.Net;
+using System.Net.WebSockets;
+
+// Model two fragments without opening a connection.
+var endpoint = IPEndPoint.Parse("[::1]:8080");
+var buffer = WebSocket.CreateServerBuffer(256);
+var parts = new[] {
+    new WebSocketReceiveResult(128, WebSocketMessageType.Text, false),
+    new WebSocketReceiveResult(37, WebSocketMessageType.Text, true)
+};
+
+Console.WriteLine(endpoint.ToString());
+int total = 0;
+foreach (var part in parts)
+{
+    total += part.Count;
+    Console.WriteLine($"{part.Count} bytes received");
+    if (part.EndOfMessage)
+        Console.WriteLine($"Complete · {total} of {buffer.Count} bytes");
+}`
   }
 ];
 

@@ -513,6 +513,10 @@ try {
 
 ## Language and library coverage
 
+Before running initializers, the interpreter checks selected `required` declarations, missing required initializers and common cases where a returned reference would outlive a local or parameter. These diagnostics cover a subset of compiler checks. The parse-only API still accepts incomplete projects.
+
+Managed `sizeof` supports primitive types, enums and known struct layouts, including nested fields, packing, fixed buffers and inline arrays. It can differ from `Marshal.SizeOf` for fields such as `bool` and `char`. Layout calculations do not grant memory access.
+
 The [C# 15 fixture suite](test/syntax) checks parser acceptance and selected syntax tree structures. Run `npm run test:syntax` with the .NET 11 SDK to check the same inputs with Roslyn. The 22 valid fixtures exercise 247 of 250 concrete Roslyn node classes, including structured comments and directives. The other three appear in the malformed fixture. This inventory measures the diversity of the inputs. It cannot establish full grammar or execution compatibility.
 
 Script types can declare implicit and explicit conversion operators, including checked explicit conversions. The interpreter compares applicable operators before invoking one. It supports nullable lifting and standard numeric or reference conversions on either side of a user-defined conversion.
@@ -566,7 +570,8 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Diagnostics` | `Stopwatch`, `Debug` and `Trace` output, assertions and conditional writes. Calls execute when reached regardless of the DEBUG and TRACE compilation symbols. |
 | `System.Runtime.CompilerServices` | `DefaultInterpolatedStringHandler`, `RuntimeHelpers.GetHashCode` and `IsReferenceOrContainsReferences<T>()` |
 | `System.Collections.Immutable` | `ImmutableDictionary<TKey,TValue>`, `ImmutableArray<T>` and its mutable builder. `MoveToImmutable` checks capacity and copies the backing data. |
-| `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 address literals, numeric scope IDs, address mapping and `AddressFamily`. No DNS queries or socket operations |
+| `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 address literals, numeric scope IDs, address mapping, `IPEndPoint` and `AddressFamily`. No DNS queries or socket operations |
+| `System.Net.WebSockets` | Message and status enums, receive results and in-memory server buffers up to 100,000 bytes. No live connections |
 | `System.Runtime.InteropServices` | `Marshal.SizeOf` for fixed-width primitives and sequential structs, including literal `Pack` and `Size`. Virtual `RuntimeInformation`, `OSPlatform` and `Architecture` |
 | `System.ComponentModel`, `System.Drawing` | Property change arguments, invalid enum exceptions and selected named colors |
 
@@ -782,6 +787,8 @@ For lazy traversal, use `Directory.EnumerateFiles`, `EnumerateDirectories` or `E
 By default, `Directory.CreateDirectory` returns metadata for an existing directory and throws `UnauthorizedAccessException` for a missing one. Set `virtualWritable: true` alongside `virtualFiles` to allow directory creation and the session-local file operations `WriteAllText`, `WriteAllLines`, `AppendAllText` and `AppendAllLines`. Changes stay in memory and disappear on disposal. They never reach the host files or another session.
 
 ### Compatibility limits
+
+With a virtual file tree mounted, `Path.ChangeExtension` and `Path.HasExtension` operate on names. `Path.GetRandomFileName()` returns an 8.3 name without creating or reserving a file.
 
 Generated async iterators support `[EnumeratorCancellation]` and `WithCancellation` with up to 256 active linked registrations per session. `ConfigureAwait` does not switch synchronization contexts.
 
