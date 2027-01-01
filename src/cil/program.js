@@ -7,10 +7,17 @@ export function invalid(message) {
   throw new Thrown(makeException('InvalidProgramException',message));
 }
 const reference = type=>type===null || typeof type==='object' && !type.IsValueType;
+const stackType = type=>numeric(type) || type!==null && reference(type);
+const noOperand = new Set(['Nop','Ret','Dup','Pop','Neg','Not','Ldnull',
+  ...mathOps.keys(),...conversions.keys(),...[...comparisons.keys()].filter(op=>!jumps.has(op))]);
 
 // Verify without executing user code. Each reachable instruction receives
 // exactly one stack signature, including at the back edge of a loop.
-export function verify(code,parameters,locals,result,tick,assignable) {
+export function verify(code,parameters,locals,result,tick,assignable,maxStack=256) {
+  if (!Number.isInteger(maxStack) || maxStack<0 || maxStack>65535) invalid('Invalid maxStack');
+  if (result!=='void' && !stackType(result)) invalid('Invalid return type');
+  for (const types of [parameters,locals])
+    for (const type of types) if (!stackType(type)) invalid('Invalid variable type');
   const states = new Map(), pending = [];
   function join(pc,stack) {
     if (!Number.isInteger(pc) || pc<0 || pc>=code.length) invalid('Invalid branch or missing return');
@@ -30,21 +37,57 @@ export function verify(code,parameters,locals,result,tick,assignable) {
       if (changed) pending.push(pc);
       return;
     }
-    if (stack.length>256) invalid('Stack depth limit');
+    if (stack.length>maxStack || stack.length>256) invalid('Stack depth limit');
     states.set(pc,stack.slice());
     pending.push(pc);
   }
   const validTarget = pc=>Number.isInteger(pc) && pc>=0 && pc<code.length;
-  for (const {op,arg} of code) {
+  // Keep the decoded body reusable. In particular a later label or token
+  // fixup must not change a branch or call that has already been checked.
+  const program = [];
+  for (const instruction of code) {
     tick();
-    if (jumps.has(op) && !validTarget(arg) || op==='Switch' && !arg.every(validTarget)) invalid('Invalid label target');
+    if (!instruction) invalid('Missing instruction');
+    let {op,arg} = instruction;
     const slots = op==='Ldarg' || op==='Starg' ? parameters : op==='Ldloc'||op==='Stloc' ? locals : null;
-    if (slots && (!Number.isInteger(arg) || arg<0 || arg>=slots.length)) invalid('Invalid variable index');
+    if (slots) {
+      if (!Number.isInteger(arg) || arg<0 || arg>=slots.length) invalid('Invalid variable index');
+    } else if (jumps.has(op)) {
+      if (!validTarget(arg)) invalid('Invalid label target');
+    } else if (op==='Switch') {
+      if (!Array.isArray(arg)) invalid('Invalid switch table');
+      const targets = [];
+      for (const target of arg) {
+        tick();
+        if (!validTarget(target)) invalid('Invalid label target');
+        targets.push(target);
+      }
+      arg = targets;
+    } else if (op==='Call' || op==='Callvirt') {
+      if (!Array.isArray(arg?.inputs) || typeof arg.invoke!=='function' ||
+          arg.result!=='void' && !stackType(arg.result)) invalid('Invalid call signature');
+      for (const input of arg.inputs) if (!stackType(input)) invalid('Invalid call parameter');
+      if (op==='Callvirt' && !reference(arg.inputs[0])) invalid('Invalid virtual receiver');
+      arg = {...arg,inputs:arg.inputs.slice()};
+    } else if (op==='Ldstr') {
+      if (typeof arg?.value!=='string' || !arg.type || !reference(arg.type)) invalid('Invalid string constant');
+      arg = {...arg};
+    } else if (op==='Ldc_I4') {
+      if (!Number.isInteger(arg) || (arg|0)!==arg) invalid('Invalid int32 constant');
+    } else if (op==='Ldc_I8') {
+      if (typeof arg==='bigint' ? BigInt.asIntN(64,arg)!==arg : !Number.isSafeInteger(arg))
+        invalid('Invalid int64 constant');
+      arg = fit64(arg,'long');
+    } else if (op==='Ldc_R8') {
+      if (typeof arg!=='number') invalid('Invalid double constant');
+    } else if (!noOperand.has(op)) invalid('Unsupported instruction');
+    else if (arg!==undefined) invalid('Unexpected operand');
+    program.push({op,arg});
   }
   join(0,[]);
   while (pending.length) {
     tick();
-    const pc = pending.pop(), stack = states.get(pc).slice(), {op,arg} = code[pc];
+    const pc = pending.pop(), stack = states.get(pc).slice(), {op,arg} = program[pc];
     function pop(expected) {
       if (!stack.length) invalid('Stack underflow');
       const type = stack.pop();
@@ -103,7 +146,8 @@ export function verify(code,parameters,locals,result,tick,assignable) {
           stack.push(left);
           break;
         }
-        const identity = reference(left) && reference(right) && ['Ceq','Beq','Bne_Un'].includes(op);
+        const identity = reference(left) && reference(right) &&
+          (['Ceq','Beq','Bne_Un'].includes(op) || op==='Cgt_Un' && right===null);
         if (!identity && (left!==right || !numeric(left))) invalid('Expected matching numeric operands');
         if (mathOps.has(op)) {
           if (left==='double' && !['Add','Sub','Mul','Div','Rem'].includes(op)) invalid('Expected int32');
@@ -116,19 +160,27 @@ export function verify(code,parameters,locals,result,tick,assignable) {
     }
     join(pc+1,stack);
   }
-  return code.map(({op,arg},pc)=>({op,arg,type:states.get(pc)?.at(shifts.has(op) ? -2 : -1)}));
+  // An unconditional branch may terminate the body, even if it loops.
+  // Dead code must not provide a fallthrough path past the method boundary.
+  if (!['Ret','Br'].includes(program.at(-1).op)) invalid('Invalid fallthrough or missing return');
+  for (const [pc,stack] of states)
+    program[pc].type = stack.at(shifts.has(program[pc].op) ? -2 : -1);
+  return program;
 }
 
 export function execute(code,args,locals,tick) {
   const stack = [], slots = locals.map(t=>numeric(t) ? 0 : null);
-  let pc = 0;
+  let pc = 0, privateArgs = false;
   for (;;) {
     tick();
     const {op,arg,type} = code[pc++];
     switch (op) {
       case 'Nop': break;
       case 'Ldarg': stack.push(args[arg]); break;
-      case 'Starg': args[arg] = stack.pop(); break;
+      case 'Starg':
+        if (!privateArgs) { args = args.slice(); privateArgs = true; }
+        args[arg] = stack.pop();
+        break;
       case 'Ldstr': stack.push(arg.value); break;
       case 'Switch': {
         const index = stack.pop();
@@ -146,7 +198,7 @@ export function execute(code,args,locals,tick) {
       case 'Br': pc = arg; break;
       case 'Brtrue': case 'Brfalse': {
         const value = stack.pop();
-        if ((integer(type) ? value!==0 : value!=null)===(op==='Brtrue')) pc = arg;
+        if ((integer(type) ? value!==0 && value!==0n : value!=null)===(op==='Brtrue')) pc = arg;
         break;
       }
       case 'Call': case 'Callvirt': {
@@ -162,7 +214,7 @@ export function execute(code,args,locals,tick) {
         if (mathOps.has(op)) {
           stack.push(calculate(op,a,b,type));
         } else {
-          const test = compare(op,a,b,type);
+          const test = op==='Cgt_Un' && type===null ? a!=null : compare(op,a,b,type);
           if (!jumps.has(op)) stack.push(+test);
           else if (test) pc = arg;
         }

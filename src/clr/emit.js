@@ -1,36 +1,12 @@
 import {fit64} from '../integer.js';
 import {opcodes,jumps} from '../cil/instructions.js';
 import {verify,execute,invalid} from '../cil/program.js';
+import {stackType,fromStack,toStack,wide,instructions} from '../cil/stack.js';
 import {Thrown,makeException} from '../runtime/errors.js';
 import {scriptAssignable} from '../runtime/assignability.js';
 
 function fail(name,message) { throw new Thrown(makeException(name,message)); }
 const argument = message=>fail('ArgumentException',message);
-
-// Boolean signatures keep their reflection identity. The CLI evaluation
-// stack carries int32, and bool storage truncates to an unsigned byte.
-const stackType = type=>type==='bool' || type==='uint' ? 'int' : type==='ulong' ? 'long' : type;
-const fromStack = (value,type)=>type==='bool' ? (value & 255)!==0 :
-  type==='uint' ? value>>>0 : type==='ulong' ? fit64(value,'ulong') : value;
-function wide(value,unsigned=false) {
-  return typeof value==='bigint'
-    ? (unsigned ? BigInt.asUintN(64,value) : BigInt.asIntN(64,value))===value
-    : Number.isSafeInteger(value) && (!unsigned || value>=0);
-}
-const byteStore = {op:'Call',arg:{inputs:['int'],result:'int',invoke:([n])=>n & 255}};
-
-function instructions(records,locals,parameters) {
-  const code = [], offsets = [];
-  for (const record of records) {
-    offsets.push(code.length);
-    if (record.op==='Stloc' && locals[record.arg]==='bool' ||
-        record.op==='Starg' && parameters[record.arg]==='bool') code.push(byteStore);
-    code.push(record);
-  }
-  // Labels address original instructions, including any store conversion.
-  return code.map(({op,arg})=>({op,arg:jumps.has(op) ? offsets[arg.pc] :
-    op==='Switch' ? arg.map(target=>offsets[target.pc]) : arg}));
-}
 
 export function emit(runtime) {
   const {tick,descriptorType,describe} = runtime;
@@ -60,17 +36,8 @@ export function emit(runtime) {
     argument('Unsupported CIL signature type');
   }
   function check(value,type) {
-    const valid = type==='int' ? Number.isInteger(value) && (value|0)===value
-      : type==='uint' ? Number.isInteger(value) && (value>>>0)===value
-      : type==='long' || type==='ulong' ? wide(value,type==='ulong')
-      : type==='bool' ? typeof value==='boolean'
-      : type==='double' ? typeof value==='number'
-      : type===describe('string') ? value===null || typeof value==='string'
-      : value===null || scriptAssignable(runtime.scriptType(value),descriptorType(type),runtime.lookupType);
-    if (!valid) argument('Invalid dynamic method argument or result');
-    if (type==='uint') return value|0;
-    if (type==='long' || type==='ulong') return fit64(value,'long');
-    return type==='bool' ? Number(value) : value;
+    return toStack(value,type,describe('string'),(v,t)=>
+      scriptAssignable(runtime.scriptType(v),descriptorType(t),runtime.lookupType),argument);
   }
   function callBinding(info,virtual) {
     const binding = runtime.methodBinding(info,virtual);
