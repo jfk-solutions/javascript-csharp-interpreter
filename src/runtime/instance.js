@@ -226,6 +226,7 @@ export function createSession(unit,options,extra,perEntry=true) {
     networkInterfaces:options.networkInterfaces,virtualFiles:options.virtualFiles,virtualProcesses:options.virtualProcesses,
     virtualDrives:options.virtualDrives,virtualTcp:options.virtualTcp,
     virtualHttpListener:options.virtualHttpListener,
+    virtualCertificate:options.virtualCertificate,
     onMeasurement:options.onMeasurement,
     virtualWorkingDirectory:options.virtualWorkingDirectory,
     virtualPathAliases:options.virtualPathAliases,

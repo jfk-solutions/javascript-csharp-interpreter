@@ -1,9 +1,20 @@
 using System;
 using System.Net;
 using System.Net.WebSockets;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
 
 public class NetworkValues
 {
+    public string CertificateAlias() => X509ContentType.Pkcs12.ToString();
+    public string KeyStorageOptions() {
+        X509KeyStorageFlags flags = X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet;
+        return flags.ToString();
+    }
+    public string CertificatePolicy() {
+        SslPolicyErrors errors = SslPolicyErrors.RemoteCertificateNameMismatch | SslPolicyErrors.RemoteCertificateChainErrors;
+        return $"{errors}/{errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch)}";
+    }
     public string StatusAlias() => HttpStatusCode.TemporaryRedirect.ToString();
     public string NullableCode()
     {

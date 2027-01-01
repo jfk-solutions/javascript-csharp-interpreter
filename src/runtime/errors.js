@@ -29,6 +29,7 @@ parents.set('TaskCanceledException','OperationCanceledException');
 parents.set('HttpRequestException','Exception');
 parents.set('SocketException','SystemException');
 parents.set('WebSocketException','Exception');
+parents.set('CryptographicException','SystemException');
 parents.set('HttpListenerException','SystemException');
 parents.set('ProtocolViolationException','InvalidOperationException');
 parents.set('IOException','SystemException');
@@ -92,6 +93,7 @@ function describe(exception) {
       : ['InvalidDataException','IOException','EndOfStreamException','FileNotFoundException','DirectoryNotFoundException'].includes(e.Name) ? 'System.IO.'
       : e.Name === 'SocketException' ? 'System.Net.Sockets.'
       : e.Name === 'WebSocketException' ? 'System.Net.WebSockets.'
+      : e.Name === 'CryptographicException' ? 'System.Security.Cryptography.'
       : ['HttpListenerException','ProtocolViolationException'].includes(e.Name) ? 'System.Net.'
       : e.Name === 'HttpRequestException' ? 'System.Net.Http.' : 'System.';
     append(namespace + e.Name);

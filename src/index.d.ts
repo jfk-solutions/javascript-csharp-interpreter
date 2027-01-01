@@ -202,6 +202,19 @@ export interface VirtualHttpRegistration {
   openWebSocket(input: VirtualHttpRequest): Promise<VirtualWebSocketPeer>;
 }
 export interface InterpreterOptions {
+  /** Synchronous synthetic fixtures only. Never return private material. */
+  virtualCertificate?: (request: {
+    readonly path: string;
+    readonly password: string | null;
+    readonly keyStorageFlags: number;
+  }) => {
+    readonly subject: string;
+    readonly issuer: string;
+    readonly serialNumber?: string;
+    readonly thumbprint?: string;
+    readonly certificate?: Uint8Array;
+    readonly pfx?: Uint8Array;
+  } | null;
   /** Receives a session-local endpoint on Start. No real port is bound. */
   virtualHttpListener?: (listener: VirtualHttpRegistration) => void;
   /** Synchronous in-memory TCP peer. Return null to reject the endpoint. */

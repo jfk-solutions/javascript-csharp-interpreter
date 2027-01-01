@@ -112,11 +112,14 @@ export function metadata(context = {}) {
     for (const name of names) namespaces.set(name,namespace);
     return (value,name)=>runtimeTypes.set(value,name);
   }
-  function registerEnum(fullname,values) {
+  const flagsEnums=new WeakSet();
+  function registerEnum(fullname,values,flags=false) {
     const dot = fullname.lastIndexOf('.');
     namespaces.set(fullname.slice(dot+1),fullname.slice(0,dot));
     enumTypes.add(fullname);
-    enumValues.set(describe(fullname),Object.entries(values));
+    const type=describe(fullname);
+    enumValues.set(type,Object.entries(values));
+    if (flags) flagsEnums.add(type);
   }
   let descriptionDepth = 0;
   const Type = Object.freeze({
@@ -200,7 +203,7 @@ export function metadata(context = {}) {
     }
     const exact = values.find(([,n])=>{ tick(); return sameInteger(n,value); });
     if (exact) return exact[0];
-    if (format === 'F' || format === 'f' || type === bindingFlagsType || declarations.get(type)?.attributes?.some(
+    if (format === 'F' || format === 'f' || type === bindingFlagsType || flagsEnums.has(type) || declarations.get(type)?.attributes?.some(
       a=> /(^|\.)Flags(Attribute)?$/.test(a.name))) {
       const parts = [];
       let bits = BigInt(value);

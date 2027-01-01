@@ -335,6 +335,22 @@ export const catalog = [
     types:[type('SslProtocols','None Default Ssl2 Ssl3 Tls Tls11 Tls12 Tls13')],
   },
   {
+    name:'System.Net.Security',
+    description:'Represent certificate policy flags supplied by the host. There is no TLS implementation.',
+    types:[type('SslPolicyErrors','None RemoteCertificateNotAvailable RemoteCertificateNameMismatch RemoteCertificateChainErrors')],
+  },
+  {
+    name:'System.Security.Cryptography.X509Certificates',
+    description:'Read synthetic fixtures from a virtualCertificate callback. No certificate store, trust validation or key processing is available.',
+    types:[
+      type('X509Certificate','CreateFromCertFile Subject Issuer GetFormat GetRawCertData GetSerialNumberString GetCertHashString Export Reset Dispose'),
+      type('X509Certificate2','Subject Issuer SerialNumber Thumbprint RawData GetFormat GetRawCertData GetSerialNumberString GetCertHashString Export Reset Dispose',
+        'Export returns only pre-supplied fixture bytes. Use synthetic data exclusively.'),
+      type('X509ContentType','Unknown Cert SerializedCert Pfx Pkcs12 SerializedStore Pkcs7 Authenticode'),
+      type('X509KeyStorageFlags','DefaultKeySet UserKeySet MachineKeySet Exportable UserProtected PersistKeySet EphemeralKeySet'),
+    ],
+  },
+  {
     name:'System.Diagnostics',
     description:'Measure elapsed time, write diagnostic messages and simulate completed processes through an explicit host callback.',
     types:[

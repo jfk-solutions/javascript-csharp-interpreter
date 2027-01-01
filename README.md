@@ -724,6 +724,29 @@ try { console.log(app.invoke('Run')) } finally { app.dispose() } // 49
 
 Each connection gets its own byte queue. The host receives a fresh copy on every write and may return more bytes. A read consumes up to the requested count and immediately returns zero for an empty queue. `ReadByte()` returns `-1` when empty. Timeout settings are stored for inspection. `BeginConnect` completes synchronously. A session permits 128 active clients and 1 MiB of queued bytes in total, with at most 4,096 pending chunks per client. Closing a stream also closes its client.
 
+### Synthetic certificate fixtures
+
+`System.Security.Cryptography.X509Certificates` accepts explicit test fixtures through `virtualCertificate`. Use synthetic data only. The script can read all returned metadata and any export bytes you supply. The callback receives the script's path, test password and numeric storage flags. Treat the path as an opaque fixture name. Return `null` to reject a lookup.
+
+```js
+const engine = new CSharpInterpreter({
+  virtualCertificate: ({path}) => path === 'sample'
+    ? {subject: 'CN=Sample', issuer: 'CN=Test', certificate: Uint8Array.of(1, 2, 3)}
+    : null
+})
+const app = await engine.createAsync(`
+  using System.Security.Cryptography.X509Certificates;
+  class Demo {
+    public string Read() {
+      using var cert = X509Certificate.CreateFromCertFile("sample");
+      return cert.Subject;
+    }
+  }`, 'Demo')
+try { console.log(app.invoke('Read')) } finally { app.dispose() } // CN=Sample
+```
+
+The runtime copies bytes without decoding them. `X509Certificate2.Export(X509ContentType.Pfx)` requires both the `Exportable` flag and an explicit `pfx` byte fixture. Each byte array is limited to 100,000 elements. The host supplies any thumbprint and serial number. There is no key handling, certificate verification, store lookup, TLS negotiation or automatic file access.
+
 ### Simulating a completed process
 
 `ProcessStartInfo` stores settings in memory. All process operations use explicit, independent callbacks. An absent callback raises `PlatformNotSupportedException`. Keep requests as data and never forward script input to a shell.
