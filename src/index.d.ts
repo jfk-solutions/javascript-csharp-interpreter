@@ -143,7 +143,36 @@ export interface ScriptLocation {
   readonly line: number;
   readonly column: number;
 }
+export interface VirtualProcessRequest {
+  readonly fileName: string;
+  readonly arguments: string;
+  readonly workingDirectory: string;
+  readonly verb: string;
+  readonly useShellExecute: boolean;
+  readonly createNoWindow: boolean;
+  readonly redirectStandardOutput: boolean;
+  readonly redirectStandardError: boolean;
+  readonly redirectStandardInput: boolean;
+  readonly windowStyle: number;
+}
+export interface VirtualProcessSnapshot {
+  readonly id: number;
+  readonly processName: string;
+  readonly workingSet64?: number;
+  readonly totalProcessorMilliseconds?: number;
+}
+export interface VirtualProcessResult {
+  readonly exitCode: number;
+  readonly stdout?: string;
+  readonly stderr?: string;
+}
 export interface InterpreterOptions {
+  /** Synchronous simulations only. Treat all request fields as untrusted script data. */
+  virtualProcesses?: {
+    start?: (request: VirtualProcessRequest) => VirtualProcessResult | null;
+    current?: () => VirtualProcessSnapshot;
+    list?: () => readonly VirtualProcessSnapshot[];
+  };
   /** Omit data for names only, or provide byteLength for size metadata without readable content.
    * A trailing slash declares a directory. The supplied tree is captured at construction. */
   virtualFiles?: Iterable<readonly [path: string, data?: string | { readonly byteLength: number } | undefined]>;

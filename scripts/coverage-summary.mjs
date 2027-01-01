@@ -6,7 +6,7 @@ import { basename } from 'node:path';
 const groups = {
   'Language syntax': ['lexer','parser','declarations','syntax','compilation','file-types','project'],
   'Script execution': ['expressions','expression-render','objects','record-format','dispatch','statements','overloads','binding','partial-methods','parity'],
-  'Core runtime': ['system','dates','encoding','json','math','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address'],
+  'Core runtime': ['system','dates','encoding','json','math','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address','processes'],
   'Collections & LINQ': ['arrays','collections','collections-decimal','collections-runtime','collections-namespaces','query','query-runtime'],
   'Async & host APIs': ['api','async','async-exceptions','async-iterator','http','locations','interpreter','host','host-types','references','timers','network-information','session'],
   'Text & I/O': ['io-errors','xml','xml-serializer','virtual-files','virtual-overlay','file-stream','memory-stream','stream-text','binary-reader','binary-writer']

@@ -1,9 +1,10 @@
 import { TimeSpan } from './system/dates.js';
 import { format, typedComposite } from './system/strings.js';
 import { withArgumentTypes } from '../runtime/host.js';
+import { virtualProcessTypes } from './virtual-processes.js';
 
-export function diagnostics({ tag, now = () => performance.now(), environment,
-  tick = ()=>{}, write, writeError } = {}) {
+export function diagnostics(context = {}) {
+  const { tag, now = () => performance.now(), environment, tick = ()=>{}, write, writeError } = context;
   // A monotonic clock avoids changes to wall-clock time while measuring an
   // interval. Store complete 100 ns units so elapsed and TimeSpan stay aligned.
   const timestamp = () => Math.floor(now() * 10000);
@@ -113,5 +114,6 @@ export function diagnostics({ tag, now = () => performance.now(), environment,
     TraceWarning:trace(error,'Warning'),
     TraceError:trace(error,'Error')
   });
-  return { globals: { Stopwatch, Debug, Trace }, classes: { Stopwatch: create } };
+  const processes = virtualProcessTypes(context);
+  return { globals: { Stopwatch, Debug, Trace, ...processes.globals }, classes: { Stopwatch: create, ...processes.classes } };
 }

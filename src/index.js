@@ -63,7 +63,7 @@ function captureAliases(aliases,files) {
 export class CSharpInterpreter {
   constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
     hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
-    diagnostics = false, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives,
+    diagnostics = false, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives, virtualProcesses,
     virtualWorkingDirectory, virtualPathAliases, virtualWritable = false } = {}) {
     if (typeof virtualWritable !== 'boolean' || virtualWritable && virtualFiles === undefined)
       throw new TypeError('Expected boolean virtualWritable and virtualFiles when enabled');
@@ -78,6 +78,17 @@ export class CSharpInterpreter {
       throw new TypeError('Expected virtualFiles and an absolute virtual working directory');
     this.virtualWorkingDirectory = virtualWorkingDirectory;
     this.networkInterfaces = captureNetworkInterfaces(networkInterfaces);
+    if (virtualProcesses !== undefined) {
+      if (!virtualProcesses || typeof virtualProcesses !== 'object') throw new TypeError('Expected virtualProcesses options');
+      const callbacks = Object.create(null);
+      for (const key of ['start','current','list']) {
+        const descriptor = Object.getOwnPropertyDescriptor(virtualProcesses,key);
+        if (!descriptor) continue;
+        if (typeof descriptor.value !== 'function') throw new TypeError('Expected virtualProcesses.'+key+' callback');
+        callbacks[key] = descriptor.value;
+      }
+      this.virtualProcesses = Object.freeze(callbacks);
+    }
     if (httpTransport !== undefined && typeof httpTransport !== 'function') throw new TypeError('Expected an HTTP transport callback');
     this.httpTransport = httpTransport;
     if (onMeasurement !== undefined && typeof onMeasurement !== 'function')

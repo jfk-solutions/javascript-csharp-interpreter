@@ -567,7 +567,7 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Threading` | Cooperative cancellation, immediate event polling and single-threaded `Interlocked.Increment` |
 | `System.Collections`, `System.Collections.Specialized` | `ArrayList` and `NameValueCollection` |
 | `System.Collections.Concurrent` | Queue and dictionary operations within one interpreter and nonblocking collection access |
-| `System.Diagnostics` | `Stopwatch`, `Debug` and `Trace` output, assertions and conditional writes. Calls execute when reached regardless of the DEBUG and TRACE compilation symbols. |
+| `System.Diagnostics` | `Stopwatch`, `Debug` and `Trace` output, assertions, conditional writes and virtual process data. Calls execute when reached regardless of the DEBUG and TRACE compilation symbols. |
 | `System.Runtime.CompilerServices` | `DefaultInterpolatedStringHandler`, `RuntimeHelpers.GetHashCode` and `IsReferenceOrContainsReferences<T>()` |
 | `System.Collections.Immutable` | `ImmutableDictionary<TKey,TValue>`, `ImmutableArray<T>` and its mutable builder. `MoveToImmutable` checks capacity and copies the backing data. |
 | `System.Net`, `System.Net.Sockets` | IPv4 and IPv6 address literals, numeric scope IDs, address mapping, `IPEndPoint` and `AddressFamily`. No DNS queries or socket operations |
@@ -644,6 +644,34 @@ try {
 The callback also receives headers, an optional text body and an abort signal. It can return a promise. A real transport must validate destinations, methods, headers and redirects, apply timeouts and honor cancellation. Each instance allows 32 pending requests. Text bodies are limited to 1,048,576 UTF-16 code units.
 
 For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ id: 'demo', name: 'Virtual', networkInterfaceType: 6, operationalStatus: 1, addresses: ['192.0.2.1'] }]`. The numbers represent Ethernet and Up. Use an empty array for a machine with no adapters. Omitting the option makes discovery throw `PlatformNotSupportedException`.
+
+### Simulating a completed process
+
+`ProcessStartInfo` stores settings in memory. All process operations use explicit, independent callbacks. An absent callback raises `PlatformNotSupportedException`. Keep requests as data and never forward script input to a shell.
+
+```js
+const engine = new CSharpInterpreter({
+  virtualProcesses: {
+    start: request => request.fileName === 'report' && request.arguments === 'weekly'
+      ? { exitCode: 0, stdout: '37 orders\n' } : null,
+    current: () => ({ id: 1, processName: 'demo', workingSet64: 2097152, totalProcessorMilliseconds: 12 }),
+    list: () => [{ id: 1, processName: 'demo', totalProcessorMilliseconds: 12 }]
+  }
+})
+const app = await engine.createAsync(`
+  using System.Diagnostics;
+  class Report {
+    public string Run() {
+      using var p = Process.Start(new ProcessStartInfo("report", "weekly") {
+        RedirectStandardOutput = true
+      });
+      return p?.StandardOutput.ReadToEnd().Trim() ?? "Unavailable";
+    }
+  }`, 'Report')
+try { console.log(app.invoke('Run')) } finally { app.dispose() }
+```
+
+`start` receives a frozen copy of the settings and returns a completed result synchronously. Returning `null` indicates that no process started. Redirected output and error streams each accept up to 1,048,576 characters. Input redirection is unavailable. `WaitForExit` never blocks. Current process counters call `current` again on each read. `GetProcesses()` accepts up to 4,096 snapshots from `list`. These operations never query the operating system.
 
 ### Collect histogram measurements
 

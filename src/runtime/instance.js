@@ -223,7 +223,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     call,formatValue:value=>p.format(value),constructScript:cls=>construct(fullName(cls),[],null,undefined,cls),
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,httpTransport:options.httpTransport,
-    networkInterfaces:options.networkInterfaces,virtualFiles:options.virtualFiles,
+    networkInterfaces:options.networkInterfaces,virtualFiles:options.virtualFiles,virtualProcesses:options.virtualProcesses,
     virtualDrives:options.virtualDrives,
     onMeasurement:options.onMeasurement,
     virtualWorkingDirectory:options.virtualWorkingDirectory,

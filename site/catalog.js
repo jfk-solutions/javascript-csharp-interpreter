@@ -336,8 +336,12 @@ export const catalog = [
   },
   {
     name:'System.Diagnostics',
-    description:'Measure elapsed time and write diagnostic messages. Process controls are unavailable.',
+    description:'Measure elapsed time, write diagnostic messages and simulate completed processes through an explicit host callback.',
     types:[
+      type('ProcessStartInfo','FileName Arguments WorkingDirectory Verb UseShellExecute CreateNoWindow RedirectStandardOutput RedirectStandardError RedirectStandardInput WindowStyle'),
+      type('ProcessWindowStyle','Normal Hidden Minimized Maximized'),
+      type('Process','StartInfo Start StandardOutput StandardError WaitForExit HasExited ExitCode Close Dispose GetCurrentProcess GetProcesses Id ProcessName WorkingSet64 TotalProcessorTime',
+        'The host can supply virtualProcesses.start, current and list independently. No operating system processes are launched or inspected.'),
       type('Stopwatch', 'StartNew Start Stop Restart Reset IsRunning Elapsed ElapsedMilliseconds',
         'Elapsed returns a TimeSpan measured with a monotonic clock.'),
       type('Debug', 'Write WriteLine WriteIf WriteLineIf Assert Fail Flush Print', 'WriteLine falls back to console.debug when no output callback is set.'),
