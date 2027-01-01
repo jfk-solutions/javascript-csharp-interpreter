@@ -15,6 +15,10 @@ For example, a script that builds a `List<int>` and calls `.Where(...)` needs bo
 - **Scheduling and diagnostics.** Tasks, cancellation and timers run cooperatively on the JavaScript event loop. `System.Diagnostics` includes timing, tracing and metrics. Concurrent collections do not imply parallel execution.
 - **Reflection and interop.** Reflection describes script declarations and selected library signatures. Expression trees and dynamic methods run through interpreters. Marshaling uses session-local virtual memory, with no native pointer access.
 
+## Binary data
+
+For binary data, `System.Buffers.ArrayPool<T>` rents arrays from a session-local pool. Use `System.Buffers.Binary.BinaryPrimitives` to read and write either byte order and `System.Numerics.BitOperations` to count or rotate bits. The **Binary packets** example in the [playground](../../#playground) uses all three without external access.
+
 ## Host access
 
 `System.IO` supports in-memory streams. File paths and ZIP archives use a virtual file tree. Network clients, process operations and certificate data depend on explicit host configuration. A `using` directive alone grants no access to the machine. See [providers](../providers/) to configure access for a deployment.

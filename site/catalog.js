@@ -40,7 +40,7 @@ export const catalog = [
       type('MemoryExtensions', 'AsSpan Contains ContainsAny Min Max IndexOf LastIndexOf SequenceEqual StartsWith EndsWith Count', 'Array-backed spans share storage for supported primitive types. AsSpan on a string returns a substring.'),
       type('Index','Value IsFromEnd Start End FromStart FromEnd GetOffset Equals ToString'),
       type('Range','Start End All StartAt EndAt GetOffsetAndLength Equals ToString'),
-      type('Span<T>', 'Length IsEmpty Slice Fill Clear ToArray CopyTo TryCopyTo ToString GetEnumerator',
+      type('Span<T>', 'Length IsEmpty Slice Fill Clear Reverse ToArray CopyTo TryCopyTo ToString GetEnumerator',
         'Use stackalloc with primitive elements to create a managed span. Indexing and slicing share the backing storage. ToArray copies it. Unsafe pointer access is unavailable.'),
       type('ReadOnlySpan<T>', 'Length IsEmpty Slice ToArray CopyTo TryCopyTo ToString GetEnumerator',
         'A read-only view over managed storage. Changes to the original span remain visible. ToString renders character spans.'),
@@ -111,6 +111,24 @@ export const catalog = [
         (name.startsWith('Argument') ? ' ParamName' : ''),
         'StackTrace records script method names. Execution limits bypass script catch blocks.')),
     ],
+  },
+  {
+    name:'System.Buffers',
+    description:'Rent and reuse arrays within a session. Return buffers to the pool that supplied them.',
+    types:[type('ArrayPool<T>','Shared Create Rent Return','Use clearArray when returning a buffer to reset its contents.')],
+  },
+  {
+    name:'System.Buffers.Binary',
+    description:'Read and write big-endian and little-endian values in byte arrays and spans.',
+    types:[type('BinaryPrimitives', ['ReverseEndianness',
+      ...['Int16','UInt16','Int32','UInt32','Int64','UInt64','Single','Double'].flatMap(format=>
+        ['Read','TryRead','Write','TryWrite'].flatMap(op=>['BigEndian','LittleEndian'].map(order=>op+format+order)))
+    ].join(' '))],
+  },
+  {
+    name:'System.Numerics',
+    description:'Count set bits and leading or trailing zeros, rotate integers and compute CRC-32C.',
+    types:[type('BitOperations','IsPow2 LeadingZeroCount TrailingZeroCount Log2 PopCount RoundUpToPowerOf2 RotateLeft RotateRight Crc32C')],
   },
   {
     name:'System.Collections',

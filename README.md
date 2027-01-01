@@ -611,6 +611,9 @@ The [library modules](src/clr) implement selected .NET APIs in JavaScript. The h
 | `System.Text`, `System.Globalization` | `StringBuilder`, `Rune`, UTF-8, ASCII and read-only culture, number and date information |
 | `System.Text.Json`, `System.Text.RegularExpressions`, `System.Xml.Linq` | Selected `JsonSerializer` operations, bounded regex matching, splitting and replacement, in-memory `XDocument.Parse` and attribute updates |
 | `System.IO` | `MemoryStream`, `BinaryReader`, `BinaryWriter`, `StreamReader`, `StreamWriter`, `StringReader`, `StringWriter`, `IOException`, `EndOfStreamException`, `InvalidDataException`. In-memory data only |
+| `System.Buffers` | Session-local `ArrayPool<T>.Shared`, `Create`, `Rent` and `Return`. Return only to the originating pool. Up to 100,000 elements per buffer, with 256 buffers and 100,000 cached elements per session |
+| `System.Buffers.Binary` | `BinaryPrimitives` read, write and try methods for signed and unsigned 16/32/64-bit integers, Single and Double in either byte order. Integer endianness reversal includes overlapping spans |
+| `System.Numerics` | `BitOperations` counts, rotates, powers of two, integer logarithm and CRC-32C |
 | `System.Xml.Serialization` | Write script objects to a `StringWriter` and deserialize from a local `StringReader` or `StreamReader` into a declared script type |
 | `System.Net.Http`, `System.Net.NetworkInformation` | Text requests through a host callback and read-only interface snapshots supplied by the host |
 | `System.Threading.Tasks` | Promise-backed `Task.Run`, `Delay`, `FromResult`, `WhenAll`, `WhenAny`, `WhenEach` and `TaskCompletionSource<T>` |

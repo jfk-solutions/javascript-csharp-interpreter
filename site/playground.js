@@ -704,6 +704,34 @@ struct Reading
     public ushort Count;
     public float Value;
 }`
+  },
+  {
+    title: 'Binary packets · byte order and flags',
+    file: 'ChannelFlags.cs',
+    source: `using System;
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Numerics;
+
+// Two bytes for a sequence number, four bytes for channel flags.
+var pool = ArrayPool<byte>.Shared;
+byte[] buffer = pool.Rent(6);
+try
+{
+    Span<byte> packet = buffer.AsSpan(0, 6);
+    BinaryPrimitives.WriteUInt16BigEndian(packet, 513);
+    BinaryPrimitives.WriteUInt32LittleEndian(packet[2..], 0b1011u);
+
+    ushort sequence = BinaryPrimitives.ReadUInt16BigEndian(packet);
+    uint flags = BinaryPrimitives.ReadUInt32LittleEndian(packet[2..]);
+    Console.WriteLine($"Packet    {Convert.ToHexString(packet.ToArray())}");
+    Console.WriteLine($"Sequence  {sequence}");
+    Console.WriteLine($"Active    {BitOperations.PopCount(flags)} channels");
+}
+finally
+{
+    pool.Return(buffer, clearArray: true);
+}`
   }
 ];
 
