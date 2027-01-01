@@ -50,7 +50,9 @@ function open(socket,protocols,signal,maxMessage,maxQueue) {
         if (!active) reject(reason);
         reader?.reject(reason);
         reader=undefined;
-        try { socket.close(); } catch { /* Already closed or failed. */ }
+        if (!closing) {
+          try { socket.close(); } catch { /* Already closed or failed. */ }
+        }
       }
       lifetime.abort(reason);
     }
@@ -106,7 +108,7 @@ function open(socket,protocols,signal,maxMessage,maxQueue) {
       try {
         if (status===1005) socket.close();
         else socket.close(status,description ?? '');
-      } catch (reason) { finish(reason); throw reason; }
+      } catch (reason) { closing=false; finish(reason); throw reason; }
     }
     const events = {
       open() {

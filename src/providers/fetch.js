@@ -75,6 +75,25 @@ async function readBytes(response,signal,limit) {
   }
 }
 
+// An injected fetch implementation may ignore AbortSignal until headers
+// arrive. Stop waiting immediately and discard any later response body.
+async function fetchResponse(fetch,url,options) {
+  const {signal} = options;
+  const pending = Promise.resolve(fetch(url,options));
+  if (!signal) return pending;
+  let abort;
+  const cancelled = new Promise((_,reject)=>{
+    abort = ()=>reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort',abort,{once:true});
+  });
+  try { return await Promise.race([pending,cancelled]); }
+  catch (error) {
+    if (signal.aborted) pending.then(response=>response.body?.cancel()).catch(()=>{});
+    throw error;
+  } finally { signal.removeEventListener('abort',abort); }
+}
+
 function transport(fetch,origins) {
   if (typeof fetch !== 'function') throw new TypeError('Expected a fetch implementation');
   const allowed = allowedOrigins(origins);
@@ -86,7 +105,7 @@ function transport(fetch,origins) {
         new TextEncoder().encode(body).length>fileLimit))
       throw new RangeError('Fetch request size limit exceeded');
     signal?.throwIfAborted();
-    const response = await fetch(address.href,{
+    const response = await fetchResponse(fetch,address.href,{
       method,headers:headers(fields,requestFields),body,signal,
       credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store'
     });
