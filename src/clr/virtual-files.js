@@ -46,7 +46,7 @@ export function virtualFiles(entries,context = {}) {
   }
   // Host entries are always rooted. Only script lookups use the working directory.
   let cwd = '/';
-  let aliases;
+  let aliases, prefixes;
   function resolve(value,forRead = false) {
     if (forRead === true) {
       if (value == null) throw new Thrown(makeException('ArgumentNullException','Missing virtual path.',null,'path'));
@@ -54,12 +54,16 @@ export function virtualFiles(entries,context = {}) {
         throw new Thrown(makeException('ArgumentException','Invalid virtual path.',null,'path'));
     }
     let raw = pathText(value);
-    if (aliases && !raw.startsWith('/')) {
+    if (raw.startsWith('/')) return normalize(raw,forRead,'/',prefixes);
+    if (aliases) {
       const slash = raw.indexOf('/');
       const mapped = aliases.get(slash < 0 ? raw : raw.slice(0,slash));
       if (mapped !== undefined) raw = mapped + (slash < 0 ? '' : raw.slice(slash));
     }
-    const parts = cwd==='/' || raw.startsWith('/') ? [] : cwd.slice(1).split('/');
+    return normalize(raw,forRead,cwd);
+  }
+  function normalize(raw,forRead=false,base='/',rootPrefixes) {
+    let parts = base==='/' || raw.startsWith('/') ? [] : base.slice(1).split('/');
     for (const part of raw.split('/')) {
       if (!part || part === '.') continue;
       if (part === '..') {
@@ -70,6 +74,20 @@ export function virtualFiles(entries,context = {}) {
       } else {
         if (parts.length >= 256) throw new RangeError('Virtual directory depth limit');
         parts.push(part);
+      }
+    }
+    // Match whole normalized segments. A more specific prefix wins, even
+    // when it was registered first. Substituted targets are never re-scanned.
+    if (rootPrefixes) {
+      let node = rootPrefixes, target, matched;
+      for (let i=0;i<parts.length;i++) {
+        node = node.children.get(parts[i]);
+        if (!node) break;
+        if (node.target) { target = node.target; matched = i+1; }
+      }
+      if (target) {
+        if (target.length+parts.length-matched>256) throw new RangeError('Virtual directory depth limit');
+        parts = target.concat(parts.slice(matched));
       }
     }
     const path = '/' + parts.join('/');
@@ -96,7 +114,7 @@ export function virtualFiles(entries,context = {}) {
         throw new TypeError('Expected a virtual path and optional file text');
       const raw = dataAt(entry,0), data = captureFileData(dataAt(entry,1));
       if (typeof data === 'string' && data.length > limit) throw new RangeError('Virtual file too large');
-      const path = resolve(raw);
+      const path = normalize(pathText(raw));
       const isDirectory = pathText(raw).endsWith('/');
       if (isDirectory && data !== undefined) throw new TypeError('Virtual directories cannot contain file text or metadata');
       if (isDirectory && directories.has(path)) continue;
@@ -135,6 +153,23 @@ export function virtualFiles(entries,context = {}) {
     writtenBytes = 0;
   }
   initialize(entries);
+  // Host entries and destinations are canonical mount paths, including on
+  // provider refresh. Only script paths and the initial cwd use aliases.
+  if (context.virtualPathAliases) {
+    aliases = new Map();
+    for (const [prefix,target] of Object.entries(context.virtualPathAliases)) {
+      const full = normalize(pathText(target));
+      directory(full);
+      aliases.set(prefix,full);
+      if (!prefix.startsWith('/')) continue;
+      let node = prefixes ??= {children:new Map()};
+      for (const segment of prefix.slice(1).split('/')) {
+        if (!node.children.has(segment)) node.children.set(segment,{children:new Map()});
+        node = node.children.get(segment);
+      }
+      node.target = full==='/' ? [] : full.slice(1).split('/');
+    }
+  }
   cwd = resolve(context.virtualWorkingDirectory ?? '/');
   directory(cwd);
   const mount = context.fileMount;
@@ -144,16 +179,6 @@ export function virtualFiles(entries,context = {}) {
     ...Array.from(directories.keys(),key=>[key==='/' ? key : key+'/']),
     ...files
   ],context.signal,reload,context.notifyRefresh);
-  // Resolve only script paths. Host entries and alias targets are canonical
-  // mounts and cannot recursively expand other aliases.
-  if (context.virtualPathAliases) {
-    aliases = new Map();
-    for (const [prefix,target] of Object.entries(context.virtualPathAliases)) {
-      const full = resolve(target);
-      directory(full);
-      aliases.set(prefix,full);
-    }
-  }
   context.signal?.addEventListener('abort',()=>{
     files.clear();
     directories.clear();
@@ -168,7 +193,7 @@ export function virtualFiles(entries,context = {}) {
   function listing(path,filter,args,withInfo,lazy = false) {
     const type = !withInfo ? 'string' : filter === 'files' ? 'FileInfo' :
       filter === 'directories' ? 'DirectoryInfo' : 'FileSystemInfo';
-    const result = searchFiles(directory,resolve(path,true),filter,args,withInfo ? info : child=>child,tick,lazy);
+    const result = searchFiles(directory,path,filter,args,withInfo ? info : child=>child,tick,lazy);
     if (!lazy) return typed(result,type);
     tag?.(result,'IEnumerable<'+type+'>','System.Collections.Generic.IEnumerable<'+type+'>');
     return result;
@@ -201,20 +226,22 @@ export function virtualFiles(entries,context = {}) {
     if (!encoded.has(path)) encoded.set(path,new TextEncoder().encode(content(path)));
     return encoded.get(path);
   }
-  function openRead(path) {
-    const full = resolve(path,true);
+  function openRead(full) {
     if (directories.has(full))
       throw new Thrown(makeException('UnauthorizedAccessException','Cannot open a virtual directory as a file.'));
     if (!files.has(full)) directory(full.slice(0,full.lastIndexOf('/')) || '/');
     return openVirtualFile(full,fileBytes(full));
   }
   function openText(path,...options) {
+    return openFullText(resolve(path,true),...options);
+  }
+  function openFullText(full,...options) {
     // Unlike the stream overload, the path constructor owns the handle.
     if (options.length > 3 || (typeof options[0] === 'boolean' && options.length !== 1))
       throw new TypeError('Expected path, optional encoding, BOM detection and buffer size');
     if (options[0] === null)
       throw new Thrown(makeException('ArgumentNullException','Missing encoding.',null,'encoding'));
-    const handle = openRead(path);
+    const handle = openRead(full);
     try { return openVirtualReader(handle,...options); }
     catch (error) { handle.Dispose(); throw error; }
   }
@@ -407,7 +434,7 @@ export function virtualFiles(entries,context = {}) {
     }),
     Exists: path => exists(files,path),
     ReadAllText:path=>readText(resolve(path)),
-    OpenRead:openRead,
+    OpenRead:path=>openRead(resolve(path,true)),
     OpenText:path=>openText(path),
     ReadAllBytes(path) {
       // Streams may share the private UTF-8 storage. Script arrays never do.
@@ -439,7 +466,7 @@ export function virtualFiles(entries,context = {}) {
         // Never materialize metadata-only files, resurrect deletes or replace
         // locally edited content with an older version from a provider.
         if (written.has(full) || !(typeof initial==='string' || initial instanceof Uint8Array))
-          return File[name](full);
+          return File[name](path);
         const resume = context.capture();
         return (async()=>{
           let data;
@@ -448,7 +475,7 @@ export function virtualFiles(entries,context = {}) {
             throw new Thrown(makeException('IOException','The file provider could not read the file.'));
           }
           return resume(()=>{
-            if (data===undefined || tree!==files || written.has(full) || !files.has(full)) return File[name](full);
+            if (data===undefined || tree!==files || written.has(full) || !files.has(full)) return File[name](path);
             if (!(data instanceof Uint8Array) || data.byteLength>limit)
               throw new Thrown(makeException('IOException','Invalid file provider response.'));
             if (name==='ReadAllBytes') return byteArray(data);
@@ -517,25 +544,22 @@ export function virtualFiles(entries,context = {}) {
     CreateDirectory(path,...extra) {
       if (writable && extra.length) throw new TypeError('Expected one virtual directory path');
       const full = writable ? writePath(path,false) : resolve(path);
-      if (directories.has(full)) return DirectoryInfo(full);
+      if (directories.has(full)) return info(full,true);
       if (files.has(full)) throw new Thrown(makeException('IOException','A file already exists at this virtual path.'));
       if (writable) {
         makeDirectories(full);
-        return DirectoryInfo(full);
+        return info(full,true);
       }
       throw new Thrown(makeException('UnauthorizedAccessException','The virtual file tree is read-only.'));
     },
     Exists: path => exists(directories,path),
-    GetParent(path) {
-      const parent = Path.GetDirectoryName(resolve(path));
-      return parent == null ? null : DirectoryInfo(parent);
-    },
-    GetFiles: (path,...args) => listing(path,'files',args,false),
-    GetDirectories: (path,...args) => listing(path,'directories',args,false),
-    GetFileSystemEntries: (path,...args) => listing(path,undefined,args,false),
-    EnumerateFiles: (path,...args) => listing(path,'files',args,false,true),
-    EnumerateDirectories: (path,...args) => listing(path,'directories',args,false,true),
-    EnumerateFileSystemEntries: (path,...args) => listing(path,undefined,args,false,true)
+    GetParent:path=>parentInfo(resolve(path)),
+    GetFiles: (path,...args) => listing(resolve(path,true),'files',args,false),
+    GetDirectories: (path,...args) => listing(resolve(path,true),'directories',args,false),
+    GetFileSystemEntries: (path,...args) => listing(resolve(path,true),undefined,args,false),
+    EnumerateFiles: (path,...args) => listing(resolve(path,true),'files',args,false,true),
+    EnumerateDirectories: (path,...args) => listing(resolve(path,true),'directories',args,false,true),
+    EnumerateFileSystemEntries: (path,...args) => listing(resolve(path,true),undefined,args,false,true)
   });
   const Path = Object.freeze({
     GetRandomFileName() {
@@ -592,8 +616,13 @@ export function virtualFiles(entries,context = {}) {
       return dot < 0 || dot === name.length-1 ? '' : name.slice(dot);
     }
   });
-  function info(path,isDirectory) {
-    const FullName = resolve(path,isDirectory);
+  function parentInfo(full) {
+    const parent = Path.GetDirectoryName(full);
+    return parent == null ? null : info(parent,true);
+  }
+  // Listing results are already canonical. Never feed their paths through
+  // script alias matching again when constructing or opening file handles.
+  function info(FullName,isDirectory,path=FullName) {
     const Name = fileName(FullName) || '/';
     const Exists = (isDirectory ? directories : files).has(FullName);
     const kind = isDirectory ? 'DirectoryInfo' : 'FileInfo';
@@ -604,7 +633,7 @@ export function virtualFiles(entries,context = {}) {
       ToString:() => path
     };
     if (isDirectory) {
-      Object.defineProperty(result,'Parent',{get:()=>Directory.GetParent(FullName)});
+      Object.defineProperty(result,'Parent',{get:()=>parentInfo(FullName)});
       result.GetFileSystemInfos = (...args) => listing(FullName,undefined,args,true);
       result.GetFiles = (...args) => listing(FullName,'files',args,true);
       result.GetDirectories = (...args) => listing(FullName,'directories',args,true);
@@ -614,9 +643,9 @@ export function virtualFiles(entries,context = {}) {
     } else {
       result.DirectoryName = Path.GetDirectoryName(FullName);
       result.OpenRead = ()=>openRead(FullName);
-      result.OpenText = ()=>openText(FullName);
+      result.OpenText = ()=>openFullText(FullName);
       Object.defineProperties(result,{
-        Directory:{get:()=>Directory.GetParent(FullName)},
+        Directory:{get:()=>parentInfo(FullName)},
         Length:{get:()=>{
           const value = files.get(FullName);
           return typeof value === 'object' ? value.byteLength : fileBytes(FullName).length;
@@ -626,8 +655,8 @@ export function virtualFiles(entries,context = {}) {
     tag?.(result,kind,'System.IO.' + kind,'FileSystemInfo','System.IO.FileSystemInfo');
     return Object.freeze(result);
   }
-  const DirectoryInfo = path => info(path,true);
-  const FileInfo = path => info(path,false);
+  const DirectoryInfo = path => info(resolve(path,true),true,path);
+  const FileInfo = path => info(resolve(path),false,path);
   const FileMode = Object.freeze({CreateNew:1,Create:2,Open:3,OpenOrCreate:4,Truncate:5,Append:6});
   const FileAccess = Object.freeze({Read:1,Write:2,ReadWrite:3});
   const FileShare = Object.freeze({None:0,Read:1,Write:2,ReadWrite:3,Delete:4,Inheritable:16});
@@ -661,7 +690,7 @@ export function virtualFiles(entries,context = {}) {
     // Sharing flags are validated but never acquire platform handles. Readers
     // hold snapshots and writers detect replacement when publishing changes.
     valid('Share',share);
-    if (mode===FileMode.Open && access===FileAccess.Read) return openRead(path);
+    if (mode===FileMode.Open && access===FileAccess.Read) return openRead(resolve(path,true));
     const full = mutableFile(path);
     const append = mode===FileMode.Append;
     if (append && access!==FileAccess.Write ||

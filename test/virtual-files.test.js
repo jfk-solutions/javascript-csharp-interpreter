@@ -536,12 +536,107 @@ test('only an explicitly configured leading path segment is an alias',async t=>{
   assert.equal(plain.invoke('Resolve','%DATA%/a.txt'),'/%DATA%/%DATA%/a.txt');
 });
 
-test('virtual aliases require data properties, single segments and absolute mounted directories',async()=>{
+test('absolute aliases share the canonical tree and match normalized whole path segments',async t=>{
+  const project = '/virtual/projects/P/ProjectFiles';
+  const aliases = {
+    [project+'//./']:'/%PROJECTDIR%/',
+    '/virtual/projects/P':'/fallback',
+    '%PROJECTDIR%':'/%PROJECTDIR%'
+  };
+  const engine = new CSharpInterpreter({
+    virtualFiles:[['/%PROJECTDIR%/a.txt','mounted'],['/fallback/ProjectFilesExtra/a.txt','sibling']],
+    virtualPathAliases:aliases,virtualWorkingDirectory:project,virtualWritable:true
+  });
+  aliases[project+'//./']='/fallback';
+  const app = await engine.createAsync(`
+    using System.IO;
+    class Probe {
+      string Resolve(string path) => Path.GetFullPath(path);
+      string Read(string path) => File.ReadAllText(path);
+      void Write(string path) => File.WriteAllText(path,"updated");
+      bool Has(string path) => Directory.Exists(path);
+      string[] List(string path) => Directory.GetFiles(path);
+      string Inspect(string path) {
+        var info = new FileInfo(path);
+        using var stream = info.OpenRead();
+        using var reader = new StreamReader(stream);
+        return info.Directory.FullName + ":" + stream.Name + ":" + reader.ReadToEnd();
+      }
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  for (const dir of [project, project.replaceAll('/','\\'), '/virtual//projects/./P/ProjectFiles/',
+    '/virtual/projects/Q/../P/ProjectFiles', project+'/sub/..']) {
+    assert.equal(app.invoke('Has',dir),true,dir);
+    assert.equal(app.invoke('Resolve',dir),'/%PROJECTDIR%',dir);
+    assert.deepEqual(app.invoke('List',dir),['/%PROJECTDIR%/a.txt'],dir);
+  }
+  assert.equal(app.invoke('Read',project+'Extra/a.txt'),'sibling');
+  assert.equal(app.invoke('Resolve',project.toLowerCase()),project.toLowerCase());
+  assert.equal(app.invoke('Resolve','/other'+project),'/other'+project);
+  assert.equal(app.invoke('Resolve',project+'/../neighbor'),'/fallback/neighbor');
+  assert.equal(app.invoke('Has',project+'/../../../../..'),false);
+  assert.throws(()=>app.invoke('Write',project+'/../../../../../a.txt'));
+  app.invoke('Write',project+'/a.txt');
+  for (const path of ['a.txt','%PROJECTDIR%/a.txt','/%PROJECTDIR%/a.txt',project+'/a.txt'])
+    assert.equal(app.invoke('Read',path),'updated',path);
+  assert.equal(app.invoke('Inspect',project+'/a.txt'),'/%PROJECTDIR%:/%PROJECTDIR%/a.txt:updated');
+});
+
+test('alias targets and internal paths never expand through a second alias',async t=>{
+  const app = await new CSharpInterpreter({
+    virtualFiles:[['/one/f','1'],['/two/f','22']],
+    virtualPathAliases:{'\\project':'/one','/one':'/two','/root':'/',relative:'/one'}
+  }).createAsync(`
+    using System.IO;
+    class Probe {
+      string Inspect(string path) {
+        var file = new DirectoryInfo(path).GetFiles()[0];
+        using var reader = file.OpenText();
+        return file.FullName + ":" + reader.ReadToEnd();
+      }
+      string Read(string path) => File.ReadAllText(path);
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  for (const dir of ['/project','relative','/root/one']) {
+    assert.equal(app.invoke('Read',dir+'/f'),'1');
+    assert.equal(app.invoke('Inspect',dir),'/one/f:1');
+  }
+  assert.equal(app.invoke('Read','/one/f'),'22');
+});
+
+test('provider refresh and flush preserve canonical file keys beneath absolute aliases',async t=>{
+  let content = 'before';
+  const commits = [];
+  const filesystem = {
+    load:()=>[['/one/f',content],['/two/f','other']],
+    commit:changes=>commits.push(...changes)
+  };
+  const app = await new CSharpInterpreter({
+    providers:{filesystem},virtualPathAliases:{'/project/files':'/one','/one':'/two'}
+  }).createAsync(`
+    using System.IO;
+    class Probe {
+      string Read() => File.ReadAllText("/project/files/f");
+      void Write() => File.WriteAllText("/project/files/f","saved");
+    }`,'Probe');
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Read'),'before');
+  content = 'after';
+  assert.equal(await app.refreshFiles(),1);
+  assert.equal(app.invoke('Read'),'after');
+  app.invoke('Write');
+  assert.equal(await app.flush(),1);
+  assert.deepEqual(commits.map(change=>change.path),['/one/f']);
+});
+
+test('virtual aliases require data properties, valid prefixes and absolute mounted directories',async()=>{
   assert.throws(()=>new CSharpInterpreter({virtualPathAliases:{data:'/data'}}),/virtualFiles/);
   const configure = virtualPathAliases=>new CSharpInterpreter({virtualFiles:[['/data/file','content']],virtualPathAliases});
   let touched = false;
   for (const aliases of [
     {'':'/data'},{'.':'/data'},{'..':'/data'},{'x/y':'/data'},{'x\\y':'/data'},
+    {'/':'/data'},{'/./':'/data'},{'/a/../b':'/data'},{'/a\0b':'/data'},
+    {'/a/b':'/data','\\a\\b\\':'/data'},{'/a/b':'/data','/a//./b':'/data'},
     new Map(),{data:'relative'},{get data(){touched=true; return '/data';}}
   ]) assert.throws(()=>configure(aliases),TypeError);
   assert.equal(touched,false);

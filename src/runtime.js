@@ -49,12 +49,22 @@ function captureAliases(aliases,files) {
   let size = 0;
   for (const prefix of Object.keys(aliases)) {
     const target = Object.getOwnPropertyDescriptor(aliases,prefix)?.value;
-    if (!prefix || prefix==='.' || prefix==='..' || /[\\/\0]/.test(prefix) ||
+    const absolute = /^[\\/]/.test(prefix);
+    if (!prefix || prefix==='.' || prefix==='..' || prefix.includes('\0') ||
+        !absolute && /[\\/]/.test(prefix) ||
         typeof target !== 'string' || !/^[\\/]/.test(target) || target.includes('\0'))
-      throw new TypeError('Expected a single alias segment and an absolute virtual directory');
+      throw new TypeError('Expected an alias segment or absolute prefix and an absolute virtual directory');
     size += prefix.length + target.length;
     if (size > 1048576) throw new RangeError('Virtual path alias limit');
-    result[prefix] = target;
+    let key = prefix;
+    if (absolute) {
+      const parts = prefix.split(/[\\/]+/).filter(part=>part && part!=='.');
+      if (!parts.length || parts.includes('..')) throw new TypeError('Invalid absolute virtual path alias');
+      if (parts.length>256) throw new RangeError('Virtual directory depth limit');
+      key = '/'+parts.join('/');
+    }
+    if (Object.hasOwn(result,key)) throw new TypeError('Duplicate virtual path alias');
+    result[key] = target;
   }
   return Object.freeze(result);
 }
