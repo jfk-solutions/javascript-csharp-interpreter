@@ -39,6 +39,99 @@ test('live File reads preserve argument order and earlier values across named he
   assert.deepEqual(paths,['/foo','/foo','/foo']);
 });
 
+test('live reads through delegate fields, method groups and nested functions suspend in source order',async t=>{
+  const gate = deferred();
+  const paths = [];
+  const providers = {filesystem:filesystem(async path=>{
+    paths.push(path);
+    return paths.length===1 ? gate.promise : encode('read'+paths.length);
+  })};
+  const app = await new CSharpInterpreter({providers}).createAsync(`
+    using System;
+    using System.IO;
+    delegate string ReadNow();
+    class App {
+      Func<string,string> file = File.ReadAllText;
+      int completed;
+      public int Completed() => completed;
+      string Use(ReadNow action) => action() + "!";
+      public string Run() {
+        string Local() => file.Invoke("/foo");
+        ReadNow first = Local;
+        var copy = first;
+        string prefix = Use(copy);
+        completed++;
+        var read = () => File.ReadAllText("/foo");
+        Func<Func<string>,string> apply = fn => fn() + "?";
+        return prefix + apply(read) + read?.Invoke();
+      }
+    }`,'App');
+  t.after(()=>app.dispose());
+  const pending = app.invoke('Run');
+  assert.ok(pending instanceof Promise);
+  assert.equal(app.invoke('Completed'),0);
+  assert.deepEqual(paths,['/foo']);
+  gate.resolve(encode('start'));
+  assert.equal(await pending,'start!read2?read3');
+  assert.equal(app.invoke('Completed'),1);
+  assert.deepEqual(paths,['/foo','/foo','/foo']);
+});
+
+test('live delegates keep synchronous branches synchronous and async lambda results awaitable',async t=>{
+  let calls = 0;
+  const providers = {filesystem:filesystem(async()=>encode('live'+ ++calls))};
+  const app = await new CSharpInterpreter({providers}).createAsync(`
+    using System;
+    using System.IO;
+    using System.Threading.Tasks;
+    class App {
+      int Twice(Func<int> f) => f() + f();
+      public int Locked() {
+        Func<int> get = () => 3;
+        lock (this) { return get() + Twice(get); }
+      }
+      public string Run(bool live) {
+        Func<string> read = () => live ? File.ReadAllText("/foo") : "cached";
+        return read() + "!";
+      }
+      public async Task<string> RunAsync() {
+        Func<Task<string>> fetch = async () => {
+          await Task.Yield();
+          return File.ReadAllText("/foo");
+        };
+        var pending = fetch();
+        return (await pending) + "!";
+      }
+    }`);
+  t.after(()=>app.dispose());
+  assert.equal(app.invoke('Locked'),9);
+  assert.equal(app.invoke('Run',false),'cached!');
+  assert.equal(calls,0);
+  assert.equal(await app.invoke('Run',true),'live1!');
+  assert.equal(await app.invoke('RunAsync'),'live2!');
+  assert.equal(app.invoke('Run',false),'cached!');
+});
+
+test('a live delegate resumed repeatedly still consumes the original step budget',async t=>{
+  let calls = 0;
+  const providers = {filesystem:filesystem(async()=>{
+    assert.ok(++calls<100);
+    return encode('next');
+  })};
+  const app = await new CSharpInterpreter({providers,maxSteps:180}).createAsync(`
+    using System;
+    using System.IO;
+    class App {
+      public void Run() {
+        Func<string> fetch = () => File.ReadAllText("/foo");
+        while (fetch()=="next") {}
+      }
+    }`);
+  t.after(()=>app.dispose());
+  await assert.rejects(app.invoke('Run'),/Step limit/);
+  assert.ok(calls>1);
+});
+
 test('disposal aborts a pending live read even if the provider never settles',async()=>{
   const started = deferred();
   const providers = {filesystem:filesystem((path,signal)=>{

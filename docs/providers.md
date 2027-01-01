@@ -50,7 +50,7 @@ Await one flush before starting another. A rejected flush can leave some externa
 
 Ordinary methods can call the three live file readers and provider-backed TCP operations directly or through named helper methods. The interpreter saves intermediate values and resumes at the call site. A host failure during a live file read becomes a catchable `IOException`. Disposing the session aborts pending reads.
 
-Keep these calls outside constructors, lock blocks, iterators and indirect delegate calls. Those paths do not support cooperative suspension. Use a snapshot for code that depends on those contexts. For TCP providers, construct an empty `TcpClient` and call `Connect` or `ConnectAsync`. The host-and-port constructor and `BeginConnect` require the synchronous `virtualTcp` adapter.
+Live file reads can also suspend inside script lambdas, local functions and single delegates called directly or through `Invoke`. Use a snapshot for constructors, lock and unsafe blocks, iterators, multicast delegates, dynamic delegate lookups and callbacks invoked by the host or a library. Those paths do not support cooperative live reads. For TCP providers, construct an empty `TcpClient` and call `Connect` or `ConnectAsync` directly. The host-and-port constructor and `BeginConnect` require the synchronous `virtualTcp` adapter.
 
 ## Choose a filesystem
 
