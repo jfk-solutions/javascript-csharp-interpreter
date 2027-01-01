@@ -649,6 +649,40 @@ For `NetworkInterface`, pass a separate snapshot such as `networkInterfaces: [{ 
 
 `HttpResponseMessage.StatusCode` carries a `System.Net.HttpStatusCode` value. String concatenation prints the enum name, such as `Created`. Cast to `(int)response.StatusCode` for the numeric code `201`.
 
+### Sending requests to a virtual HTTP listener
+
+`virtualHttpListener` registers an in-memory endpoint on `HttpListener.Start()`. Only the host holding that registration can inject requests. No socket is bound. Each request must match a registered HTTP or HTTPS prefix, including the port and path. The response promise settles when the script closes its response or output stream.
+
+```js
+let endpoint
+const engine = new CSharpInterpreter({virtualHttpListener: value => { endpoint = value }})
+const app = await engine.createAsync(`
+  using System.Net;
+  using System.Text;
+  using System.Threading.Tasks;
+  class Service {
+    HttpListener listener = new HttpListener();
+    public void Start() {
+      listener.Prefixes.Add("http://demo.invalid/orders/");
+      listener.Start();
+    }
+    public async Task Serve() {
+      var context = await listener.GetContextAsync();
+      string id = context.Request.QueryString["id"] ?? "unknown";
+      context.Response.Close(Encoding.UTF8.GetBytes("Order " + id), false);
+    }
+  }`, 'Service')
+try {
+  app.invoke('Start')
+  const serving = app.invoke('Serve')
+  const result = await endpoint.request({url: 'http://demo.invalid/orders/?id=42'})
+  await serving
+  console.log(new TextDecoder().decode(result.body)) // Order 42
+} finally { app.dispose() }
+```
+
+`GetContext()` accepts already queued requests. For pending work use `GetContextAsync()` or `BeginGetContext` and `EndGetContext`. Stop and disposal abort the registration signal and reject unfinished requests. Restarting creates a new registration. A session supports 16 listeners, 32 open requests and 32 pending waits. Request and response bodies are limited to 1 MiB each and script execution budgets still apply.
+
 ### Testing byte streams with a virtual peer
 
 Supply a synchronous `virtualTcp` callback to model an endpoint entirely in memory. Without one, connecting throws `PlatformNotSupportedException`. Returning `null` refuses an endpoint with `SocketException`. Treat the host and port as opaque keys.

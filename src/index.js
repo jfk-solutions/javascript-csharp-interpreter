@@ -64,7 +64,7 @@ export class CSharpInterpreter {
   constructor({ globals = {}, classes = {}, maxSteps, maxDepth, write, writeError, onError, symbols = [], environment, sleep, cooperativeSleep = false,
     hostTypes = new WeakMap(), hostConversions = new WeakMap(), hostScalarTypes = new WeakMap(),
     diagnostics = false, httpTransport, onMeasurement, networkInterfaces, virtualFiles, virtualDrives, virtualProcesses, virtualTcp,
-    virtualWorkingDirectory, virtualPathAliases, virtualWritable = false } = {}) {
+    virtualWorkingDirectory, virtualPathAliases, virtualWritable = false, virtualHttpListener } = {}) {
     if (typeof virtualWritable !== 'boolean' || virtualWritable && virtualFiles === undefined)
       throw new TypeError('Expected boolean virtualWritable and virtualFiles when enabled');
     this.virtualWritable = virtualWritable;
@@ -80,6 +80,9 @@ export class CSharpInterpreter {
     this.networkInterfaces = captureNetworkInterfaces(networkInterfaces);
     if (virtualTcp !== undefined && typeof virtualTcp !== 'function') throw new TypeError('Expected a virtual TCP callback');
     this.virtualTcp = virtualTcp;
+    if (virtualHttpListener !== undefined && typeof virtualHttpListener !== 'function')
+      throw new TypeError('Expected a virtual HTTP listener callback');
+    this.virtualHttpListener = virtualHttpListener;
     if (virtualProcesses !== undefined) {
       if (!virtualProcesses || typeof virtualProcesses !== 'object') throw new TypeError('Expected virtualProcesses options');
       const callbacks = Object.create(null);

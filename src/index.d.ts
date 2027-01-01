@@ -168,7 +168,26 @@ export interface VirtualProcessResult {
   readonly stdout?: string;
   readonly stderr?: string;
 }
+export interface VirtualHttpRequest {
+  readonly url: string;
+  readonly method?: string;
+  readonly headers?: Readonly<Record<string,string>>;
+  readonly body?: string | Uint8Array;
+}
+export interface VirtualHttpResponse {
+  readonly status: number;
+  readonly description: string | null;
+  readonly headers: Readonly<Record<string,string>>;
+  readonly body: Uint8Array;
+}
+export interface VirtualHttpRegistration {
+  readonly prefixes: readonly string[];
+  readonly signal: AbortSignal;
+  request(input: VirtualHttpRequest): Promise<VirtualHttpResponse>;
+}
 export interface InterpreterOptions {
+  /** Receives a session-local endpoint on Start. No real port is bound. */
+  virtualHttpListener?: (listener: VirtualHttpRegistration) => void;
   /** Synchronous in-memory TCP peer. Return null to reject the endpoint. */
   virtualTcp?: (endpoint: { readonly host: string; readonly port: number }) => {
     readonly initial?: Uint8Array | readonly number[];

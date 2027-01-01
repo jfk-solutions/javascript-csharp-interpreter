@@ -8,7 +8,7 @@ const groups = {
   'Script execution': ['expressions','expression-render','objects','record-format','dispatch','statements','overloads','binding','partial-methods','parity'],
   'Core runtime': ['system','dates','encoding','json','math','extras','regex','modules','globalization','metadata','text','uri','components','exceptions','interop','platform','ip-address','processes'],
   'Collections & LINQ': ['arrays','collections','collections-decimal','collections-runtime','collections-namespaces','query','query-runtime'],
-  'Async & host APIs': ['api','async','async-exceptions','async-iterator','http','locations','interpreter','host','host-types','references','timers','network-information','session','sockets'],
+  'Async & host APIs': ['api','async','async-exceptions','async-iterator','http','http-listener','locations','interpreter','host','host-types','references','timers','network-information','session','sockets'],
   'Text & I/O': ['io-errors','xml','xml-serializer','virtual-files','virtual-overlay','file-stream','memory-stream','stream-text','binary-reader','binary-writer']
 };
 const files = Object.values(groups).flat().map(name=>'test/'+name+'.test.js');
