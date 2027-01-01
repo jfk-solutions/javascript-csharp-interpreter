@@ -1,12 +1,20 @@
 import {simple,typeArguments} from './types.js';
 import {canonical,projection,widening} from './generics.js';
 import {scriptAssignable} from './assignability.js';
+import {setsRequired} from '../semantics/required.js';
 
 const valueTypes = new Set([...widening.keys(),'bool','Guid','DateTime','DateTimeOffset','TimeSpan','DateOnly','TimeOnly','ValueTuple','KeyValuePair','Index','Range']);
 const isValue = (type,cls)=>cls ? cls.kind==='struct' || cls.kind==='union' || cls.kind==='enum' || cls.recordStruct :
   valueTypes.has(simple(type)) || type.startsWith('(');
 
-function constructible(type,cls) {
+function constructible(type,cls,lookupType) {
+  if (cls && !cls.methods.some(m=>m.name===cls.name && !m.static && !m.parameters.length && setsRequired(m))) {
+    const seen=new Set();
+    for (let current=cls;current;current=current.base && lookupType(current.base,current.baseLexical ?? current)) {
+      if (seen.has(current) || seen.size>=256 || current.fields.some(field=>field.required)) return false;
+      seen.add(current);
+    }
+  }
   if (isValue(type,cls)) return true;
   if (!cls) return ['object','List','Dictionary','HashSet','Stack','Queue','StringBuilder','Random'].includes(simple(type));
   if (cls.static || cls.modifiers?.includes('abstract') || !['class','record'].includes(cls.kind)) return false;
@@ -43,7 +51,7 @@ export function satisfiesConstraints(declaration,owner,lookupType,tick) {
       switch (bound) {
         case 'class': case 'class?': return !value && simple(actual)!=='Nullable';
         case 'struct': return value && !actual.endsWith('?');
-        case 'new()': return constructible(actual,cls);
+        case 'new()': return constructible(actual,cls,lookupType);
         case 'unmanaged': return unmanaged(actual,cls);
         // Nullable warnings do not remove a candidate from overload resolution.
         case 'notnull': case 'default': case 'allows ref struct': return true;

@@ -83,10 +83,108 @@ test('SetsRequiredMembers exempts the selected constructor only',()=>{
   app.dispose();
 });
 
+test('named arguments and constructor chains honor SetsRequiredMembers',()=>{
+  const engine=new CSharpInterpreter();
+  assert.throws(()=>engine.createSession(`
+    class Parent { [SetsRequiredMembers] public Parent() {} }
+    class Child : Parent { }`),e=>e.code==='CS9039');
+  const root=`using System.Diagnostics.CodeAnalysis;
+    class Root {
+      public required int Id;
+      [SetsRequiredMembers] public Root(int value=1) { Id=value; }
+      public Root(string label) { }
+    }`;
+  for (const child of ['class Child : Root {}','class Child : Root { public Child() : base(value:2) {} }',
+    'class Child : Root { [SetsRequiredMembers] public Child() {} public Child(bool b):this(){} }'])
+    assert.throws(()=>engine.createSession(root+child),e=>e.code==='CS9039',child);
+  assert.throws(()=>engine.createSession(root+'class Use { Root item=new Root(label:"x"); }'),e=>e.code==='CS9035');
+  const app=engine.create(root+`
+    class Child : Root { [SetsRequiredMembers] public Child() : base(value:3) {} }
+    class Use { public int Read()=>new Child().Id+new Root(value:5).Id; }`,'Use');
+  assert.equal(app.invoke('Read'),8);
+  app.dispose();
+});
+
+test('new() rejects types that still need an initializer and accepts a declared exemption',()=>{
+  const engine=new CSharpInterpreter();
+  const types=`
+    using System.Diagnostics.CodeAnalysis;
+    class Root { public required int Id; }
+    class Unready : Root { }
+    class Ready : Root { [SetsRequiredMembers] public Ready() { Id=4; } }
+    struct Point { public required int X; }
+    class Factory<T> where T:new() { public T Make()=>new T(); }
+    class Wrap<T> {}
+  `;
+  for (const member of [
+    'Factory<Unready> value;', 'Factory<Point> Create()=>null;',
+    'void Take(Wrap<Factory<Root>> x) {}', 'void Run(){Factory<Root> factory=null;}',
+    'void Run(){var f=new Factory<Point>();}'
+  ]) assert.throws(()=>engine.createSession(types+'class Use {'+member+'}'),e=>e.code==='CS9040',member);
+  const app=engine.create(types+`
+    class Use {
+      T Build<T>() where T:new() => new T();
+      int Read()=>new Factory<Ready>().Make().Id;
+      object Invalid()=>Build<Unready>();
+    }`,'Use');
+  assert.equal(app.invoke('Read'),4);
+  assert.throws(()=>app.invoke('Invalid'),/constraint|overload|argument|method/i);
+  app.dispose();
+});
+
 test('invalid required declarations report the problem during session creation',()=>{
   for (const [member,code] of [['public required static int X;','CS0106'],
     ['public required readonly int X;','CS9034'],['public required int X {get; private set;}','CS9032']])
     assert.throws(()=>new CSharpInterpreter().createSession('public class C {'+member+'}'),e=>e.code===code);
+});
+
+test('required overrides and hidden fields are validated even without a new expression',()=>{
+  const engine=new CSharpInterpreter();
+  const base='class Base { public required virtual string Title {get;init;} public required int Number; }';
+  for (const [member,code] of [
+    ['public override string Title {get;init;}','CS9030'],
+    ['public new required int Number;','CS9031'],
+    ['public new int Title() => 3;','CS9031']
+  ]) {
+    const sources=files(base+'class Middle: Base {}','class Child: Middle {'+member+'}');
+    assert.doesNotThrow(()=>engine.parse(sources));
+    assert.throws(()=>engine.createSession(sources),e=>e.code===code && e.sourcePath==='1.cs');
+  }
+  const app=engine.create(base+`
+    class Child: Base { public required override string Title {get;init;} }
+    class App { string Run()=>new Child { Number=2, Title="yes" }.Title; }`,'App');
+  assert.equal(app.invoke('Run'),'yes');
+  app.dispose();
+});
+
+test('required visibility considers the containing type and explicit setter modifiers',()=>{
+  const engine=new CSharpInterpreter();
+  for (const type of [
+    'class C { required int X; }',
+    'class C { private required int X; }',
+    'class C { public required int X { get; private protected init; } }',
+    'public class C { protected class D { internal required int X; } }',
+    'public class C { public class D { internal required int X; } }'
+  ]) assert.throws(()=>engine.createSession(type),e=>e.code==='CS9032',type);
+  const session=engine.createSession(`
+    class Outer {
+      internal required int X;
+      public required int Y {get;protected internal init;}
+      public class Child { internal required int Z; }
+    }`);
+  session.dispose();
+});
+
+test('nested collection mutations cannot satisfy a required assignment',async()=>{
+  const source=`
+    using System.Collections.Generic;
+    class Data { public required List<int> Items {get;init;} = new(); }
+    class Probe { int Run()=>new Data { Items = {1,2} }.Items.Count; }`;
+  const engine=new CSharpInterpreter();
+  await assert.rejects(engine.createAsync(source,'Probe'),e=>e.code==='CS9036');
+  const app=await engine.createAsync(source.replace('= {1,2}', '= [1,2]'),'Probe');
+  assert.equal(app.invoke('Run'),2);
+  app.dispose();
 });
 
 test('ref return diagnostics distinguish local storage from caller-owned references',()=>{

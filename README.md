@@ -515,6 +515,8 @@ try {
 
 Before running initializers, the interpreter checks selected `required` declarations, missing required initializers and common cases where a returned reference would outlive a local or parameter. These diagnostics cover a subset of compiler checks. The parse-only API still accepts incomplete projects.
 
+Required members must stay visible and remain required in overrides. Mutating a nested collection does not satisfy a required assignment. Constructor checks account for named arguments and `SetsRequiredMembers` chains. A type with outstanding required members cannot satisfy a `new()` constraint. Generic method candidates are checked during overload resolution.
+
 The evaluator restricts `init` writes to object and `with` initializers, constructors and other init accessors on the same receiver. This also applies to positional properties on record classes and readonly record structs. A later assignment fails at execution. Ordinary positional record structs retain mutable properties.
 
 Managed `sizeof` supports primitive types, enums and known struct layouts, including nested fields, packing, fixed buffers and inline arrays. It can differ from `Marshal.SizeOf` for fields such as `bool` and `char`. Layout calculations do not grant memory access.
