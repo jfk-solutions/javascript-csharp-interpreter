@@ -655,6 +655,26 @@ test('outer join method groups keep argument order and typed defaults without in
     }`),['Int64','0','10,22','22,3','4']);
 });
 
+test('joins use the same boxed key type on the driving and buffered sides',async ()=>{
+  assert.deepEqual(await report(`
+    string[] Run(){
+      object[] boxes={2,2L,2U};
+      long[] numbers={2L};
+      var left = boxes.LeftJoin(numbers,x=>x,y=>y,(x,y)=>y);
+      var right = numbers.RightJoin(boxes,x=>x,y=>y,(x,y)=>x);
+      var leftHit = numbers.LeftJoin(boxes,x=>x,y=>y,(x,y)=>y.GetType().Name);
+      var rightHit = boxes.RightJoin(numbers,x=>x,y=>y,(x,y)=>x.GetType().Name);
+      var explicitHit = Enumerable.LeftJoin<long,object,object,string>(numbers,boxes,x=>x,y=>y,
+        (x,y)=>y.GetType().Name);
+      var grouped = from x in boxes let k=x join n in numbers on k equals n into matches
+                    select matches.Count() into count select count;
+      var joined = from n in numbers join x in boxes on n equals x select x.GetType().Name;
+      return new[]{string.Join("-",left),string.Join("-",right),leftHit.Single(),rightHit.Single(),
+        explicitHit.Single(),string.Join("-",grouped),joined.Single()};
+    }
+  `),['0-2-0','0-2-0','Int64','Int64','Int64','0-1-0','Int64']);
+});
+
 test('outer joins preserve driving order, duplicate matches and original selector arguments',async ()=>{
   assert.deepEqual(await report(`
     object Run() {

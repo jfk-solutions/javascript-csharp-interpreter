@@ -664,6 +664,12 @@ export function linq(runtime) {
         ? [innerItems,items,innerKey,outerKey,innerType,element]
         : [items,innerItems,outerKey,innerKey,element,innerType];
       const second = grouped && innerType ? 'IEnumerable<'+innerType+'>' : innerType;
+      // Join has one TKey for both selectors. If one returns object, box
+      // the other key at its original width before comparing in either
+      // direction. A long with value 2 must not match a boxed Int32(2).
+      const keyType = context.types?.[2] ??
+        [projectionOutput(outerKey,element),projectionOutput(innerKey,innerType)]
+          .find(type=>['object','dynamic','ValueType'].includes(simple(type)));
       const methods = element && second && isType?.methodGroups?.get(project);
       const output = context.types?.[3] ?? (methods ? isType.groupOutput(methods,[element,second],isType)
         : selectorType(project,element,second));
@@ -680,12 +686,14 @@ export function linq(runtime) {
           // Don't start the inner iterator until an outer item exists. An
           // ordinary join can stop immediately when there are no usable keys.
           if (!groups) {
-            groups = group(buffer,bufferKey,canonical,bufferType,identity,true,context.types?.[2]);
+            groups = group(buffer,bufferKey,canonical,bufferType,identity,true,keyType);
             matchType = elementTypes.get(groups);
             empty = Object.freeze(typed([],matchType));
           }
           if (mode === 'inner' && !groups.size) return;
-          const matches = groups.get(canonical(normalized(select(item)),false,keyHint)) ?? empty;
+          const selected = normalized(select(item));
+          if (keyType) keyHint.declared = keyType;
+          const matches = groups.get(canonical(selected,false,keyHint)) ?? empty;
           if (grouped) yield combine(item, matches);
           else if (!matches.length && mode !== 'inner') {
             const missing = matchType ? defaultValue(matchType) : null;
