@@ -1,11 +1,12 @@
 import { Thrown, exceptionBase, exceptionNames, exceptionTypeName, isException } from '../runtime/errors.js';
 import { isReference } from '../runtime/references.js';
-import { withArgumentTypes } from '../runtime/host.js';
+import { withArgumentTypes, withCallContext } from '../runtime/host.js';
 import { assemblyMetadata } from './assembly.js';
 import { methodMetadata } from './methods.js';
 import { typeArguments } from '../runtime/types.js';
 import { isDecimal } from '../decimal.js';
 import { blocked } from '../runtime/bindings.js';
+import { typeRelations } from './type-relations.js';
 import { scriptAssignable } from '../runtime/assignability.js';
 
 const aliases = new Map(Object.entries({
@@ -105,6 +106,7 @@ export function metadata(context = {}) {
   const {tick = () => {}, scriptType, lookupType, staticObject} = context;
   const cache = new Map(), declarations = new WeakMap(), codes = new WeakMap(), enumValues = new WeakMap();
   const sourceNames = new WeakMap();
+  const {assignable,subclass} = typeRelations({sourceNames,declarations,tick,lookupType});
   // Namespace modules register only their own declarations when loaded.
   // Keep the dynamic GetType tag separate from host capability allowlists.
   const namespaces = new Map(), enumTypes = new Set(), runtimeTypes = new WeakMap();
@@ -460,9 +462,10 @@ export function metadata(context = {}) {
         if (fullname === 'System.Object' || isInterface) return null;
         if (isEnum) return describe('System.Enum');
         if (array) return describe('System.Array');
-        if (isValue) return describe('System.ValueType');
+        if (isValue || fullname === 'System.Enum') return describe('System.ValueType');
         if (!cls && namespace === 'System' && exceptionBase(name)) return describe('System.'+exceptionBase(name));
-        return describe(cls?.base ?? 'object',cls);
+        const base = describe(cls?.base ?? 'object',cls);
+        return base.IsInterface ? describe('object') : base;
       }
     });
     cache.set(fullname,descriptor);
@@ -474,6 +477,21 @@ export function metadata(context = {}) {
   }
 
   function member(value,key,{receiverType,types,owner} = {}) {
+    if (sourceNames.has(value)) {
+      if (key === 'IsAssignableFrom') return read(source=>assignable(value,source));
+      if (key === 'IsAssignableTo') return read(target=>assignable(target,value));
+      if (key === 'IsSubclassOf') return read(target=>subclass(value,target));
+      if (key === 'IsInstanceOfType') {
+        const check = (item,hint)=>{
+          if (item == null) return false;
+          if (context.isType(item,sourceNames.get(value),hint)) return true;
+          // A declared reference type alone cannot grant a host object a runtime type.
+          const receiverType = typeof item === 'object' || typeof item === 'function' ? undefined : hint;
+          return assignable(value,member(item,'GetType',{receiverType,owner}).get()());
+        };
+        return read(withCallContext(item=>check(item),(_,[hint],item)=>check(item,hint?.boxedType ?? hint?.type)));
+      }
+    }
     if (value === Type && key === 'GetTypeCode') return {...read(Type.GetTypeCode),result:'TypeCode'};
     if (value === TypeCode && Object.hasOwn(TypeCode,key)) return {...read(TypeCode[key]),type:'TypeCode'};
     if (value === BindingFlags && Object.hasOwn(BindingFlags,key))

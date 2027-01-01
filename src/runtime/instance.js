@@ -220,6 +220,7 @@ export function createSession(unit,options,extra,perEntry=true) {
   const {copyValue,structKey,clone:cloneStorage,valueEquals} = scriptValues(objects,lookupType,coerce,tick,()=>inline);
   const inline = inlineArrays({objects,lookupType,tick,coerce,copyValue,defaultValue});
   const execution = {tick,run,resume,capture,bindEntry,copyValue,structKey,valueEquals,extraLevels:new WeakMap(),running:()=>depth>0,signal:lifetime.signal};
+  if (userConversion) execution.collectionParameters = new WeakMap();
   const clr = library({...execution,typedLambda,write,writeError:options.writeError,environment:options.environment,onError:options.onError,getInvocationList,isType,lookupType,construct,member,
     call,formatValue:value=>p.format(value),constructScript:cls=>construct(fullName(cls),[],null,undefined,cls),
     assemblyAttributes:unit.assemblyAttributes,sleep:options.sleep,httpTransport:options.httpTransport,

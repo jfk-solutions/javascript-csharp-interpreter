@@ -217,16 +217,33 @@ export function expressions(p) {
     return ref;
   }
 
+  // Bind only methods registered by CLR collections. A conversion can execute
+  // script code, so it must run before evaluating the next argument.
+  function collectionArgument(parameters,i,node,value,hint) {
+    if (node.modifier) return value;
+    const type = (node.argName ? parameters.find(x=>x.name===node.argName) : parameters[i])?.type;
+    if (!type || type === hint.type) return value;
+    const convert = p.userConversion(value,type,'implicit',false,hint.type);
+    if (!convert) return value;
+    hint.type = type;
+    delete hint.boxedType;
+    delete hint.receiverRef;
+    delete hint.constant;
+    return convert();
+  }
+
   function argumentsList(nodes,locals,node,fn,delegateType) {
     const hints = nodes.map(()=>({}));
     const values = [];
     Object.defineProperty(values,Symbol.for('csharp.hints'),{value:hints});
     const plan = fn && p.handlerArguments?.(fn,nodes,locals,node?.types);
     const targets = fn && p.argumentTargets(fn,nodes,locals,node?.types,delegateType);
+    const collection = p.collectionParameters?.get(fn)?.();
     for (let i=0;i<nodes.length;i++) {
       const target = plan?.(i,values);
       if (target) hints[i].handlerExtra = target.extra;
-      values.push(argument(nodes[i],locals,hints[i],target?.type ?? targets?.(i,values)));
+      const value = argument(nodes[i],locals,hints[i],target?.type ?? targets?.(i,values));
+      values.push(collection?.length === nodes.length ? collectionArgument(collection,i,nodes[i],value,hints[i]) : value);
     }
     if (node?.callerLocation) Object.defineProperty(values,Symbol.for('csharp.caller'),{
       value:{...node.callerLocation,receiverText:(node.callee ?? node).target?.callerText}
@@ -863,6 +880,6 @@ export function expressions(p) {
     }
   }
 
-  return {evaluate,match,indexReference,initialize,receiver,elements,argumentsList,formatHole,
+  return {evaluate,match,indexReference,initialize,receiver,elements,argumentsList,collectionArgument,formatHole,
     skipped,finishAccess:lifted.finishAccess,accessType:lifted.accessType};
 }

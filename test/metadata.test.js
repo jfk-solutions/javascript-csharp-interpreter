@@ -3,6 +3,27 @@ import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 import { decimal } from '../src/decimal.js';
 
+test('type relations follow inherited interfaces and reject foreign descriptors without probing them',()=>{
+  const fake = {get FullName(){ throw new Error('foreign descriptor read'); }};
+  const app = new CSharpInterpreter({globals:{fake}}).create(`
+    interface ITag {}
+    class Parent : ITag {}
+    class Child : Parent {}
+    class App {
+      bool Run() => typeof(ITag).IsAssignableFrom(typeof(Child))
+        && typeof(Child).IsSubclassOf(typeof(Parent))
+        && !typeof(Child).IsSubclassOf(typeof(ITag))
+        && typeof(Parent).BaseType == typeof(object)
+        && !typeof(Child).IsAssignableFrom(null)
+        && !typeof(Child).IsInstanceOfType(null)
+        && !typeof(Child).IsInstanceOfType(fake)
+        && !typeof(Child).IsAssignableFrom(fake)
+        && !typeof(Child).IsAssignableTo(fake);
+    }`,'App');
+  try { assert.equal(app.invoke('Run'),true); }
+  finally { app.dispose(); }
+});
+
 test('assembly metadata is local to one script and reads literal versions without loading an assembly',()=>{
   const instance = new CSharpInterpreter().create(`
     using System.Reflection;

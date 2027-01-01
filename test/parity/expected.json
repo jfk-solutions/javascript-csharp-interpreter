@@ -1,4 +1,27 @@
 {
+  "UnionCases": {
+    "ArrayCases": "int:1/long:2/ok/empty",
+    "ArrayRelations": "True",
+    "BoxedEquality": "True",
+    "BoxedType": "True/True",
+    "CaseType": "Int64/Reply/Reply",
+    "Collection": "int:1/long:2/text",
+    "CollectionRelations": "True",
+    "Constant": "True",
+    "Empty": "True/True/True/False",
+    "Enqueued": "long:3",
+    "Generic": "Int32/Int64/True",
+    "Inserted": "long:5/Int64",
+    "Keyed": "long:3",
+    "Metadata": "True",
+    "NumericConversion": "Int64/True",
+    "ObjectView": "False/True/2/Int64",
+    "Positional": "5",
+    "Primitives": "True",
+    "Property": "yes8",
+    "Reflection": "True",
+    "TypedNull": "True/True/True"
+  },
   "IntegerArithmetic": {
     "AbsMinimum": "throws OverflowException",
     "AbsWide": "9007199254740993",

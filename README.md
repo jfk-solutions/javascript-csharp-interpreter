@@ -529,6 +529,10 @@ Script types can declare implicit and explicit conversion operators, including c
 
 Calls can infer the target of `new()`, `default` and collection expressions from a method, constructor or delegate signature. Common generic collection operations such as `List<T>.Add` also supply a target. See the [argument examples](test/parity/TargetArguments.cs) for nested expressions and overloads.
 
+Typed collection calls such as `List<T>.Add`, `Queue<T>.Enqueue` and `Dictionary<TKey,TValue>.Add` apply script conversions in argument evaluation order. The [union examples](test/parity/UnionCases.cs) show how numeric alternatives retain their runtime type.
+
+`Type.IsAssignableFrom`, `IsAssignableTo`, `IsSubclassOf` and `IsInstanceOfType` cover script inheritance, interfaces and selected CLR relationships. Type comparisons use descriptors from the current interpreter session.
+
 Expanded `params` arguments can populate a `HashSet<T>`, a list for `IList<T>` or `ICollection<T>`, or a script collection that directly implements `IEnumerable<T>` and has a parameterless constructor and an `Add` method. Extension methods named `Deconstruct` work in assignments, declarations and positional patterns.
 
 Closed script types such as `Box<int>` and `Box<string>` have separate static storage. Generic methods support explicit arguments and inference from common primitive, array and constructed types.

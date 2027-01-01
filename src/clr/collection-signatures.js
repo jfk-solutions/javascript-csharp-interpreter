@@ -44,7 +44,12 @@ export function withCollectionSignatures(member,runtime) {
     const get = ref.get;
     return {...ref,get(){
       const fn = get();
-      if (typeof fn==='function' && !cache.has(fn)) cache.set(fn,()=>levels(type,key));
+      if (typeof fn==='function' && !cache.has(fn)) {
+        let signature;
+        const resolve = ()=>signature ??= levels(type,key);
+        cache.set(fn,resolve);
+        runtime.collectionParameters?.set(fn,()=>resolve()?.[0].methods[0].parameters);
+      }
       return fn;
     }};
   };

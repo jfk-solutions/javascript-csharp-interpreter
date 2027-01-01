@@ -131,7 +131,8 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
     if (!fn || !nodes?.length) return;
     const handler = p.handlerArguments?.(fn,nodes,frame,invocation?.types);
     const targets = p.argumentTargets?.(fn,nodes,frame,invocation?.types,delegateType);
-    if (handler || targets) return {handler,targets};
+    const collection = p.collectionParameters?.get(fn)?.();
+    if (handler || targets || collection) return {handler,targets,collection};
   }
 
   function unavailableReference() {
@@ -160,7 +161,8 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
         const target = plans?.handler?.(i,args);
         if (target) hint.handlerExtra = target.extra;
         const expected = target?.type ?? plans?.targets?.(i,args);
-        args.push(yield* expression(arg,frame,expected,hint));
+        const value = yield* expression(arg,frame,expected,hint);
+        args.push(plans?.collection?.length === nodes.length ? p.collectionArgument(plans.collection,i,arg,value,hint) : value);
         if (hint.receiverRef?.type && !hint.receiverRef.fork &&
             !(arg.kind === 'name' && fieldOf(frame.receiver,arg.name)?.refReturn))
           references.push({i,ref:hint.receiverRef,modifier:'in',implicit:true});

@@ -4,6 +4,28 @@ import { CSharpInterpreter } from '../src/index.js';
 import { createSession } from '../src/runtime/instance.js';
 import { compositeKinds } from '../src/runtime/composites.js';
 
+test('typed collection conversions run in source order across await and named arguments',async()=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Collections.Generic;
+    using System.Threading.Tasks;
+    class Token {
+      public static string Log = "";
+      public static implicit operator Token(int n) { Log += n; return new Token(); }
+    }
+    class App {
+      int Key() { Token.Log += "k"; return 1; }
+      public async Task<string> Run() {
+        var map = new Dictionary<int,Token>();
+        map.Add(value: await Task.FromResult(2), key: Key());
+        var items = new List<Token>();
+        items.Add(3);
+        return $"{Token.Log}/{map[1] is Token}/{items[0] is Token}";
+      }
+    }`,'App');
+  try { assert.equal(await instance.invoke('Run'),'2k3/True/True'); }
+  finally { instance.dispose(); }
+});
+
 function run(body,options) {
   return new CSharpInterpreter(options).create('class Demo { object Run() {' + body + '} }').invoke('Run');
 }
