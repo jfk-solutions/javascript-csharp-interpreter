@@ -724,8 +724,32 @@ const predefined = new Map([
 // over a type in an enclosing namespace, but not a type in its own scope.
 const systemNames = new Set([...predefined.keys()].filter(n=>n.startsWith('System.')).map(n=>n.slice(7)));
 const predefinedKeywords = new Set(predefined.values());
+const collectionArities = new Map([
+  ['List',1],['IList',1],['IReadOnlyList',1],['IEnumerable',1],['IEnumerator',1],
+  ['ICollection',1],['IReadOnlyCollection',1],['HashSet',1],['ISet',1],['IReadOnlySet',1],
+  ['Queue',1],['Stack',1],['Dictionary',2],['IDictionary',2],['IReadOnlyDictionary',2],['KeyValuePair',2]
+]);
+function importedNamespace(name,arity) {
+  if (!arity) return systemNames.has(name) ? 'System' : undefined;
+  if (name==='Nullable' && arity===1 || name==='ValueTuple' && arity<=8) return 'System';
+  if (collectionArities.get(name)===arity) return 'System.Collections.Generic';
+}
+
+// Only commas at the outermost level separate generic arguments.
+function shortArity(source,start) {
+  if (source[start]!=='<') return 0;
+  let arity = 1, depth = 1;
+  for (let i=start+1;i<source.length && depth;i++) {
+    const c = source[i];
+    if (c==='<' || c==='(' || c==='[') depth++;
+    else if (c==='>' || c===')' || c===']') depth--;
+    else if (c===',' && depth===1) arity++;
+  }
+  return arity;
+}
+
 function partialTypeNames(classes) {
-  const cache = new WeakMap();
+  const cache = new WeakMap(), groups = new WeakMap();
   let declared;
   const segment = (name,arity)=>arity ? name+'~'+arity : name;
   const join = (prefix,name)=>prefix ? prefix+'.'+name : name;
@@ -740,16 +764,16 @@ function partialTypeNames(classes) {
       declared.get(key).add(cls.fileLocal ? cls.sourcePath : null);
     }
     for (const cls of classes) {
-      if (cls.arity===1 && cls.name==='Nullable' || !cls.arity && systemNames.has(cls.name))
-        add(join(container(cls),cls.name),cls);
+      if (importedNamespace(cls.name,cls.arity))
+        add(join(container(cls),segment(cls.name,cls.arity)),cls);
       for (const param of cls.generic) if (systemNames.has(param))
         add(join(join(container(cls),segment(cls.name,cls.arity)),param),cls);
     }
   }
-  function resolve(name,scope,imports) {
+  function resolve(name,key,namespace,scope,imports) {
     if (!declared) index();
     const shadows = prefix=>{
-      const paths = declared.get(join(prefix,name));
+      const paths = declared.get(join(prefix,key));
       return paths && (paths.has(null) || paths.has(scope.sourcePath));
     };
     let level = join(container(scope),segment(scope.name,scope.generic.length));
@@ -759,22 +783,40 @@ function partialTypeNames(classes) {
     }
     for (;;) {
       if (shadows(level)) return name;
-      if (imports.has(level)) return 'System.'+name;
+      const paths = imports.get(level);
+      if (paths) {
+        // A script type from another import either shadows an outer
+        // import or makes a same-level short name ambiguous.
+        for (const path of paths.keys()) if (shadows(path)) return name;
+        if (paths.get(namespace)) return namespace+'.'+name;
+      }
       if (!level) return name;
       level = level.slice(0,Math.max(0,level.lastIndexOf('.')));
     }
   }
-  return (name,scope,generic)=>{
-    if (generic ? name!=='Nullable' : !systemNames.has(name)) return name;
-    let entry = cache.get(scope);
-    if (!entry) {
-      const imports = new Set();
-      for (const u of scope.usings) if (!u.alias && !u.static && u.name==='System') imports.add(u.namespace);
-      cache.set(scope,entry={imports,names:new Map()});
+  return (name,scope,source,start)=>{
+    if (!systemNames.has(name) && name!=='Nullable' && name!=='ValueTuple' && !collectionArities.has(name))
+      return name;
+    const arity = shortArity(source,start);
+    const namespace = importedNamespace(name,arity);
+    if (!namespace) return name;
+    let imports = groups.get(scope.usings);
+    if (!imports) {
+      groups.set(scope.usings,imports = new Map());
+      for (const u of scope.usings) if (!u.alias) {
+        if (!imports.has(u.namespace)) imports.set(u.namespace,new Map());
+        const paths = imports.get(u.namespace);
+        // A static import can contribute nested types but cannot import a
+        // CLR namespace. Keep its path only for the shadowing check.
+        if (!u.static || !paths.has(u.name)) paths.set(u.name,!u.static);
+      }
     }
-    if (!entry.imports.size) return name;
-    if (!entry.names.has(name)) entry.names.set(name,resolve(name,scope,entry.imports));
-    return entry.names.get(name);
+    if (!imports.size) return name;
+    let names = cache.get(scope);
+    if (!names) cache.set(scope,names = new Map());
+    const key = segment(name,arity);
+    if (!names.has(key)) names.set(key,resolve(name,key,namespace,scope,imports));
+    return names.get(key);
   };
 }
 
@@ -800,6 +842,23 @@ function nullableSignature(type) {
   });
 }
 
+// Partial declarations can mix tuple syntax and System.ValueTuple. Insert
+// the nested TRest argument after each group of seven elements. Commas in
+// generic arguments or multidimensional array ranks belong to that type.
+function tupleSignature(type) {
+  if (!type.includes('(')) return type;
+  const stack = [];
+  return type.replace(/[()<>,]|\[,*\]/g,token=>{
+    if (token === '(') { stack.push(1); return 'System.ValueTuple<'; }
+    if (token === '<') stack.push(0);
+    if (token === '>') stack.pop();
+    if (token === ')') return '>'.repeat(Math.ceil(stack.pop()/7));
+    if (token === ',' && stack.at(-1) && stack[stack.length-1]++ % 7 === 0)
+      return ',System.ValueTuple<';
+    return token;
+  });
+}
+
 function partialSignature(member,owner,aliases,resolveShort) {
   const scope = member.lexical ?? owner;
   const usings = scope.usings;
@@ -814,19 +873,23 @@ function partialSignature(member,owner,aliases,resolveShort) {
     const absolute = name.startsWith('global::');
     if (absolute) name = name.slice(8);
     if (!absolute) {
-      const position = member.generic?.indexOf(name);
+      // An alias or type parameter named List has arity zero and cannot
+      // bind the generic name List<int>. A namespace alias still qualifies it.
+      const constructed = source[offset+text.length] === '<';
+      const position = constructed ? -1 : member.generic?.indexOf(name);
       if (position >= 0)
         return '$' + position + (nullable && valueConstrained(member,name) ? '?' : '');
-      if (owner.generic.includes(name))
+      if (!constructed && owner.generic.includes(name))
         return name + (nullable && valueConstrained(owner,name) ? '?' : '');
       const root = imports?.size && name.split('.',1)[0];
-      if (root && imports.has(root)) name = imports.get(root) + name.slice(root.length);
-      else name = resolveShort(name,scope,source[offset+text.length]==='<');
+      if (root && (!constructed || root!==name) && imports.has(root))
+        name = imports.get(root) + name.slice(root.length);
+      else name = resolveShort(name,scope,source,offset+text.length);
     }
     const normalized = predefined.get(name) ?? name;
     return normalized === 'string' || normalized === 'object' ? normalized : normalized + nullable;
   };
-  const types = member.parameters?.map(p=>[nullableSignature(p.type.replace(typeToken,token)),p.modifier]);
+  const types = member.parameters?.map(p=>[tupleSignature(nullableSignature(p.type.replace(typeToken,token))),p.modifier]);
   return JSON.stringify([member.name,member.generic?.length,types]);
 }
 
@@ -863,6 +926,17 @@ function combineMembers(members,signature,hasBody) {
       // for binding when the body used an imported short name or alias.
       if (predefinedKeywords.has(parameter.type) && systemNames.has(target.type))
         target.type = parameter.type;
+      // The binder understands tuple syntax. Keep it when the implementing
+      // part names the exact underlying type, respecting renamed parameters.
+      if (parameter.type.includes('(') && target.type.includes('ValueTuple<')) {
+        const tuple = parameter.type.replace(typeToken,(text,name,nullable)=>{
+          const index = member.generic?.indexOf(name);
+          return index >= 0 ? implementation.generic[index]+nullable : text;
+        });
+        const underlying = tupleSignature(tuple);
+        if (underlying === target.type || underlying.replaceAll('System.ValueTuple<','ValueTuple<') === target.type)
+          target.type = tuple;
+      }
       target.init = parameter.init;
       mergeAttributes(target,parameter);
     });

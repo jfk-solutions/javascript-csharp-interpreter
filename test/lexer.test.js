@@ -260,6 +260,25 @@ test('directive argument keywords can name symbols only with distinct source spe
   assert.deepEqual(words('#define if\n#define class\n#if if && class\nok\n#endif'), ['ok']);
 });
 
+test('checksum pragmas use directive quotes and validate all three fields even in disabled code', () => {
+  const valid = '#pragma checksum "C:\\src//a.cs" "{406ea660-64cf-4c82-b6f0-42d48172a799}" "ABCD"';
+  assert.deepEqual(words(valid + ' // "comment\nclass C {}'), ['class','C','{','}']);
+  // Invalid GUIDs or checksum bytes only produce compiler warnings.
+  assert.deepEqual(words('#pragma checksum "a" "unknown" "x"\n#pragma other "ignored'), []);
+  errorAt('#pragma checksum "file', '"file');
+  errorAt('#pragma checksum "x//y" "algorithm', '"algorithm');
+  errorAt('#if false\n#pragma checksum "x" "y" "bytes\n#endif', '"bytes');
+  errorAt('#pragma checksum """path""" "a" "b"', '"""path');
+});
+
+test('pragma warning numbers use Int32 bounds without truncating analyzer IDs', () => {
+  const valid = '#pragma warning disable CS2147483648, 2147483647, IDE0001 // 9999999999';
+  assert.deepEqual(words(valid + '\n#pragma warning restore'), []);
+  errorAt('#pragma warning disable 2147483648', '2147483648');
+  errorAt('#pragma warning restore CS0168, 0002147483648', '0002147483648');
+  errorAt('#if false\n#pragma warning disable 1, 99999999999\n#endif', '99999999999');
+});
+
 test('line maps and nullable directives accept valid spans, targets and quoted paths', () => {
   const directives = [
     '#line 1', '#line 100 "https://example.invalid/source.cs" // mapped',

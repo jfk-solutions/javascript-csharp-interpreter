@@ -1518,6 +1518,125 @@ test('catch cannot bypass budgets, read hidden host capabilities or suppress eng
   assert.throws(()=>instance.invoke('Hidden'),/Unavailable/);
 });
 
+test('switch guards and goto sections can call local functions declared under default', () => {
+  const instance = script(`
+    int Choose(int input, int bias) {
+      switch (input) {
+        case 1 when Matches(input): return Twice(bias);
+        case 2: goto case 3;
+        case 3: return Twice(input) + bias;
+        default:
+          bool Matches(int n) => n == 1;
+          int Twice(int n) => n * 2 + bias;
+          return -1;
+      }
+    }
+    int Run() => Choose(1, 4) * 100 + Choose(2, 5);
+  `);
+  assert.equal(instance.invoke('Run'),1214);
+});
+
+test('a section local function captures its own locals and sees peer functions across labels', () => {
+  const instance = script(`
+    int Run() {
+      int key = 1;
+      switch (key) {
+        case 1:
+          int factor = 4;
+          int Local(int n) => factor * Twice(n);
+          return Local(3);
+        default:
+          int Twice(int n) => n * 2;
+          return 0;
+      }
+    }
+  `);
+  assert.equal(instance.invoke('Run'),24);
+});
+
+test('switch declarations survive named jumps and are assignable from a different entry section', () => {
+  const instance = script(`
+    int calls;
+    int Next() => ++calls;
+    int Run(int key) {
+      calls = 0;
+      switch (key) {
+        case 1:
+          int x = Next(), y = Next();
+          goto Finish;
+        case 2:
+          x = 4;
+          y = 5;
+          First: Finish: return Read() * 10 + calls;
+        default:
+          int Read() => 10 * x + y;
+          return -1;
+      }
+    }
+  `);
+  assert.equal(instance.invoke('Run',1),122);
+  assert.equal(instance.invoke('Run',2),450);
+});
+
+test('a skipped switch initializer supplies the local type without running its side effects', () => {
+  const instance = script(`
+    int calls;
+    int Next() => ++calls;
+    int Run(int key) {
+      calls = 0;
+      switch (key) {
+        case 1: var n = Next(); goto case 2;
+        case 2: n = 8; return 10 * n + calls;
+        default: return -1;
+      }
+    }
+  `);
+  assert.equal(instance.invoke('Run',1),81);
+  assert.equal(instance.invoke('Run',2),80);
+});
+
+test('typed deconstruction slots are shared with other switch sections', () => {
+  const instance = script(`
+    int Run(int key) {
+      switch (key) {
+        case 1: (int x, int y) = (4, 5); goto finish;
+        case 2:
+          x = 1;
+          y = 2;
+          finish: return x * 10 + y;
+        default: return 0;
+      }
+    }
+  `);
+  assert.equal(instance.invoke('Run',1),45);
+  assert.equal(instance.invoke('Run',2),12);
+});
+
+test('ordinary goto across switch sections bypasses guards, runs finally and can exit the switch', () => {
+  const instance = script(`
+    string Run(int key) {
+      string path = "";
+      bool Accept() { path += "!"; return true; }
+      switch (key) {
+        case 1:
+          try { path += "A"; goto Later; }
+          finally { path += "F"; }
+        case 3:
+          Earlier: path += "E";
+          goto done;
+        case 2 when Accept():
+          path += "B";
+          Later: path += "L";
+          goto Earlier;
+        default: path += "D"; break;
+      }
+      done: return path;
+    }
+  `);
+  assert.equal(instance.invoke('Run',1),'AFLE');
+  assert.equal(instance.invoke('Run',2),'!BLE');
+});
+
 test('goto exits inner scopes and goto case/default select the requested section', () => {
   const instance = script(`
     int Run() {

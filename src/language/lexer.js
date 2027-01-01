@@ -158,6 +158,49 @@ function lineDirective(rest, index, directiveStart, onLine) {
   onLine?.(directiveStart, {line:mappedLine, path:mappedPath}, isSpan);
 }
 
+// Most malformed pragmas produce only warnings. Roslyn still diagnoses
+// token errors in the recognized fields, even in disabled #if branches.
+function pragmaDirective(rest, index) {
+  let at = 0;
+  function space() {
+    while (at < rest.length && horizontal.test(rest[at])) at++;
+  }
+  function name() {
+    space();
+    const text = match(word, rest, at);
+    if (text) at += text.length;
+    return text;
+  }
+  const command = name();
+  if (command === 'checksum') {
+    // Path, algorithm GUID and checksum use directive quotes. Backslashes
+    // and // are literal within a field, and never trigger a file lookup.
+    for (let field = 0; field < 3; field++) {
+      space();
+      if (rest[at] !== '"') return;
+      if (rest.startsWith('"""', at)) invalid('Raw string in #pragma checksum', index + at);
+      const end = rest.indexOf('"', at + 1);
+      if (end < 0) invalid('Unterminated #pragma checksum string', index + at);
+      at = end + 1;
+    }
+  } else if (command === 'warning' && ['disable','restore'].includes(name())) {
+    // Only numeric warning IDs have an Int32 limit. Analyzer IDs such as
+    // CS1234 remain identifiers. Stop at unrecognized trailing material.
+    do {
+      space();
+      const digits = match(/\d+/y, rest, at);
+      if (digits) {
+        if (+digits > 2147483647) invalid('Warning number too large', index + at);
+        at += digits.length;
+      } else {
+        const id = name();
+        if (id?.startsWith('@') || id === 'true' || id === 'false' || directiveKeywords.has(id)) return;
+      }
+      space();
+    } while (rest[at++] === ',');
+  }
+}
+
 // Optional token spans are half-open UTF-16 offsets into the original input.
 // Normalizing escapes and format characters can change an identifier's length.
 export function tokenize(source, predefined = [], includeEnds = false, onLine, onSymbols) {
@@ -261,7 +304,8 @@ export function tokenize(source, predefined = [], includeEnds = false, onLine, o
           if (extra) invalid('Unexpected #nullable argument', argAt + arg.length - extra.length);
           break;
         }
-        case 'warning': case 'pragma': break;
+        case 'pragma': pragmaDirective(line[2], end - rest.length); break;
+        case 'warning': break;
         case 'error': if (active) invalid(rest.trim() || '#error', end - rest.trimStart().length); break;
         default: {
           const keyword = directiveKeywords.has(command) || command === 'true' || command === 'false';

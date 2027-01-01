@@ -303,12 +303,22 @@ export function asyncBody(p, body, locals, enumerating = false, releaseToken) {
           reduced.right = yield* snapshot(node.right);
           break;
         }
-        let left = node.left;
-        if (asynchronous(left)) {
-          left = {...left,target:yield* snapshot(left.target)};
-          if (left.args) left.args = yield* sequence(left.args);
-        }
-        const ref = p.reference(left,frame,false,node.op==='=');
+        const left = node.left;
+        let ref;
+        if (left.kind === 'member' || left.kind === 'index') {
+          // Resolve the receiver once. An earlier ?. can skip the whole
+          // assignment, including awaits in the indexes and right operand.
+          const receiver = asynchronous(left.target)
+            ? yield* snapshot(left.target,undefined,{chain:true}) : left.target;
+          const {target,context:access} = p.receiver(receiver,frame);
+          if (target === p.skipped || left.optional && target == null) return null;
+          if (left.kind === 'index') {
+            const index = left.args.some(asynchronous) ? {...left,args:yield* sequence(left.args)} : left;
+            ref = p.indexReference(index,frame,target,access);
+          } else ref = p.member(target,left.name,{...access,types:left.typeArgs});
+        } else ref = p.reference(left,frame,false,node.op==='=');
+        if (ref.event && (node.op === '+=' || node.op === '-='))
+          return ref.event(node.op,yield* run(node.right));
         if (!ref.set) throw new Error('Invalid assignment');
         let value;
         if (node.op !== '=') value = ref.get();

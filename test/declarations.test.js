@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from '../src/parser.js';
+import { CSharpInterpreter } from '../src/index.js';
 
 test('compilation units may contain only directives or assembly metadata', () => {
   const imports = parse('global using System.Collections.Generic;');
@@ -525,6 +526,101 @@ test('partial overloads distinguish user-defined short names and nullable value 
     }
   `);
   assert.deepEqual(demo.methods.map(m=>m.parameters[0].definitionName),['name','maybe','custom','value']);
+});
+
+test('partial declarations pair tuple syntax with the underlying System.ValueTuple signature',()=>{
+  const source = `
+    partial class Example {
+      public partial int Sum(System.ValueTuple<int,int> value);
+      public partial int Sum((int,int) pair) => pair.Item1 + pair.Item2;
+      public partial int Read<T>((int,(T,string)) item);
+      public partial int Read<U>(System.ValueTuple<int,System.ValueTuple<U,string>> row) => row.Item1;
+      public int Run() => Sum(value:(3,4)) + Read<string>(item:(5,("hi","hello")));
+    }`;
+  const [type] = parse(source).classes;
+  assert.deepEqual(type.methods.map(m=>m.name),['Sum','Read','Run']);
+  assert.equal(type.methods[1].parameters[0].type,'(int,(U,string))');
+  const instance = new CSharpInterpreter().create(source,'Example');
+  try { assert.equal(instance.invoke('Run'),12); }
+  finally { instance.dispose(); }
+});
+
+test('long tuple signatures count array ranks and nested generic arguments as single elements',()=>{
+  const [type] = parse(`
+    partial class Example {
+      public partial int Read((int[,],System.Tuple<int,int>,int,int,int,int,int,int,int) input);
+      public partial int Read(System.ValueTuple<int[,],System.Tuple<int,int>,int,int,int,int,int,
+        System.ValueTuple<int,int>> row) => 1;
+    }`).classes;
+  assert.equal(type.methods.length,1);
+  assert.equal(type.methods[0].parameters[0].definitionName,'input');
+});
+
+test('imported ValueTuple and tuple syntax match in either partial declaration',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    partial class Example {
+      public partial int Sum(ValueTuple<int,int> input);
+      public partial int Sum((int,int) pair) => pair.Item1 + pair.Item2;
+      public partial int First((int,(int,int)) value);
+      public partial int First(ValueTuple<int,ValueTuple<int,int>> row) => row.Item1;
+      public int Run() => Sum(input:(3,4)) + First(value:(5,(6,7)));
+    }`,'Example');
+  try { assert.equal(instance.invoke('Run'),12); }
+  finally { instance.dispose(); }
+});
+
+test('generic imports in partial signatures use arity even when a short alias exists',async()=>{
+  const source = `
+    using System.Collections.Generic;
+    using List = System.String;
+    partial class Example {
+      public partial int Count(List<int> input);
+      public partial int Count(System.Collections.Generic.List<int> items) => items.Count;
+      public partial int Count(List text);
+      public partial int Count(string s) => s.Length;
+      public int Run() => Count(input:[2,3]) + Count(text:"abc");
+    }`;
+  const instance = await new CSharpInterpreter().createAsync(source,'Example');
+  try { assert.equal(instance.invoke('Run'),5); }
+  finally { instance.dispose(); }
+});
+
+test('a nested generic of the same arity remains distinct from imported CLR overloads',()=>{
+  const [type] = parse(`
+    using System;
+    using System.Collections.Generic;
+    partial class Example {
+      public class List<T> {}
+      public class ValueTuple<T,U> {}
+      public partial int Read(List<int> data);
+      public partial int Read(System.Collections.Generic.List<int> items);
+      public partial int Read(ValueTuple<int,int> custom);
+      public partial int Read((int,int) pair);
+      public partial int Read(ValueTuple<int,int> a) => 1;
+      public partial int Read(System.Collections.Generic.List<int> b) => 2;
+      public partial int Read((int,int) c) => 3;
+      public partial int Read(List<int> d) => 4;
+    }`).classes;
+  assert.deepEqual(type.methods.map(m=>m.parameters[0].definitionName),['custom','items','pair','data']);
+});
+
+test('ambiguous imported generic names stay unresolved during partial merging',()=>{
+  // Semantic ambiguity must not silently attach a body to a declaration.
+  for (const directive of ['using UserTypes;', 'using static Container;']) {
+    const [type] = parse(`
+      using System.Collections.Generic;
+      ${directive}
+      partial class Example {
+        public partial int Read(List<int> data);
+        public partial int Read(System.Collections.Generic.List<int> items) => 2;
+      }
+      namespace UserTypes { public class List<T> {} }
+      static class Container { public class List<T> {} }
+    `).classes;
+    assert.equal(type.methods.length,2);
+    assert.equal(type.methods[1].parameters[0].definitionName,undefined);
+  }
 });
 
 test('extern partial constructors, methods, properties and events bind without script bodies', () => {

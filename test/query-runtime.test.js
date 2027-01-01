@@ -14,6 +14,35 @@ async function report(body,...args) {
   finally { instance.dispose(); }
 }
 
+test('typed secondary from retains the source text for SelectMany through a continuation',()=>{
+  const instance = new CSharpInterpreter().create(`
+    using System;
+    using System.Runtime.CompilerServices;
+    public class Provider {
+      public string Log="";
+      public Provider Cast<T>() => this;
+      public Provider SelectMany(Func<int,Provider> many,Func<int,int,int> select,
+        [CallerArgumentExpression("many")] string what="", [CallerArgumentExpression("select")] string body="") {
+        Log+=what+"|"+body+";"; return this;
+      }
+      public Provider Select(Func<int,int> getter, [CallerArgumentExpression("getter")] string body="") {
+        Log+=body; return this;
+      }
+    }
+    class Sample {
+      public string Run() {
+        var inner = new Provider();
+        return (from x in new Provider()
+                from int y in (inner)
+                select x + y into q
+                select q * 2).Log;
+      }
+    }
+  `,'Sample');
+  try { assert.equal(instance.invoke('Run'),'(inner)|x + y;q * 2'); }
+  finally { instance.dispose(); }
+});
+
 test('orderby compares nested tuple keys positionally before applying the next clause',async ()=>{
   assert.deepEqual(await report(`
     int[] Run() {

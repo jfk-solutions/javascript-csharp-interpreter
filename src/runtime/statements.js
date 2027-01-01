@@ -1,7 +1,7 @@
 import { locatedGenerator } from './locations.js';
 import { isDeferred, iterate, listStates, typedEnumerables } from '../clr/sequence.js';
 import { Thrown } from './errors.js';
-import { aliasCell, bind as bindParameters, select } from './bindings.js';
+import { aliasCell, bind as bindParameters, cell, select } from './bindings.js';
 import { simple } from './types.js';
 import { canonical, widening } from './generics.js';
 import { itemType } from './patterns.js';
@@ -31,11 +31,18 @@ export function statements(p) {
     locals.bindings.set(node.name,binding);
   }
 
+  function bindLocal(locals,name,value,type,constant,sourceType) {
+    const local = declare(locals,name,value,type,constant,undefined,sourceType);
+    const shared = locals.parent?.switchBindings;
+    if (shared?.has(name)) shared.set(name,local);
+    return local;
+  }
+
   function bind(node, value, locals, sourceType) {
-    if (!node.names) return declare(locals,node.name,value,node.type,node.constant,undefined,sourceType);
+    if (!node.names) return bindLocal(locals,node.name,value,node.type,node.constant,sourceType);
     const parts = unpack(value,node.names.length,sourceType,locals.owner ?? p.scriptType(locals.receiver));
     node.names.forEach(({type,name},i) => {
-      if (name !== '_') declare(locals,name,parts.values[i],!type || type === 'var' ? parts.types?.[i] ?? type : type);
+      if (name !== '_') bindLocal(locals,name,parts.values[i],!type || type === 'var' ? parts.types?.[i] ?? type : type);
     });
   }
 
@@ -313,11 +320,69 @@ export function statements(p) {
     }
   }
 
+  // Only top-level statements belong to the common switch block. A nested
+  // braced block keeps its own labels and declarations. Cache syntax only.
+  const switchPlans = new WeakMap();
+  function switchPlan(node) {
+    if (switchPlans.has(node)) return switchPlans.get(node);
+    const functions = [], variables = [], labels = new Map();
+    for (const {body} of node.sections) {
+      for (const [index,item] of body.items.entries()) {
+        if (item.kind === 'function') functions.push(item);
+        for (let label = item; label.kind === 'label'; label = label.body) {
+          if (labels.has(label.name)) throw new Error('Duplicate label ' + label.name);
+          labels.set(label.name,{body,index});
+        }
+        if (node.sections.length < 2) continue;
+        const items = item.kind === 'declarations' ? item.items : [item];
+        for (const entry of items) {
+          if (entry.kind !== 'var' || entry.modifier || entry.constant) continue;
+          if (!entry.names) variables.push(entry);
+          else for (const part of entry.names) {
+            if (part.name !== '_' && !part.name.startsWith('$')) variables.push(part);
+          }
+        }
+      }
+    }
+    const plan = {functions,variables,labels};
+    switchPlans.set(node,plan);
+    return plan;
+  }
+
+  function switchScope({functions,variables},locals) {
+    if (!functions.length && !variables.length) return locals;
+    const frame = scope(locals);
+    // A later section can assign a local without executing its declaration.
+    // Reserve its location only. bind() publishes the initialized cell when
+    // the declaring section runs, preserving values across named jumps.
+    for (const item of variables) {
+      tick();
+      const type = item.type === 'var' && item.init ? p.staticHint(item.init,frame)?.type ?? item.type : item.type;
+      frame.bindings.set(item.name,cell(undefined,type,p.convert));
+    }
+    for (const item of functions) {
+      tick();
+      localFunction(item,frame);
+    }
+    return frame;
+  }
+
   function* switchSections(node, locals, value, hint, run = execute, asyncGuard) {
-    let jump;
+    const plan = switchPlan(node);
+    locals = switchScope(plan,locals);
+    let jump, destination;
     for (;;) {
       let selected, fallback;
+      if (destination) {
+        const {body,index} = destination;
+        // A named jump enters at the target statement, even if the section
+        // has a guard. Account for the work of copying a long suffix.
+        if (index) for (let i=index;i<body.items.length;i++) tick();
+        selected = {body:index ? {...body,items:body.items.slice(index)} : body,frame:scope(locals)};
+        destination = undefined;
+      }
       search: for (const section of node.sections) {
+        if (selected) break;
         for (const label of section.labels) {
           tick();
           if (label.fallback) {
@@ -339,10 +404,17 @@ export function statements(p) {
         if (jump) throw new Error('Missing switch jump target');
         return;
       }
-      const result = yield* run(selected?.body ?? fallback.body,selected?.frame ?? locals);
+      const frame = selected?.frame ?? scope(locals);
+      if (plan.variables.length) frame.switchBindings = locals.bindings;
+      const result = yield* run(selected?.body ?? fallback.body,frame);
       if (result?.label && result.label !== node.label) return result;
       if (result?.flow === 'break') return;
-      if (result?.flow !== 'goto' || result.name) return result;
+      if (result?.flow !== 'goto') return result;
+      if (result.name) {
+        destination = plan.labels.get(result.name);
+        if (!destination) return result;
+        continue;
+      }
       jump = result;
       value = result.value;
       // A goto constant can use a narrower numeric type than the switch.

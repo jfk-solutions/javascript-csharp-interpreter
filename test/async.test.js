@@ -2,6 +2,66 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSharpInterpreter } from '../src/index.js';
 
+test('switch jumps across awaited declarations share locals and bypass the destination guard',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Threading.Tasks;
+    public class Sample {
+      public async Task<int> Run(int key) {
+        int calls = 0;
+        async Task<int> Next() { await Task.Yield(); return ++calls; }
+        switch (await Task.FromResult(key)) {
+          case 1:
+            int x = await Next(), y = await Next();
+            goto Finish;
+          case 2 when await Accept():
+            x = 4;
+            y = 5;
+            Finish: await Task.Yield();
+            return Read() * 10 + calls;
+          default:
+            async Task<bool> Accept() { await Task.Yield(); calls += 3; return true; }
+            int Read() => 10 * x + y;
+            return -1;
+        }
+      }
+    }
+  `,'Sample');
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run',1),122);
+  assert.equal(await instance.invoke('Run',2),453);
+});
+
+test('awaited finally preserves named jumps, goto case and assignments across sections',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System.Threading.Tasks;
+    public class Sample {
+      public async Task<string> Run(int key) {
+        string path = "";
+        switch (key) {
+          case 1:
+            var n = await Task.FromResult(5);
+            try { path += "A"; goto Later; }
+            finally { await Task.Yield(); path += "F"; }
+          case 2:
+            n = await Task.FromResult(7);
+            Later: path += n;
+            goto case 3;
+          case 3:
+            n = await Task.FromResult(9);
+            goto Done;
+          default:
+            n = 0;
+            Done: await Task.Yield();
+            return path + "/" + n;
+        }
+      }
+    }
+  `,'Sample');
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run',1),'AF5/9');
+  assert.equal(await instance.invoke('Run',2),'7/9');
+});
+
 test('async expression tree factories return trees and Compile retains live captured cells across awaits',async t=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;
@@ -1366,6 +1426,67 @@ test('boxed async returns keep their runtime type in snapshots, switches and sho
       return -7;
     }`);
   assert.equal(await script.invoke('Read'),1);
+});
+
+test('null-conditional assignments skip awaited indexes and operands and evaluate live receivers once',async t=>{
+  const instance = await create(`
+    class Data {
+      public int Number = 1;
+      public int[] Items = new int[] {1,2};
+      public string Name;
+    }
+    int calls;
+    Data target = new Data();
+    Data Read(bool alive) { calls = calls*10+1; return alive ? target : null; }
+    async Task<Data> ReadAsync(bool alive) { await Task.Yield(); return Read(alive); }
+    async Task<int> Index() { calls = calls*10+2; await Task.Yield(); return 1; }
+    async Task<int> Next() { calls = calls*10+3; await Task.Yield(); return 5; }
+    async Task<string> Text() { calls = calls*10+4; await Task.Yield(); return "ok"; }
+    async Task<int> Skip() {
+      calls = 0;
+      Read(false)?.Number = await Next();
+      Read(false)?.Items[await Index()] += await Next();
+      (await ReadAsync(false))?.Number += await Next();
+      Read(false)?.Name ??= await Text();
+      int[] items = null;
+      items?[await Index()] = await Next();
+      return calls;
+    }
+    async Task<int> Update() {
+      calls = 0;
+      (await ReadAsync(true))?.Items[await Index()] += await Next();
+      return calls*10 + target.Items[1];
+    }
+    async Task<int> Coalesce() {
+      calls = 0;
+      Read(true)?.Name ??= await Text();
+      Read(true)?.Name ??= await Text();
+      return calls;
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Skip'),1111);
+  assert.equal(await instance.invoke('Update'),1237);
+  assert.equal(await instance.invoke('Coalesce'),141);
+});
+
+test('null-conditional event assignments await only the selected add and remove arguments',async t=>{
+  const instance = await create(`
+    class Data {
+      public int Count;
+      public event Action Changed { add { Count+=2; } remove { Count-=1; } }
+    }
+    int calls;
+    Data target = new Data();
+    Data Read(bool alive) { calls++; return alive ? target : null; }
+    async Task<Action> Next() { calls+=10; await Task.Yield(); return ()=>{}; }
+    async Task<int> Run() {
+      Read(false)?.Changed += await Next();
+      Read(true)?.Changed += await Next();
+      Read(true)?.Changed -= await Next();
+      return calls*10 + target.Count;
+    }`);
+  t.after(()=>instance.dispose());
+  assert.equal(await instance.invoke('Run'),231);
 });
 
 test('awaited indexes, stores, coalescing assignments and ordinary foreach keep object array element types',async()=>{

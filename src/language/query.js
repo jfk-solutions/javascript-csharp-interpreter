@@ -108,7 +108,9 @@ export function query(p, beforeColon = 0) {
     if (!cast) return value;
     const converted = call(value,'Cast',[],[cast]);
     if (p.callerLocation) converted.callerLocation = p.callerLocation(site);
-    if (texts) texts.set(converted,p.callerText(site,mark()));
+    // SelectMany's collection selector refers to the source expression.
+    // The implicit Cast<T> does not extend its span to the whole from clause.
+    if (texts) texts.set(converted,texts.get(value));
     return converted;
   }
 
