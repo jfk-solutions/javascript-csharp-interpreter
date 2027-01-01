@@ -109,6 +109,41 @@ public class TreeFactories
         return tree.Type == typeof(Func<int, bool>) && tree.ReturnType == typeof(bool);
     }
 
+    public bool RuntimeDelegateSignature()
+    {
+        Type[] signature = { typeof(int), typeof(int), typeof(bool) };
+        var predicate = Expression.GetDelegateType(signature);
+        signature[2] = typeof(void);
+        var consumer = Expression.GetDelegateType(signature);
+        var x = Expression.Parameter(typeof(int), "x");
+        var y = Expression.Parameter(typeof(int), "y");
+        var compare = Expression.Lambda(predicate, Expression.LessThan(x, y), x, y);
+        var ignore = Expression.Lambda(consumer, Expression.Empty(), x, y);
+        return predicate == Expression.GetFuncType(typeof(int), typeof(int), typeof(bool))
+            && consumer == Expression.GetActionType(typeof(int), typeof(int))
+            && (bool)compare.Compile().DynamicInvoke(3, 5)!
+            && ignore.Compile(true).DynamicInvoke(3, 5) == null;
+    }
+
+    public bool ParameterlessDelegateTypes()
+    {
+        var producer = Expression.GetFuncType(typeof(string));
+        var action = Expression.GetDelegateType(typeof(void));
+        return producer == typeof(Func<string>) && action == typeof(Action)
+            && action == Expression.GetActionType()
+            && producer == Expression.GetDelegateType(typeof(string));
+    }
+
+    public int InvalidDelegateSignatures()
+    {
+        int rejected = 0;
+        try { Expression.GetFuncType(); } catch (ArgumentException) { rejected++; }
+        try { Expression.GetActionType(typeof(void)); } catch (ArgumentException) { rejected++; }
+        try { Expression.GetDelegateType(typeof(void), typeof(int)); } catch (ArgumentException) { rejected++; }
+        try { Expression.GetFuncType(typeof(int), typeof(void)); } catch (ArgumentException) { rejected++; }
+        return rejected;
+    }
+
     public string RenderTwoParameters()
     {
         var x = Expression.Parameter(typeof(int), "x");

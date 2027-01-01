@@ -32,6 +32,33 @@ export function expressionLambdas({make,info,typeName,runtime,list,error,compile
     return actual && formal && scriptAssignable(actual,formal,runtime.lookupType);
   }
 
+  // Resolve the built-in delegate families from Type[] without generating
+  // code or ever consulting a host object's public Type properties.
+  function delegateDescriptor(family,args) {
+    const types = args.length===1 && Array.isArray(args[0]) ? args[0] : args;
+    if (types.length > (family==='Action' ? 16 : 17) || !types.length && family!=='Action')
+      throw error('Invalid delegate arity');
+    let length = 0;
+    const names = [];
+    for (let i=0;i<types.length;i++) {
+      runtime.tick();
+      const slot = Object.getOwnPropertyDescriptor(types,i);
+      if (!slot || !Object.hasOwn(slot,'value')) throw error('Expected an array of types');
+      if (slot.value == null)
+        throw new Thrown(makeException('ArgumentNullException','Missing delegate type',null,'typeArgs'));
+      const name = typeName(slot.value);
+      if (slot.value.FullName==='System.Void') {
+        if (family || i!==types.length-1) throw error('Void is only valid as a delegate return type');
+        family = 'Action';
+        break;
+      }
+      if (slot.value.ContainsGenericParameters) throw error('Expected a closed delegate argument type');
+      if ((length += name.length) > 65536) throw new RangeError('Metadata name limit');
+      names.push(name);
+    }
+    return runtime.describe('System.'+(family ?? 'Func')+(names.length ? '<'+names.join(',')+'>' : ''));
+  }
+
   function lambda(context,...args) {
     if (context.types?.length > 1) throw error('Expected one delegate type');
     let delegateType = context.types?.[0];
@@ -93,6 +120,9 @@ export function expressionLambdas({make,info,typeName,runtime,list,error,compile
   }
 
   return {
+    GetDelegateType:(...args)=>delegateDescriptor(null,args),
+    GetActionType:(...args)=>delegateDescriptor('Action',args),
+    GetFuncType:(...args)=>delegateDescriptor('Func',args),
     Lambda:withCallContext((...args)=>lambda({},...args),(context,_,...args)=>lambda(context,...args)),
     Invoke:withCallContext((...args)=>invoke({},...args),(context,_,...args)=>invoke(context,...args))
   };

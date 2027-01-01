@@ -111,6 +111,54 @@ test('partial signatures retain distinct struct and unmanaged nullable overloads
   }
 });
 
+test('Expression.Lambda compiles Func and Action signatures selected from Type arrays',async t=>{
+  const instance = await new CSharpInterpreter().createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Test {
+      static int observed;
+      public static void Set(int n) { observed = n; }
+      string Run() {
+        var p = Expression.Parameter(typeof(int), "x");
+        Type[] types = { typeof(int), typeof(int) };
+        var func = Expression.GetDelegateType(types);
+        types[1] = typeof(void);
+        var action = Expression.GetDelegateType(types);
+        var plus = Expression.Lambda(func, Expression.Add(p, Expression.Constant(1)), p);
+        var put = Expression.Lambda(action, Expression.Call(typeof(Test), "Set", null, p), p);
+        var result = plus.Compile().DynamicInvoke(41);
+        put.Compile(true).DynamicInvoke(result);
+        return $"{func == Expression.GetFuncType(typeof(int), typeof(int))}/{action == Expression.GetActionType(typeof(int))}/{Expression.GetDelegateType(typeof(void)) == typeof(Action)}/{observed}";
+      }
+    }`,'Test');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),'True/True/True/42');
+});
+
+test('delegate signature factories reject malformed input without invoking host getters',async t=>{
+  let probes = 0;
+  const fake = {get FullName(){ probes++; return 'System.Void'; }};
+  const array = Object.defineProperty([],0,{get(){ probes++; return fake; }});
+  const instance = await new CSharpInterpreter({globals:{fake,array}}).createAsync(`
+    using System;
+    using System.Linq.Expressions;
+    class Test {
+      int Run() {
+        int failures = 0;
+        try { Expression.GetFuncType(); } catch (ArgumentException) { failures++; }
+        try { Expression.GetActionType(typeof(void)); } catch (ArgumentException) { failures++; }
+        try { Expression.GetDelegateType(typeof(void),typeof(int)); } catch (ArgumentException) { failures++; }
+        try { Expression.GetActionType(null); } catch (ArgumentNullException) { failures++; }
+        try { Expression.GetFuncType(fake); } catch (ArgumentException) { failures++; }
+        try { Expression.GetDelegateType(array); } catch (ArgumentException) { failures++; }
+        return failures;
+      }
+    }`,'Test');
+  t.after(()=>instance.dispose());
+  assert.equal(instance.invoke('Run'),6);
+  assert.equal(probes,0);
+});
+
 test('Expression.Call compiles typed Math and string overloads, snapshotting the argument list',async()=>{
   const instance = await new CSharpInterpreter().createAsync(`
     using System;
