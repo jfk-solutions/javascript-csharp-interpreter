@@ -20,10 +20,11 @@ function equal(left,right) {
 
 // Keep the directory markers in the map keys so replacing a directory with
 // a file (or vice versa) generates both a removal and a creation.
-export function changes(before,after,countOnly=false) {
+export function changes(before,after,mode='commit') {
   const previous = new Map(before), current = new Map(after);
   const deletes = [], removals = [], creations = [], writes = [];
   const depth = new Map();
+  const countOnly = mode==='count';
   let modified = 0;
   function directory(entries,key) {
     const path = key.slice(0,-1);
@@ -49,19 +50,19 @@ export function changes(before,after,countOnly=false) {
     if (!next) {
       // Neither a name nor a length provides content, even for zero bytes.
       if (exists && !bytes(old) && metadata(old)===metadata(data)) continue;
-      if (countOnly) { modified++; continue; }
-      throw new TypeError('Missing file content for '+path);
-    }
-    if (exists && equal(bytes(old),next)) continue;
+      if (mode==='commit') throw new TypeError('Missing file content for '+path);
+    } else if (exists && equal(bytes(old),next)) continue;
     if (countOnly) { modified++; continue; }
-    writes.push({kind:'write',path,data:typeof data==='string' ? next : new Uint8Array(next)});
+    if (mode==='events') writes.push({kind:exists?'Changed':'Created',path});
+    else writes.push({kind:'write',path,data:typeof data==='string' ? next : new Uint8Array(next)});
   }
   if (countOnly) return deletes.length+removals.length+creations.length+modified;
   const compare = (a,b)=>a<b ? -1 : a>b ? 1 : 0;
+  const events = mode==='events';
   return [
-    ...deletes.sort().map(path=>({kind:'delete',path})),
-    ...removals.sort((a,b)=>depth.get(b)-depth.get(a) || compare(a,b)).map(path=>({kind:'rmdir',path})),
-    ...creations.sort((a,b)=>depth.get(a)-depth.get(b) || compare(a,b)).map(path=>({kind:'mkdir',path})),
+    ...deletes.sort().map(path=>({kind:events?'Deleted':'delete',path})),
+    ...removals.sort((a,b)=>depth.get(b)-depth.get(a) || compare(a,b)).map(path=>({kind:events?'Deleted':'rmdir',path})),
+    ...creations.sort((a,b)=>depth.get(a)-depth.get(b) || compare(a,b)).map(path=>({kind:events?'Created':'mkdir',path})),
     ...writes.sort((a,b)=>compare(a.path,b.path))
   ];
 }

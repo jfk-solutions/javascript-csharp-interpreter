@@ -143,7 +143,7 @@ export function virtualFiles(entries,context = {}) {
   mount?.attach(()=>[
     ...Array.from(directories.keys(),key=>[key==='/' ? key : key+'/']),
     ...files
-  ],context.signal,reload);
+  ],context.signal,reload,context.notifyRefresh);
   // Resolve only script paths. Host entries and alias targets are canonical
   // mounts and cannot recursively expand other aliases.
   if (context.virtualPathAliases) {

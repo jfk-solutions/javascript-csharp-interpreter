@@ -154,3 +154,130 @@ test('without an active provider refresh is a no-op until disposal',async()=>{
     await assert.rejects(owner.refreshFiles(),/disposed/i);
   }
 });
+
+test('refresh notifies watchers only for opted-in changes to a valid file tree',async t=>{
+  let entries = [['/in/note','before'],['/in/old/item','remove']];
+  const session = await engine({load:()=>entries}).createSessionAsync(`
+    using System.IO;
+    class Observer {
+      FileSystemWatcher watch;
+      string events = "";
+      void Start() {
+        watch = new FileSystemWatcher("/in");
+        watch.IncludeSubdirectories = true;
+        watch.Created += (s,e) => events += "+" + e.FullPath + "|";
+        watch.Changed += (s,e) => events += "=" + e.FullPath + "|";
+        watch.Deleted += (s,e) => events += "-" + e.FullPath + "|";
+        watch.EnableRaisingEvents = true;
+      }
+      string Events() => events;
+    }`);
+  t.after(()=>session.dispose());
+  const observer = session.create('Observer');
+  observer.invoke('Start');
+  entries = [['/in/note','silent'],['/in/old/item','remove']];
+  assert.equal(await session.refreshFiles(),1);
+  assert.equal(await session.refreshFiles({notify:true}),0);
+  entries = [['/in/note','invalid'],['/in/conflict','file'],['/in/conflict/child']];
+  await assert.rejects(session.refreshFiles({notify:true}));
+  assert.equal(observer.invoke('Events'),'');
+  entries = [['/in/note','updated'],['/in/new/item','added'],['/elsewhere','ignored']];
+  assert.equal(await session.refreshFiles({notify:true}),6);
+  assert.equal(await session.refreshFiles({notify:true}),0);
+  assert.deepEqual(observer.invoke('Events').split('|').filter(Boolean).sort(),[
+    '+/in/new','+/in/new/item','-/in/old','-/in/old/item','=/in/note'
+  ]);
+});
+
+test('refresh callbacks see the replacement tree and their own writes remain pending for flush',async t=>{
+  let entries = [['/in/note','before']];
+  const committed = [];
+  const script = await engine({
+    load:()=>entries,
+    commit:changes=>{ committed.push(...changes); }
+  }).createAsync(`
+    using System.IO;
+    class Observer {
+      FileSystemWatcher watch;
+      void Start() {
+        watch = new FileSystemWatcher("/in","note");
+        watch.Changed += (s,e) => File.WriteAllText("/receipt", File.ReadAllText(e.FullPath));
+        watch.EnableRaisingEvents = true;
+      }
+      string Receipt() => File.ReadAllText("/receipt");
+    }`,'Observer');
+  t.after(()=>script.dispose());
+  script.invoke('Start');
+  entries = [['/in/note','updated']];
+  assert.equal(await script.refreshFiles({notify:true}),1);
+  assert.equal(script.invoke('Receipt'),'updated');
+  assert.equal(committed.length,0);
+  await assert.rejects(script.refreshFiles({notify:true}),/pending/i);
+  assert.equal(await script.flush(),1);
+  assert.deepEqual(committed,[{kind:'write',path:'/receipt',data:new TextEncoder().encode('updated')}]);
+  assert.equal(await script.flush(),0);
+});
+
+test('one refresh shares a step budget across watcher events and never replays an interrupted batch',async t=>{
+  let entries = [['/in/']];
+  const script = await engine({load:()=>entries},{maxSteps:240}).createAsync(`
+    using System.IO;
+    class Observer {
+      FileSystemWatcher watch;
+      int count;
+      string first;
+      void Start() {
+        watch = new FileSystemWatcher("/in");
+        watch.Created += (s,e) => {
+          if (count == 0) first = e.Name;
+          count++;
+        };
+        watch.EnableRaisingEvents = true;
+      }
+      int Count() => count;
+      string First() => first;
+      bool HasLast() => File.Exists("/in/999");
+    }`,'Observer');
+  t.after(()=>script.dispose());
+  script.invoke('Start');
+  entries = Array.from({length:1000},(_,i)=>['/in/'+String(i).padStart(3,'0'),'new']);
+  await assert.rejects(script.refreshFiles({notify:true}),/Step limit/);
+  const delivered = script.invoke('Count');
+  assert.ok(delivered>0 && delivered<entries.length);
+  assert.equal(script.invoke('First'),'000');
+  assert.equal(script.invoke('HasLast'),true);
+  assert.equal(await script.refreshFiles({notify:true}),0);
+  assert.equal(script.invoke('Count'),delivered);
+  entries.push(['/in/next','new']);
+  assert.equal(await script.refreshFiles({notify:true}),1);
+  assert.equal(script.invoke('Count'),delivered+1);
+});
+
+test('a throwing watcher leaves the external snapshot installed and subsequent refreshes usable',async t=>{
+  let entries = [['/note','before']];
+  const script = await engine({load:()=>entries}).createAsync(`
+    using System.IO;
+    class Observer {
+      FileSystemWatcher watch;
+      int count;
+      void Start() {
+        watch = new FileSystemWatcher("/");
+        watch.Changed += (s,e) => {
+          count++;
+          if (count == 1) throw new System.InvalidOperationException("observer failed");
+        };
+        watch.EnableRaisingEvents = true;
+      }
+      string State() => count + "/" + File.ReadAllText("/note");
+    }`,'Observer');
+  t.after(()=>script.dispose());
+  script.invoke('Start');
+  entries = [['/note','first']];
+  await assert.rejects(script.refreshFiles({notify:true}),/observer failed/);
+  assert.equal(script.invoke('State'),'1/first');
+  assert.equal(await script.refreshFiles({notify:true}),0);
+  assert.equal(await script.flush(),0);
+  entries = [['/note','second']];
+  assert.equal(await script.refreshFiles({notify:true}),1);
+  assert.equal(script.invoke('State'),'2/second');
+});

@@ -11,13 +11,14 @@ export async function mountSession(provider,captureFiles) {
     return entries;
   }
   const virtualFiles = await load();
-  let snapshot, previous, replace, busy = false;
+  let snapshot, previous, replace, dispatch, busy = false;
   const fileMount = {
-    attach(read,signal,reload) {
+    attach(read,signal,reload,notify) {
       snapshot = read;
       replace = reload;
+      dispatch = notify;
       previous = read();
-      signal.addEventListener('abort',()=>{ snapshot = previous = replace = undefined; },{once:true});
+      signal.addEventListener('abort',()=>{ snapshot = previous = replace = dispatch = undefined; },{once:true});
     },
     canWrite:path=>!provider.canWrite || provider.canWrite(path) === true,
     readFile:provider.readFile?.bind(provider)
@@ -41,9 +42,10 @@ export async function mountSession(provider,captureFiles) {
   }
   function ensureClean() {
     if (!snapshot) throw new Error('Instance disposed');
-    if (changes(previous,snapshot(),true)) throw new Error('Flush pending changes before refreshing files');
+    if (changes(previous,snapshot(),'count')) throw new Error('Flush pending changes before refreshing files');
   }
-  async function refreshFiles() {
+  async function refreshFiles({notify=false}={}) {
+    if (typeof notify!=='boolean') throw new TypeError('Expected boolean notify');
     if (busy) throw new Error('A filesystem operation is already in progress');
     busy = true;
     try {
@@ -53,9 +55,13 @@ export async function mountSession(provider,captureFiles) {
       ensureClean();
       replace(entries);
       const current = snapshot();
-      const count = changes(previous,current,true);
+      const diff = changes(previous,current,notify?'events':'count');
+      // Handlers can write files or throw. Never replay a delivered update
+      // and never mark a handler's own edits as already persisted.
       previous = current;
-      return count;
+      if (!notify) return diff;
+      if (diff.length) dispatch(diff);
+      return diff.length;
     } finally { busy = false; }
   }
   return {options:{virtualFiles,fileMount},flush,refreshFiles};

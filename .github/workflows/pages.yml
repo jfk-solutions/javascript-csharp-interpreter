@@ -18,6 +18,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Check provider types
+        run: npx --yes --package=typescript@5.9.3 tsc --strict --noEmit --target es2022 --module nodenext test/types/providers.ts
       - run: npm test
       - run: npm run site:build
       - uses: actions/upload-pages-artifact@v3

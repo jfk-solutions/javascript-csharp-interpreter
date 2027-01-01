@@ -81,6 +81,11 @@ function adapters() {
 
 async function refresh(target: ScriptInstance | ScriptSession): Promise<number> {
   await target.flush();
+  await target.refreshFiles({notify:true});
+  await target.refreshFiles({notify:false});
+  await target.refreshFiles({});
+  // @ts-expect-error Watcher notifications require a boolean.
+  await target.refreshFiles({notify:'true'});
   return target.refreshFiles();
 }
 

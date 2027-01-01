@@ -6,7 +6,7 @@ export const WatcherChangeTypes = Object.freeze({Created:1,Deleted:2,Changed:4,R
 
 // One subscription set per mounted tree. Deliver after the write commits,
 // inside the writer's invocation budget. No polling, timers or OS handles.
-export function virtualWatchers({tick=()=>{},signal,tag}) {
+export function virtualWatchers({tick=()=>{},signal,tag,run}) {
   const active = new Set();
   signal?.addEventListener('abort',()=>active.clear(),{once:true});
   function notify(full,kind,old) {
@@ -105,5 +105,16 @@ export function virtualWatchers({tick=()=>{},signal,tag}) {
       return watcher;
     };
   }
-  return {factory,notify};
+  // A refresh enters from the host. Share one step budget across the batch.
+  function notifyBatch(events) {
+    if (!active.size) return;
+    run(()=>{
+      for (const {path,kind} of events) {
+        if (!active.size) break;
+        tick();
+        notify(path,kind);
+      }
+    });
+  }
+  return {factory,notify,notifyBatch};
 }
