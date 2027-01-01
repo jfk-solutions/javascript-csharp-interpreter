@@ -4,7 +4,7 @@ import { basename } from 'node:path';
 
 // Run the self-contained suites for the chart. Publish only aggregate counts.
 const groups = {
-  'Buffers & numerics': ['buffers','binary-primitives','spans','bit-operations'],
+  'Buffers & numerics': ['buffers','binary-primitives','spans','bit-operations','numeric-lowering','bytecode-double','double-expressions','linq-double','random-extended'],
   'Managed assemblies': ['managed','managed-body','managed-catalog','managed-decode','managed-globals','managed-heaps','managed-link','managed-math','managed-pe','managed-signatures','managed-tables','managed-verifier'],
   'Host providers': ['provider-examples','provider-browser','provider-changes','provider-clientwebsocket','provider-cooperative','provider-fetch','provider-memory','provider-mount','provider-node','provider-paths','provider-session','provider-tcp','provider-tcpclient','provider-websocket',
     'provider-buffered-console','provider-console','provider-console-keys','provider-console-output','provider-node-console','provider-refresh','provider-network-cleanup'],

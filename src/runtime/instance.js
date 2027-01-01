@@ -530,7 +530,7 @@ export function createSession(unit,options,extra,perEntry=true) {
         leaf.modifiers?.some(m=>m==='virtual' || m==='abstract' || m==='override')) return;
     const compiled = compile(leaf);
     if (!compiled) return;
-    return {inputs:leaf.parameters.map(p=>p.type),result:'int',
+    return {inputs:leaf.parameters.map(p=>p.type),result:leaf.result,
       invoke:values=>resume(()=>withExceptionFrame(lifetime,leaf.name,()=>compiled(values)))};
   }
   p.binaryOperator = (op,checked,a,b,left,right,scope)=>
@@ -551,12 +551,12 @@ export function createSession(unit,options,extra,perEntry=true) {
     context.type = selection.returnType ?? method.result;
     context.typeOwner = method.lexical ?? selection.owner;
     // Selection has already checked overloads and the receiver. Bypass local
-    // cells only for exact positional Int32 values, never defaults, converters
+    // cells only for direct numeric inputs, never defaults, converters
     // or references. The bytecode frame copies its inputs on every invocation.
     const compiled = compiledBody?.(method,selection.owner);
     if (compiled && !context.requestReference && selection.defaults===false &&
         selection.values.length===method.parameters.length &&
-        exactIntegers(selection.values,selection.sourceTypes)) {
+        numericInputs(selection.values,selection.sourceTypes,method.parameters)) {
       if (!compiled.fields) return withExceptionFrame(lifetime,method.name,()=>compiled(selection.values));
       const cells = directFields(compiled.fields,receiver,selection.owner);
       if (cells) return withExceptionFrame(lifetime,method.name,()=>compiled(selection.values,cells));
@@ -585,15 +585,17 @@ export function createSession(unit,options,extra,perEntry=true) {
       const cell = info.fields.get(field);
       if (!cell?.direct || !cell.set) return;
       const n = cell.get();
-      if (typeof n!=='number' || !Object.is(n,n|0)) return;
+      if (cell.type!==field.type || typeof n!=='number' || field.type==='int' && !Object.is(n,n|0)) return;
       cells.push(cell);
     }
     return cells;
   }
-  function exactIntegers(values,types) {
+  function numericInputs(values,types,parameters) {
     for (let i=0;i<values.length;i++) {
       const n = values[i];
-      if (types?.[i]!=='int' || typeof n!=='number' || !Object.is(n,n|0)) return false;
+      if (typeof n!=='number') return false;
+      if (types?.[i]==='double' && parameters[i].type==='double') continue;
+      if (types?.[i]!=='int' || !Object.is(n,n|0)) return false;
     }
     return true;
   }

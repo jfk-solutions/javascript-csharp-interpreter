@@ -80,16 +80,47 @@ test('indexed plans share code across closures without reading or retaining the 
   const lookup = sourceBytecode(()=>{});
   const node = parse('class C { object Run() => (x,i) => i>threshold ? x+offset : x; }')
     .classes[0].methods[0].body.expr;
-  const unreadable = {get(){ assert.fail('compilation evaluated a capture'); }};
+  const unreadable = {type:'int',get(){ assert.fail('compilation evaluated a capture'); }};
   const outer = {bindings:new Map([['threshold',unreadable]])};
   const frame = {parent:outer,bindings:new Map([['offset',unreadable]])};
   for (let i=1;i<24;i++) assert.equal(lookup.lambda(node,frame),undefined);
   const plan = lookup.lambda(node,frame);
-  assert.deepEqual(plan.run.fields,[{name:'threshold',depth:2},{name:'offset',depth:1}]);
-  const cells = (limit,offset)=>[{get:()=>limit},{get:()=>offset}];
+  assert.deepEqual([...plan.run.fields].sort((a,b)=>a.depth-b.depth),
+    [{name:'offset',depth:1,type:'int'},{name:'threshold',depth:2,type:'int'}]);
+  const cells = (limit,offset)=>plan.run.fields.map(({name})=>({get:()=>name==='threshold'?limit:offset}));
   assert.equal(plan.run([7,3],cells(2,10)),17);
   assert.equal(plan.run([7,3],cells(3,10)),7);
   assert.equal(plan.run([7,3],cells(2,20)),27);
+});
+
+test('verified plans retain integer subexpressions and unordered floating branches',()=>{
+  const methods=parse(`class C {
+    double Loop(int count,double scale) {
+      double sum = 0;
+      for (int i=1;i<=count;i++) sum += i * scale;
+      return sum;
+    }
+    double Mixed(int n, double x) => (n / 2) * x + 1 / x;
+    double Pick(double n) => n < 0 ? 1 : n >= 0 ? 2.5 : 3;
+    double Widen(int n) => n / 2;
+    bool Less(double x, int n) => x < n;
+    double Unary(double x) => -x;
+    int Narrow(double x) => (int)x;
+  }`).classes[0].methods;
+  const lookup=sourceBytecode(()=>{});
+  const [loop,mixed,pick,widen,less,negate,narrow]=methods.map(method=>{
+    for(let i=1;i<24;i++) assert.equal(lookup(method),undefined);
+    return lookup(method);
+  });
+  assert.equal(loop([1000,1.25]),625625);
+  assert.equal(mixed([3,2]),2.5);
+  assert.equal(pick([NaN]),3);
+  assert.equal(pick([-1]),1);
+  assert.equal(pick([0]),2.5);
+  assert.equal(widen([3]),1);
+  assert.equal(less([NaN,1]),false);
+  assert.equal(negate([0]),-0);
+  assert.equal(narrow,undefined);
 });
 
 const source = `

@@ -1,5 +1,5 @@
 import {verify} from '../cil/program.js';
-import {lowerInt32} from '../cil/int32.js';
+import {lowerNumeric} from '../cil/numeric-registers.js';
 import {inferExpressionType} from './generics.js';
 
 // The compiler sees an entire method or declines it. No speculative execution,
@@ -18,11 +18,12 @@ const unsupported = Symbol('unsupported source');
 const skip = ()=>{ throw unsupported; };
 const integer = n=>typeof n==='number' && n===(n|0);
 const warmup = 24;
+const numeric = type=>type==='int' || type==='double';
 function eligible(method) {
-  return (method.result==='int' || method.result==='bool') && method.body && !method.refReturn &&
+  return (numeric(method.result) || method.result==='bool') && method.body && !method.refReturn &&
     !method.body.async && !method.body.cooperative && !method.body.iterator &&
     !method.generic?.length && method.parameters.length<=16 &&
-    method.parameters.every(p=>p.type==='int' && !p.modifier && !p.readonly);
+    method.parameters.every(p=>numeric(p.type) && !p.modifier && !p.readonly);
 }
 
 export function sourceBytecode(charge,fieldFor,bindHelper) {
@@ -36,17 +37,21 @@ export function sourceBytecode(charge,fieldFor,bindHelper) {
     if (!state) return;
     if (state.run) return state.run;
     if (++state.calls<warmup) return;
-    state.run = compileIntMethod(method,charge,{owner,fieldFor,bindHelper});
+    state.run = compileNumeric(method,charge,{owner,fieldFor,bindHelper});
     if (!state.run) cache.set(method,null);
     return state.run;
   }
   // A deferred query may rebind the same syntax to different input types.
   // Callers check each invocation. Plans retain no delegate or captured cells.
-  lookup.lambda = (node,locals)=>{
-    let state = cache.get(node);
+  const variants = [cache];
+  lookup.lambda = (node,locals,first='int',second='int')=>{
+    if (!numeric(first) || !numeric(second)) return;
+    const key = (first==='double'?1:0) + (second==='double'?2:0);
+    const plans = variants[key] ??= new WeakMap();
+    let state = plans.get(node);
     if (state === undefined) {
       state = {calls:0};
-      cache.set(node,state);
+      plans.set(node,state);
     }
     if (!state || state.run) return state?.run;
     if (++state.calls<warmup) return;
@@ -56,16 +61,16 @@ export function sourceBytecode(charge,fieldFor,bindHelper) {
     for (let i=0;i<256 && expr.kind==='conditional';i++) expr = expr.yes;
     const predicate = expr.kind==='binary' && (jumpFalse.has(expr.op) || expr.op==='&&' || expr.op==='||') ||
       expr.kind==='unary' && expr.op==='!' || expr.kind==='literal' && typeof expr.value==='boolean';
-    const result = predicate ? 'bool' : 'int';
-    const parameters = node.params.map(name=>({name}));
-    const run = compileIntMethod({body:node.body,parameters,result},charge,{closure:locals});
-    if (run) return state.run = {run,result};
-    cache.set(node,null);
+    const result = predicate ? 'bool' : undefined;
+    const parameters = node.params.map((name,i)=>({name,type:i===0?first:second}));
+    const run = compileNumeric({body:node.body,parameters,result},charge,{closure:locals});
+    if (run) return state.run = {run,result:run.result};
+    plans.set(node,null);
   };
   return lookup;
 }
 
-function compileIntMethod(method,charge,{owner,fieldFor,bindHelper,closure}={}) {
+function compileNumeric(method,charge,{owner,fieldFor,bindHelper,closure}={}) {
   const slots = new Map(), locals = [], code = [], costs = [];
   const fields = new Map();
   const helpers = new Map();
@@ -100,48 +105,78 @@ function compileIntMethod(method,charge,{owner,fieldFor,bindHelper,closure}={}) 
         frame=frame.parent;
       }
       if (!frame) skip();
-      const field = {name:node.name,depth};
-      const slot = {field,load:'Ldarg',index:method.parameters.length+fields.size};
+      const type = frame.bindings.get(node.name)?.type;
+      if (!numeric(type)) skip();
+      const field = {name:node.name,depth,type};
+      const slot = {field,type,load:'Ldarg',index:method.parameters.length+fields.size};
       fields.set(node.name,slot);
       return slot;
     }
     if (!owner || method.static || !fieldFor) skip();
     const field = fieldFor(owner,node.name,false);
-    if (!field || field.type!=='int' || field.event || field.refReturn || field.bufferSize ||
+    if (!field || !numeric(field.type) || field.event || field.refReturn || field.bufferSize ||
         field.readonly || field.initOnly || field.parameters || field.get || field.set ||
         field.property && !field.auto || fields.size>=16 ||
         field.modifiers?.some(m=>m==='virtual' || m==='override' || m==='abstract')) skip();
-    const slot = {field,load:'Ldarg',store:'Starg',index:method.parameters.length+fields.size};
+    const slot = {field,type:field.type,load:'Ldarg',store:'Starg',index:method.parameters.length+fields.size};
     fields.set(node.name,slot);
     return slot;
   }
-  function expression(node,argument=false) {
+  // Decide the common operand type before emitting either side. Widen only
+  // the completed operand: (3 / 2) * 1.0 must still perform integer division.
+  const inferred = new Map();
+  function common(a,b) {
+    return numberType(a)==='double' || numberType(b)==='double' ? 'double' : 'int';
+  }
+  function numberType(node) {
+    if (inferred.has(node)) return inferred.get(node);
+    if (inferred.size>=256) skip();
+    inferred.set(node,undefined);
+    let type;
+    switch (node.kind) {
+      case 'name': type=resolve(node).type; break;
+      case 'literal': type=node.numericType ?? 'int'; break;
+      case 'unary': type=numberType(node.arg); break;
+      case 'binary': type=common(node.left,node.right); break;
+      case 'conditional': type=common(node.yes,node.no); break;
+      case 'call': type=helper(node).result; break;
+      default: skip();
+    }
+    if (!numeric(type)) skip();
+    inferred.set(node,type);
+    return type;
+  }
+  function helper(node) {
+    const callee = node.callee;
+    if (!bindHelper || !owner || callee.kind!=='name' || callee.receiver || callee.global ||
+        callee.aliasRoot || callee.typeArgs?.length || node.types?.length || slots.has(callee.name) ||
+        node.args.length>16 || node.args.some(a=>a.argName || a.modifier)) skip();
+    let target = helpers.get(callee.name);
+    if (!target) {
+      if (helpers.size>=4) skip();
+      target = bindHelper(owner,method,callee.name,leaf=>{
+        if (numeric(leaf.result) && eligible(leaf)) return compileNumeric(leaf,charge);
+      });
+      if (!target) skip();
+      helpers.set(callee.name,target);
+    }
+    if (target.inputs.length!==node.args.length) skip();
+    return target;
+  }
+  function expression(node,expected,argument=false) {
     visit();
+    const type = numberType(node);
     switch (node.kind) {
       case 'conditional':
         // The two arms produce a value in the same stack slot. Preserve
         // any earlier operands, including call arguments, across the join.
         depths ??= [];
-        choose(node,expression,argument);
+        choose(node,arm=>expression(arm,type),argument);
         break;
       case 'call': {
-        const callee = node.callee;
-        if (!bindHelper || !owner || callee.kind!=='name' || callee.receiver || callee.global ||
-            callee.aliasRoot || callee.typeArgs?.length || node.types?.length || slots.has(callee.name) ||
-            node.args.length>16 || node.args.some(a=>a.argName || a.modifier)) skip();
         visit(); // callee lookup
-        let target = helpers.get(callee.name);
-        if (!target) {
-          if (helpers.size>=4) skip();
-          target = bindHelper(owner,method,callee.name,leaf=>{
-            // Leaf plans cannot access a receiver or call other methods.
-            if (leaf.result==='int' && eligible(leaf)) return compileIntMethod(leaf,charge);
-          });
-          if (!target) skip();
-          helpers.set(callee.name,target);
-        }
-        if (target.inputs.length!==node.args.length) skip();
-        for (const arg of node.args) expression(arg,true);
+        const target = helper(node);
+        node.args.forEach((arg,i)=>expression(arg,target.inputs[i],true));
         emit('Call',target);
         break;
       }
@@ -151,9 +186,9 @@ function compileIntMethod(method,charge,{owner,fieldFor,bindHelper,closure}={}) 
         break;
       }
       case 'literal':
-        if (!integer(node.value) || node.decimalText!==undefined ||
-            node.numericType && node.numericType!=='int') skip();
-        emit('Ldc_I4',node.value);
+        if (node.decimalText!==undefined || typeof node.value!=='number' ||
+            type==='int' && !integer(node.value)) skip();
+        emit(type==='double'?'Ldc_R8':'Ldc_I4',node.value);
         break;
       case 'unary':
         if (!['-','+','~'].includes(node.op)) skip();
@@ -162,12 +197,16 @@ function compileIntMethod(method,charge,{owner,fieldFor,bindHelper,closure}={}) 
         break;
       case 'binary': {
         const op = arithmetic.get(node.op) ?? skip();
-        expression(node.left);
-        expression(node.right);
+        expression(node.left,type);
+        expression(node.right,type);
         emit(op);
         break;
       }
       default: skip();
+    }
+    if (expected && type!==expected) {
+      if (expected!=='double' || type!=='int') skip();
+      emit('Conv_R8');
     }
   }
   function patch(branches) {
@@ -188,11 +227,11 @@ function compileIntMethod(method,charge,{owner,fieldFor,bindHelper,closure}={}) 
     // Both arms have already passed the compiler's size and syntax checks.
     const frames = [];
     for (let i=0;i<=level;i++) frames.push({parent:frames[i-1],bindings:new Map()});
-    for (const [name,slot] of slots) frames[slot.level].bindings.set(name,{type:'int'});
+    for (const [name,slot] of slots) frames[slot.level].bindings.set(name,{type:slot.type});
     if (closure) for (const [name,{field}] of fields) {
       let frame=frames[0];
       for (let i=0;i<field.depth;i++) frame=frame.parent ??= {bindings:new Map()};
-      frame.bindings.set(name,{type:'int'});
+      frame.bindings.set(name,{type:field.type});
     }
     function probe(expr,entry) {
       let ticks = 0;
@@ -227,9 +266,12 @@ function compileIntMethod(method,charge,{owner,fieldFor,bindHelper,closure}={}) 
         if (short!==branches) patch(short);
       } else {
         const jump = (when ? jumpTrue : jumpFalse).get(test.op) ?? skip();
-        expression(test.left);
-        expression(test.right);
-        branches.push(emit(jump));
+        const type = common(test.left,test.right);
+        expression(test.left,type);
+        expression(test.right,type);
+        // A false relational branch must also fire for unordered NaN inputs.
+        const unordered = type==='double' && !when && jump!=='Beq' && jump!=='Bne_Un';
+        branches.push(emit(unordered ? jump+'_Un' : jump));
       }
     } else skip();
     return branches;
@@ -239,7 +281,7 @@ function compileIntMethod(method,charge,{owner,fieldFor,bindHelper,closure}={}) 
     if (expr.kind==='unary' && (expr.op==='++' || expr.op==='--')) {
       const slot = resolve(expr.arg);
       emit(slot.load,slot.index);
-      emit('Ldc_I4',1);
+      emit(slot.type==='double'?'Ldc_R8':'Ldc_I4',1);
       emit(expr.op==='++'?'Add':'Sub');
       emit(slot.store,slot.index);
       return;
@@ -249,18 +291,18 @@ function compileIntMethod(method,charge,{owner,fieldFor,bindHelper,closure}={}) 
     if (expr.op!=='=') {
       const op = arithmetic.get(expr.op.slice(0,-1)) ?? skip();
       emit(slot.load,slot.index);
-      expression(expr.right);
+      expression(expr.right,slot.type);
       emit(op);
-    } else expression(expr.right);
+    } else expression(expr.right,slot.type);
     emit(slot.store,slot.index);
   }
   function declare(child) {
     visit();
-    if (child.kind!=='var' || child.type!=='int' || !child.init || child.modifier ||
+    if (child.kind!=='var' || !numeric(child.type) || !child.init || child.modifier ||
         child.constant || slots.has(child.name) || locals.length>=32) skip();
-    expression(child.init);
-    const index = locals.push('int')-1;
-    slots.set(child.name,{load:'Ldloc',store:'Stloc',index,level});
+    expression(child.init,child.type);
+    const index = locals.push(child.type)-1;
+    slots.set(child.name,{type:child.type,load:'Ldloc',store:'Stloc',index,level});
     emit('Stloc',index);
   }
   // Returns whether all paths through this statement return a value.
@@ -290,7 +332,7 @@ function compileIntMethod(method,charge,{owner,fieldFor,bindHelper,closure}={}) 
           emit('Ret');
           patch(other);
           emit('Ldc_I4',0);
-        } else expression(node.expr);
+        } else expression(node.expr,resultType);
         emit('Ret');
         return true;
       case 'expr':
@@ -328,22 +370,25 @@ function compileIntMethod(method,charge,{owner,fieldFor,bindHelper,closure}={}) 
       default: skip();
     }
   }
+  let resultType=method.result;
   try {
-    const parameters = method.parameters.map(({name},index)=>{
+    const parameters = method.parameters.map(({name,type},index)=>{
       if (slots.has(name)) skip();
-      slots.set(name,{load:'Ldarg',store:'Starg',index,level});
-      return 'int';
+      slots.set(name,{type,load:'Ldarg',store:'Starg',index,level});
+      return type;
     });
+    resultType ??= numberType(method.body.expr);
     if (!statement(method.body)) return;
     // Hidden slots are direct receiver fields or lexical captures.
-    for (const _ of fields) parameters.push('int');
+    for (const slot of fields.values()) parameters.push(slot.type);
     // Verification is bounded by the source node cap and the small stack cap.
     // Charge source nodes at their first executed instruction, in evaluation
     // order, so a divide fault or a skipped branch keeps its original budget.
-    const program = verify(code,parameters,locals,'int',()=>{},()=>false,64,depths);
-    const execute = lowerInt32(program,costs,parameters.length,locals.length,charge,fields.size,depths);
+    const program = verify(code,parameters,locals,resultType==='bool'?'int':resultType,()=>{},()=>false,64,depths);
+    const execute = lowerNumeric(program,costs,parameters.length,locals.length,charge,fields.size,depths);
     if (!execute) return;
     const run = method.result==='bool' ? (args,cells)=>!!execute(args,cells) : execute;
+    run.result = resultType;
     if (run && fields.size) run.fields = Array.from(fields.values(),s=>s.field);
     return run;
   } catch (error) {

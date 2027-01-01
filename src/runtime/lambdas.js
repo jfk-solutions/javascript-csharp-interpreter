@@ -113,17 +113,17 @@ export function lambda(node,locals,expectedType,context,p) {
   return p.expressionTree({node,locals,delegateType,delegate,p,owner:metadata.lambdaOwner,type:expectedType});
 }
 
-function exactInt(value) {
-  return typeof value==='number' && Object.is(value,value|0);
+function exactNumber(value,type) {
+  return typeof value==='number' && (type==='double' || type==='int' && Object.is(value,value|0));
 }
 
-function directIntegers(args,names,call,expectedType) {
+function directNumbers(args,names,call,expectedType,parameters) {
   if (!call || call.requestReference || call.delegateType!==expectedType ||
       names?.some(Boolean)) return false;
   const hints = args[argumentHints];
   if (!hints) return false;
   for (let i=0;i<args.length;i++)
-    if (hints[i]?.type!=='int' || hints[i].modifier) return false;
+    if (hints[i]?.type!==parameters[i].type || hints[i].modifier) return false;
   return true;
 }
 
@@ -131,14 +131,14 @@ function directIntegers(args,names,call,expectedType) {
 // close over the same syntax with different cells, types or shadowing.
 function bindCaptures(fields,locals,cells) {
   for (let i=0;i<fields.length;i++) {
-    const {name,depth} = fields[i];
+    const {name,depth,type} = fields[i];
     let frame=locals;
     for (let j=1;j<depth;j++) {
       if (!frame || frame.bindings.has(name)) return false;
       frame=frame.parent;
     }
     const cell=frame?.bindings.get(name);
-    if (!cell?.direct || cell.type!=='int' || (!cell.set && !cell.constant) || !exactInt(cell.get())) return false;
+    if (!cell?.direct || cell.type!==type || (!cell.set && !cell.constant) || !exactNumber(cell.get(),type)) return false;
     cells[i]=cell;
   }
   return true;
@@ -148,30 +148,42 @@ function buildDelegate(node,locals,expectedType,context,p) {
   context.lambda = node;
   context.lambdaOwner = inferenceOwner(locals,p);
   const original = signature(node,expectedType,p,locals.owner);
-  // A declared delegate can use the same integer plan as an inferred
+  // A declared delegate can use the same numeric plan as an inferred
   // projection only when neither its parameter nor its return needs conversion.
   const arity = node.params.length;
   const exactDelegate = original.declared && original.parameters.length===arity &&
-    original.parameters.every(param=>param.type==='int' && !param.modifier && !param.init) &&
-    !original.refReturn && (original.result==='int' || original.result==='bool');
+    original.parameters.every(param=>(param.type==='int' || param.type==='double') && !param.modifier && !param.init) &&
+    !original.refReturn && (original.result==='int' || original.result==='double' || original.result==='bool');
   const planFor = (exactDelegate || !original.declared && !original.result) && !locals.checked && !node.async &&
     (arity===1 || arity===2) && !node.modifiers?.some(Boolean) && !node.defaults?.some(Boolean) &&
-    !node.types?.some(type=>type && type!=='int') && node.body.kind==='return' &&
+    !node.types?.some((type,i)=>type && (type!=='int' && type!=='double' ||
+      exactDelegate && type!==original.parameters[i].type)) && node.body.kind==='return' &&
     node.body.expr && !node.body.async && !node.body.cooperative && !node.body.iterator && p.lambdaPlan;
-  let lastType, lastOwner, lastContract, plan, cells;
+  const first = exactDelegate ? original.parameters[0]?.type : node.types?.[0];
+  const second = exactDelegate ? original.parameters[1]?.type : node.types?.[1];
+  let lastType, lastOwner, lastContract, plan, planFirst, planSecond, cells;
   const body = p.bindEntry((args,types,names,call) => {
-    if (planFor && args.length===arity && exactInt(args[0]) && (arity===1 || exactInt(args[1])) &&
-        (types ? (types[0]?.declared ?? types[0])==='int' &&
-          (arity===1 || (types[1]?.declared ?? types[1])==='int')
-          : exactDelegate && directIntegers(args,names,call,expectedType))) {
-      plan ??= planFor(node,locals);
-      if (plan && (!exactDelegate || original.result===plan.result) &&
-          (!plan.run.fields || bindCaptures(plan.run.fields,locals,cells ??= []))) {
-        const value = p.run(()=>plan.run(args,cells));
-        if (call) call.type = plan.result;
-        const output = types?.[0]?.output;
-        if (output) output.declared = output.type = plan.result;
-        return value;
+    if (planFor && args.length===arity &&
+        (types || exactDelegate && directNumbers(args,names,call,expectedType,original.parameters))) {
+      const a = types ? types[0]?.declared ?? types[0] : first;
+      const b = arity===1 ? 'int' : types ? types[1]?.declared ?? types[1] : second;
+      if ((!first || first===a) && exactNumber(args[0],a) &&
+          (arity===1 || (!second || second===b) && exactNumber(args[1],b))) {
+        // The same closure can be rebound by different deferred operators.
+        // Integral-valued doubles still require floating-point arithmetic.
+        if (!plan || planFirst!==a || planSecond!==b) {
+          plan = planFor(node,locals,a,b);
+          planFirst = a;
+          planSecond = b;
+        }
+        if (plan && (!exactDelegate || original.result===plan.result) &&
+            (!plan.run.fields || bindCaptures(plan.run.fields,locals,cells ??= []))) {
+          const value = p.run(()=>plan.run(args,cells));
+          if (call) call.type = plan.result;
+          const output = types?.[0]?.output;
+          if (output) output.declared = output.type = plan.result;
+          return value;
+        }
       }
     }
     let contract = original;
